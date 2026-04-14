@@ -25,21 +25,9 @@
   (Half Expr :cost 10000)
   (Sqr Expr :cost 10000)
   (Sqrt Expr :cost 10000)
-  ; Hyperbolic (cost 10000)
-  (Cosh Expr :cost 10000)
-  (Sinh Expr :cost 10000)
-  (Tanh Expr :cost 10000)
-  ; Trig (cost 10000)
-  (Cos Expr :cost 10000)
-  (Sin Expr :cost 10000)
-  (Tan Expr :cost 10000)
-  ; Inverse (cost 10000)
-  (Arcsinh Expr :cost 10000)
-  (Arccosh Expr :cost 10000)
-  (Arcsin Expr :cost 10000)
-  (Arccos Expr :cost 10000)
-  (Arctan Expr :cost 10000)
-  (Arctanh Expr :cost 10000)
+  ; Hyperbolic, trig, and inverse constructors are added by later layer
+  ; files using the `constructor` command with :unextractable.
+  ; This prevents them from appearing in extracted EML trees.
 )
 
 ; ================================================================

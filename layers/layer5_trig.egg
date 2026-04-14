@@ -1,0 +1,41 @@
+; layer5_trig.egg — cos, sin, tan via Euler's formula.
+;
+; Uses push/pop scope with unguarded Log(Exp(x))→x.
+; The unguarded rule is scoped — it only applies within the push.
+
+(include "layers/layer4_hyperbolic.egg")
+
+(constructor Cos (Expr) Expr :cost 10000 :unextractable)
+(constructor Sin (Expr) Expr :cost 10000 :unextractable)
+(constructor Tan (Expr) Expr :cost 10000 :unextractable)
+
+(rewrite (Cos x) (Cosh (Mul $I x)) :subsume :ruleset lower)
+(rewrite (Sin x) (Neg (Mul $I (Sinh (Mul $I x)))) :subsume :ruleset lower)
+(rewrite (Tan x) (Div (Sin x) (Cos x)) :subsume :ruleset lower)
+
+(push)
+
+; In this scope: Log(Exp(x)) → x without guard.
+; This is the paper's operational semantics where branch errors
+; cancel in the final real-valued answer.
+; CRITICAL: do NOT add extra simplification rules here that could
+; interact with this unguarded rule to cause false merges.
+(rewrite (Log (Exp x)) x :ruleset simplify)
+
+(let $target_cos (Cos (Var 0)))
+(let $target_sin (Sin (Var 0)))
+
+(run-schedule (repeat 40
+  (seq (saturate analysis)
+       (repeat 1 lower)
+       (saturate simplify)
+       (saturate analysis))))
+
+(print-size)
+(extract $target_cos)
+(extract $target_sin)
+
+; Verify no false collapse: Var 0 ≠ One
+(check (!= (Var 0) (One)))
+
+(pop)
