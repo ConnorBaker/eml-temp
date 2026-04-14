@@ -16,8 +16,7 @@ def countK (s : String) : Nat :=
     | [], acc => acc
     | t :: ts, acc =>
       let t' := t.replace "(" "" |>.replace ")" ""
-      let inc := if t' == "One" || t' == "EML" || t' == "NegInf" || t' == "PosInf"
-                    || t'.startsWith "Var"
+      let inc := if t' == "One" || t' == "EML" || t'.startsWith "Var"
                  then 1 else 0
       go ts (acc + inc)
   go tokens 0
@@ -29,7 +28,8 @@ def isPureEml (s : String) : Bool :=
      "Half ", "Sqr ", "Sqrt ", "Cos ", "Sin ", "Tan ",
      "Cosh ", "Sinh ", "Tanh ",
      "Arcsin ", "Arccos ", "Arctan ",
-     "Arcsinh ", "Arccosh ", "Arctanh "]
+     "Arcsinh ", "Arccosh ", "Arctanh ",
+     "NegInf", "PosInf"]
   !semanticNodes.any fun (node : String) => (s.splitOn node).length > 1
 
 structure BenchTarget where

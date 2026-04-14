@@ -10,8 +10,7 @@
   ; Backend (cost 1)
   (One :cost 1)
   (Var i64 :cost 1)
-  (NegInf :cost 1)
-  (PosInf :cost 1)
+  ; NegInf and PosInf declared below as separate constructors with :unextractable
   (EML Expr Expr :cost 1)
   ; Arithmetic (cost 10000)
   (Exp Expr :cost 10000)
@@ -29,6 +28,12 @@
   ; files using the `constructor` command with :unextractable.
   ; This prevents them from appearing in extracted EML trees.
 )
+
+; Extended-real terminals: used during lowering but not in final extraction.
+; The pure {1, eml} expansion (K=11 for NegInf, K=9 for PosInf) is in the
+; same e-class and will be extracted instead.
+(constructor NegInf () Expr :unextractable)
+(constructor PosInf () Expr :unextractable)
 
 ; ================================================================
 ; Rulesets
@@ -197,6 +202,7 @@
 (relation eml-node (Expr))
 (rule ((= e (One))) ((eml-node e)) :ruleset analysis)
 (rule ((= e (Var _))) ((eml-node e)) :ruleset analysis)
-(rule ((= e (NegInf))) ((eml-node e)) :ruleset analysis)
-(rule ((= e (PosInf))) ((eml-node e)) :ruleset analysis)
+; NegInf/PosInf are NOT eml-node — they're intermediate lowering terms.
+; The pure {1, eml} expansion of NegInf (K=11) is in the same e-class
+; and will be extracted instead.
 (rule ((= e (EML a b)) (eml-node a) (eml-node b)) ((eml-node e)) :ruleset analysis)
