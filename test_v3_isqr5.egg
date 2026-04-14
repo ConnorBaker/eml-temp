@@ -1,0 +1,43 @@
+(include "eml_v3.egg")
+(rewrite (Log x) (EML (One) (EML (EML (One) x) (One))) :ruleset lower)
+(positive (One))
+(rule ((= e (Add a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
+(rule ((= e (Div a b)) (principal-strip a) (positive b)) ((principal-strip e)) :ruleset analysis)
+(rewrite (Add e1 e1) (Mul (Add (One) (One)) e1) :ruleset simplify)
+(rewrite (Mul n (Div a n)) a :ruleset simplify)
+
+(let $Two (Add (One) (One)))
+(let $NegOne (Neg (One)))
+(let $ln_neg1 (Log $NegOne))
+(let $half (Div $ln_neg1 $Two))
+(let $I (Exp $half))
+(let $Isq (Mul $I $I))
+
+(run-schedule (repeat 15
+  (seq (repeat 1 lower)
+       (saturate simplify)
+       (saturate analysis))))
+
+; Step 1: I ≠ 0 (I = Exp(...) always non-zero)
+(check (!= $I $Zero))
+
+; Step 2: Log(I) = half (needs principal-strip(half))
+(check (principal-strip $half))
+(check (= (Log $I) $half))
+
+; Step 3: Mul(I, I) → Exp(Add(Log(I), Log(I))) → Exp(Add(half, half))
+; Does this Add node exist?
+(let $add_halves (Add $half $half))
+(run-schedule (repeat 5
+  (seq (repeat 1 lower)
+       (saturate simplify)
+       (saturate analysis))))
+
+; Step 4: Add(half, half) → Mul(Two, half) → ln_neg1
+(check (= $add_halves $ln_neg1))
+
+; Step 5: Exp(ln_neg1) = Exp(Log(NegOne)) → NegOne
+(check (= (Exp $ln_neg1) $NegOne))
+
+; Final: Mul(I, I) = NegOne
+(check (= $Isq $NegOne))
