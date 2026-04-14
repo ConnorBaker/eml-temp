@@ -1,8 +1,5 @@
 /*
  * EML optimizer — egglog raw FFI declarations.
- *
- * The Rust static library exposes raw C ABI entry points with `_raw`
- * suffixes. `ffi/egglog_shim.c` wraps those into Lean's IO ABI.
  */
 
 #ifndef EML_EGGLOG_SHIM_H
@@ -16,25 +13,32 @@ extern "C" {
 
 typedef struct EgglogContext EgglogContext;
 
-/* Create a new egglog context with a fresh e-graph. */
+/* Set the global thread pool size. Call before creating any context.
+ * 0 = use all available cores. */
+void eml_egglog_set_threads_raw(uint32_t num_threads);
+
+/* Create a new context with default settings. */
 EgglogContext *eml_egglog_context_new_raw(void);
 
-/* Free an egglog context. */
+/* Create a new context with configuration.
+ * term_encoding: 1 = use explicit UF (enables proof tracking)
+ * proofs: 1 = enable proof generation (implies term_encoding)
+ * seminaive: 1 = seminaive evaluation (default), 0 = naive */
+EgglogContext *eml_egglog_context_new_configured_raw(
+    uint32_t term_encoding, uint32_t proofs, uint32_t seminaive);
+
 void eml_egglog_context_free_raw(EgglogContext *ctx);
 
-/* Run an egglog program string. Returns output string (owned by ctx),
- * or NULL on error. */
 const char *eml_egglog_run_program_raw(EgglogContext *ctx, const char *program);
 
-/* Extract the best term for a given expression.
- * `expr` is an egglog expression string.
- * Returns the extracted s-expression (owned by ctx), or NULL on error. */
 const char *eml_egglog_extract_raw(EgglogContext *ctx,
                                     const char *expr,
                                     uint32_t variants);
 
-/* Get the last error message, or NULL if no error. */
 const char *eml_egglog_last_error_raw(const EgglogContext *ctx);
+
+/* Get the number of tuples (rows) in the e-graph. */
+uint64_t eml_egglog_num_tuples_raw(const EgglogContext *ctx);
 
 #ifdef __cplusplus
 }

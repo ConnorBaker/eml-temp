@@ -6,15 +6,25 @@ Equality saturation superoptimizer for the EML operator `eml(x, y) = exp(x) - ln
 Uses egglog (local checkout at `~/egglog`) for rewriting and Lean 4 + Mathlib for
 certification. Nix flake provides the dev environment.
 
-## Build
+## Build and test
 
 ```
 nix develop --command -- lake build EmlOptimizer   # Lean library
-nix develop --command -- lake build emlSmoke        # Lean + egglog FFI test
-nix develop --command -- /path/to/egglog file.egg  # Run egglog directly
+nix develop --command -- lake build emlSmoke        # Lean benchmark harness
+nix develop --command -- lake exe emlSmoke          # Run full benchmark
 ```
 
-The egglog binary is at `~/egglog/target/release/egglog` after `cargo build --release`.
+**Always test through the Lean harness** (`lake exe emlSmoke`), never through
+ad-hoc bash scripts. The harness:
+- Creates egglog contexts via FFI with configurable threads/proofs/term-encoding
+- Runs each layer file and extracts results
+- Computes K in the paper's {1, eml} basis
+- Checks purity (no semantic nodes in extracted tree)
+- Compares against the paper's Table 4 values
+
+To add a new test: add a new `lean_exe` in `lakefile.lean` with a `test/` source
+file that uses the `EgglogContext` API. Do NOT use bash scripts to parse egglog
+output.
 
 ## Egglog reference
 

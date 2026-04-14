@@ -1,27 +1,33 @@
 use egglog::EGraph;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::sync::Once;
 
 const EMPTY_C_STRING: &[u8] = b"\0";
 
 /// Opaque context wrapping an egglog EGraph and string stash.
 struct EgglogContext {
     egraph: EGraph,
-    /// Stashed CStrings so we can return pointers that outlive the call.
     stash: Vec<CString>,
     last_error: Option<CString>,
 }
 
-impl Default for EgglogContext {
-    fn default() -> Self {
+impl EgglogContext {
+    fn new(term_encoding: bool, proofs: bool, seminaive: bool) -> Self {
+        let mut egraph = if proofs {
+            EGraph::new_with_proofs()
+        } else if term_encoding {
+            EGraph::new_with_term_encoding()
+        } else {
+            EGraph::default()
+        };
+        egraph.seminaive = seminaive;
         Self {
-            egraph: EGraph::default(),
+            egraph,
             stash: Vec::new(),
             last_error: None,
         }
     }
-}
 
-impl EgglogContext {
     fn stash_string(&mut self, s: String) -> *const c_char {
         match CString::new(s) {
             Ok(cs) => {
@@ -75,11 +81,45 @@ unsafe fn ptr_to_str(ptr: *const c_char) -> Option<&'static str> {
     }
 }
 
-// --- C ABI entry points ---
+// --- Thread pool initialization ---
 
+static THREAD_POOL_INIT: Once = Once::new();
+
+/// Set the global rayon thread pool size. Must be called before creating
+/// any EgglogContext. Passing 0 uses all available cores.
+#[unsafe(no_mangle)]
+pub extern "C" fn eml_egglog_set_threads_raw(num_threads: u32) {
+    THREAD_POOL_INIT.call_once(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads as usize)
+            .build_global()
+            .unwrap_or(());
+    });
+}
+
+// --- Context lifecycle ---
+
+/// Create a new egglog context with default settings (seminaive, no proofs).
 #[unsafe(no_mangle)]
 pub extern "C" fn eml_egglog_context_new_raw() -> *mut c_void {
-    Box::into_raw(Box::new(EgglogContext::default())) as *mut c_void
+    Box::into_raw(Box::new(EgglogContext::new(false, false, true))) as *mut c_void
+}
+
+/// Create a new egglog context with configuration flags.
+/// term_encoding: use explicit UF tables (enables proof tracking)
+/// proofs: enable proof generation (implies term_encoding)
+/// seminaive: use seminaive evaluation (default true; false = naive)
+#[unsafe(no_mangle)]
+pub extern "C" fn eml_egglog_context_new_configured_raw(
+    term_encoding: u32,
+    proofs: u32,
+    seminaive: u32,
+) -> *mut c_void {
+    Box::into_raw(Box::new(EgglogContext::new(
+        term_encoding != 0,
+        proofs != 0,
+        seminaive != 0,
+    ))) as *mut c_void
 }
 
 #[unsafe(no_mangle)]
@@ -88,6 +128,8 @@ pub unsafe extern "C" fn eml_egglog_context_free_raw(ctx: *mut c_void) {
         unsafe { drop(Box::from_raw(ctx as *mut EgglogContext)) };
     }
 }
+
+// --- Program execution ---
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn eml_egglog_run_program_raw(
@@ -124,7 +166,6 @@ pub unsafe extern "C" fn eml_egglog_extract_raw(
         return std::ptr::null();
     };
 
-    // Build and run an extract command
     let extract_cmd = if variants <= 1 {
         format!("(extract {expr})")
     } else {
@@ -150,4 +191,14 @@ pub unsafe extern "C" fn eml_egglog_last_error_raw(ctx: *const c_void) -> *const
         Some(cs) => cs.as_ptr(),
         None => std::ptr::null(),
     }
+}
+
+/// Get the number of tuples (rows across all functions) in the e-graph.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn eml_egglog_num_tuples_raw(ctx: *const c_void) -> u64 {
+    if ctx.is_null() {
+        return 0;
+    }
+    let ctx = unsafe { &*(ctx as *const EgglogContext) };
+    ctx.egraph.num_tuples() as u64
 }
