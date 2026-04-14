@@ -1,0 +1,33 @@
+(include "eml_v3.egg")
+
+; Override: unguarded ln witness (allows complex intermediates)
+(rewrite (Log x) (EML (One) (EML (EML (One) x) (One))) :ruleset lower)
+
+(positive (One))
+(positive (Var 0))
+(positive (Var 1))
+
+(let $target_exp (Exp (Var 0)))
+(let $target_ln (Log (Var 0)))
+(let $target_neg (Neg (Var 0)))
+(let $target_inv (Inv (Var 0)))
+(let $target_sub (Sub (Var 0) (Var 1)))
+(let $target_add (Add (Var 0) (Var 1)))
+(let $target_mul (Mul (Var 0) (Var 1)))
+(let $target_div (Div (Var 0) (Var 1)))
+
+(run-schedule (repeat 20
+  (seq (repeat 1 lower)
+       (saturate simplify)
+       (saturate analysis))))
+
+(print-size)
+
+(extract $target_exp)
+(extract $target_ln)
+(extract $target_neg)
+(extract $target_inv)
+(extract $target_sub)
+(extract $target_add)
+(extract $target_mul)
+(extract $target_div)
