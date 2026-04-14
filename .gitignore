@@ -1,0 +1,8 @@
+.lake/
+build/
+target/
+*.olean
+*.ilean
+*.trace
+*.hash
+ffi/egglog-rust/target/

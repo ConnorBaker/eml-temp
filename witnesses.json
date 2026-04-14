@@ -1,0 +1,113 @@
+[
+  {
+    "name": "e",
+    "arity": 0,
+    "backend": "EML",
+    "lhs": "EConst",
+    "rhs": "EML(One, One)",
+    "preconditions": [],
+    "uses_extended_reals": false,
+    "source": "paper-explicit",
+    "status": "paper-explicit",
+    "notes": "e = exp(1) - ln(1) = e - 0 = e"
+  },
+  {
+    "name": "exp",
+    "arity": 1,
+    "backend": "EML",
+    "lhs": "Exp(x0)",
+    "rhs": "EML(x0, One)",
+    "preconditions": [],
+    "uses_extended_reals": false,
+    "source": "paper-explicit",
+    "status": "lean-certified",
+    "notes": "exp(x) = exp(x) - ln(1) = exp(x) - 0 = exp(x)"
+  },
+  {
+    "name": "ln",
+    "arity": 1,
+    "backend": "EML",
+    "lhs": "Log(x0)",
+    "rhs": "EML(One, EML(EML(One, x0), One))",
+    "rpn": "11xE1EE",
+    "K": 7,
+    "preconditions": ["log_branch_ok(x0)"],
+    "uses_extended_reals": false,
+    "source": "paper-eq-5",
+    "status": "paper-explicit",
+    "notes": "ln(x) = exp(1) - ln(exp(exp(1) - ln(x)) - ln(1)). Branch-sensitive."
+  },
+  {
+    "name": "sub",
+    "arity": 2,
+    "backend": "EML",
+    "lhs": "Sub(x0, x1)",
+    "rhs": "EML(x0, EML(x1, One))",
+    "K": 5,
+    "preconditions": [],
+    "uses_extended_reals": false,
+    "source": "derived-calc2",
+    "status": "derivable",
+    "notes": "a - b = exp(a) - ln(exp(b)) = eml(a, eml(b, 1))"
+  },
+  {
+    "name": "neg",
+    "arity": 1,
+    "backend": "EML",
+    "lhs": "Neg(x0)",
+    "rhs": "EML(One, EML(EML(One, One), EML(x0, One)))",
+    "preconditions": [],
+    "uses_extended_reals": false,
+    "source": "derived-calc3",
+    "status": "derivable",
+    "notes": "neg(x) = 0 - x. 0 = ln(1) = eml(1,eml(eml(1,1),1)) - but simpler: neg(x) = exp(ln(1)) - ln(exp(x)) via eml. Actually: neg(x) = sub(0, x) and 0 = sub(1, exp(0)) = sub(1, e)... Let egglog derive this from sub + ln witnesses."
+  },
+  {
+    "name": "add",
+    "arity": 2,
+    "backend": "EML",
+    "lhs": "Add(x0, x1)",
+    "rhs": null,
+    "preconditions": [],
+    "uses_extended_reals": false,
+    "source": "derived-calc3",
+    "status": "derivable",
+    "notes": "a + b = a - neg(b) = a - (0 - b). Derivable from sub + neg."
+  },
+  {
+    "name": "inv",
+    "arity": 1,
+    "backend": "EML",
+    "lhs": "Inv(x0)",
+    "rhs": null,
+    "preconditions": ["non_zero(x0)"],
+    "uses_extended_reals": false,
+    "source": "derived-calc3",
+    "status": "derivable",
+    "notes": "inv(x) = exp(-ln(x)). Derivable from exp + neg + ln."
+  },
+  {
+    "name": "mul",
+    "arity": 2,
+    "backend": "EML",
+    "lhs": "Mul(x0, x1)",
+    "rhs": null,
+    "preconditions": [],
+    "uses_extended_reals": false,
+    "source": "derived-calc3",
+    "status": "derivable",
+    "notes": "a * b = exp(ln(a) + ln(b)). Derivable from exp + add + ln."
+  },
+  {
+    "name": "div",
+    "arity": 2,
+    "backend": "EML",
+    "lhs": "Div(x0, x1)",
+    "rhs": null,
+    "preconditions": ["non_zero(x1)"],
+    "uses_extended_reals": false,
+    "source": "derived-calc3",
+    "status": "derivable",
+    "notes": "a / b = a * inv(b) = exp(ln(a) - ln(b)). Derivable from exp + sub + ln."
+  }
+]

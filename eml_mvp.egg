@@ -1,0 +1,158 @@
+; eml_mvp.egg — EML superoptimizer with sound symbolic guards.
+;
+; eml(a, b) = exp(a) - ln(b), with terminal constant 1.
+;
+; Non-zero checking uses e-class inequality against the zero class.
+; The e-graph proves ln(1) = 0 through symbolic rewriting:
+;   Log(One) → EML(One, EML(EML(One,One),One)) → Sub(Exp(One), Exp(One)) → Zero
+; No floating-point arithmetic is involved.
+
+(datatype Expr
+  (One :cost 1)
+  (Var i64 :cost 1)
+  (Exp Expr :cost 10000)
+  (Log Expr :cost 10000)
+  (Neg Expr :cost 10000)
+  (Inv Expr :cost 10000)
+  (Add Expr Expr :cost 10000)
+  (Sub Expr Expr :cost 10000)
+  (Mul Expr Expr :cost 10000)
+  (Div Expr Expr :cost 10000)
+  (EML Expr Expr :cost 1)
+)
+
+; ================================================================
+; Zero class
+; ================================================================
+
+; $Zero is the canonical zero element: Sub(One, One) = 1 - 1 = 0.
+; Log(One) = ln(1) will merge into this class through the rewrite chain.
+(let $Zero (Sub (One) (One)))
+
+; Sub(a, a) = 0 for any a.
+(rewrite (Sub a a) $Zero)
+
+; ================================================================
+; Analysis: property hierarchy
+;
+;   positive(e)     ⟹  real-valued(e)
+;   real-valued(e)  ⟹  principal-strip(e)
+;   Log(z) is always principal-strip
+;   Exp(x) is always non-zero (separate from the zero class)
+; ================================================================
+
+(relation positive (Expr))
+(relation real-valued (Expr))
+(relation principal-strip (Expr))
+(relation log-branch-ok (Expr))
+
+; --- positive ---
+
+(rule ((= e (One))) ((positive e)))
+(rule ((= e (Exp x)) (real-valued x)) ((positive e)))
+(rule ((= e (Mul a b)) (positive a) (positive b)) ((positive e)))
+
+; --- real-valued ---
+
+(rule ((positive e)) ((real-valued e)))
+(rule ((= e (Exp x)) (real-valued x)) ((real-valued e)))
+(rule ((= e (Add a b)) (real-valued a) (real-valued b)) ((real-valued e)))
+(rule ((= e (Sub a b)) (real-valued a) (real-valued b)) ((real-valued e)))
+(rule ((= e (Neg x)) (real-valued x)) ((real-valued e)))
+(rule ((= e (Mul a b)) (real-valued a) (real-valued b)) ((real-valued e)))
+(rule ((= e (Div a b)) (real-valued a) (real-valued b) (!= b $Zero)) ((real-valued e)))
+(rule ((= e (Inv x)) (real-valued x) (!= x $Zero)) ((real-valued e)))
+(rule ((= e (Log x)) (positive x)) ((real-valued e)))
+
+; --- principal-strip ---
+
+(rule ((real-valued e)) ((principal-strip e)))
+(rule ((= e (Log z))) ((principal-strip e)))
+
+; --- log-branch-ok ---
+
+(rule ((positive x)) ((log-branch-ok x)))
+
+; ================================================================
+; EML definition
+; ================================================================
+
+; Collapse direction: Sub(Exp(a), Log(b)) → EML(a, b). Always sound.
+(rewrite (Sub (Exp a) (Log b)) (EML a b))
+
+; Expansion direction is restricted to avoid exponential blowup.
+; Only expand EML nodes built purely from One (needed for zero-class derivation).
+; This enables: Log(One) → EML(One,...) → Sub(Exp(One),...) → Sub(e,e) → Zero.
+(rewrite (EML (One) b) (Sub (Exp (One)) (Log b)))
+(rewrite (EML a (One)) (Sub (Exp a) (Log (One))))
+
+; ================================================================
+; Paper witnesses
+; ================================================================
+
+; exp(x) = eml(x, 1).  Sound: exp(x) - ln(1) = exp(x) - 0 = exp(x).
+(rewrite (Exp x) (EML x (One)))
+
+; ln(x) = eml(1, eml(eml(1, x), 1)).  Requires positive x for branch safety.
+(rewrite (Log x) (EML (One) (EML (EML (One) x) (One)))
+  :when ((log-branch-ok x)))
+
+; ================================================================
+; Guarded algebraic identities
+; ================================================================
+
+; exp(ln(x)) = x.  Sound when x ≠ 0.
+(rewrite (Exp (Log x)) x :when ((!= x $Zero)))
+
+; ln(exp(x)) = x.  Sound when x is in the principal strip.
+(rewrite (Log (Exp x)) x :when ((principal-strip x)))
+
+; exp(a + b) = exp(a) * exp(b).  Always sound on ℂ.
+(rewrite (Exp (Add a b)) (Mul (Exp a) (Exp b)))
+
+; exp(a - b) = exp(a) / exp(b).  Always sound on ℂ.
+(rewrite (Exp (Sub a b)) (Div (Exp a) (Exp b)))
+
+; ================================================================
+; Sub → EML lowering
+; ================================================================
+
+; Sub(a, b) = EML(Log(a), Exp(b))
+; Derivation: a - b = exp(ln(a)) - ln(exp(b)) = eml(ln(a), exp(b))
+; Requires: exp(ln(a)) = a [a ≠ 0] and ln(exp(b)) = b [b in principal strip].
+; Guard: a not in zero class, b in principal strip.
+(rewrite (Sub a b) (EML (Log a) (Exp b))
+  :when ((!= a $Zero) (principal-strip b)))
+
+; ================================================================
+; Arithmetic lowerings
+; ================================================================
+
+; a - b = a + neg(b).
+(rewrite (Sub a b) (Add a (Neg b)))
+
+; neg(x) = 0 - x.
+(rewrite (Neg x) (Sub $Zero x))
+
+; Clean-math neg: neg(z) = 1 - (e - ((e - 1) - z)).
+; All Sub first-args are non-zero: One, Exp(One), Sub(Exp(One), One).
+; The e-graph proves Sub(Exp(One), One) ≠ 0 because no rewrite derives exp(1) = 1.
+(rewrite (Neg x) (Sub (One) (Sub (Exp (One)) (Sub (Sub (Exp (One)) (One)) x))))
+
+; a + b = a - neg(b).
+(rewrite (Add a b) (Sub a (Neg b)))
+
+; neg(neg(x)) = x.
+(rewrite (Neg (Neg x)) x)
+
+; a * b = exp(ln(a) + ln(b)).  Requires a, b ≠ 0.
+(rewrite (Mul a b) (Exp (Add (Log a) (Log b)))
+  :when ((!= a $Zero) (!= b $Zero)))
+
+; a / b = exp(ln(a) - ln(b)).  Requires a, b ≠ 0.
+(rewrite (Div a b) (Exp (Sub (Log a) (Log b)))
+  :when ((!= a $Zero) (!= b $Zero)))
+
+; 1/x = exp(-ln(x)).  Requires x ≠ 0.
+(rewrite (Inv x) (Exp (Neg (Log x)))
+  :when ((!= x $Zero)))

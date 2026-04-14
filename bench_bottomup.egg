@@ -1,0 +1,174 @@
+; Pure bottom-up approach: enumerate EML trees, expand to semantic, merge with targets.
+; NO top-down lowering rules. Only simplification.
+
+(datatype Expr
+  (One :cost 1)
+  (Var i64 :cost 1)
+  (Exp Expr :cost 10000)
+  (Log Expr :cost 10000)
+  (Neg Expr :cost 10000)
+  (Inv Expr :cost 10000)
+  (Add Expr Expr :cost 10000)
+  (Sub Expr Expr :cost 10000)
+  (Mul Expr Expr :cost 10000)
+  (Div Expr Expr :cost 10000)
+  (EML Expr Expr :cost 1)
+)
+
+(ruleset analysis)
+(ruleset enumerate)
+(ruleset expand)
+(ruleset simplify)
+
+; ================================================================
+; Zero class
+; ================================================================
+
+(let $Zero (Sub (One) (One)))
+(union (Log (One)) $Zero)
+
+; ================================================================
+; Analysis
+; ================================================================
+
+(relation positive (Expr))
+(relation real-valued (Expr))
+(relation principal-strip (Expr))
+
+(rule ((positive e)) ((real-valued e)) :ruleset analysis)
+(rule ((real-valued e)) ((principal-strip e)) :ruleset analysis)
+(rule ((= e (One))) ((positive e)) :ruleset analysis)
+(rule ((= e (Exp x)) (real-valued x)) ((positive e)) :ruleset analysis)
+(rule ((= e (Mul a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
+(rule ((= e (Exp x)) (real-valued x)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Sub a b)) (real-valued a) (real-valued b)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Neg x)) (real-valued x)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Add a b)) (real-valued a) (real-valued b)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Mul a b)) (real-valued a) (real-valued b)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Log x)) (positive x)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Log z))) ((principal-strip e)) :ruleset analysis)
+
+; ================================================================
+; Enumeration: generate EML trees bottom-up
+; ================================================================
+
+(relation eml-node (Expr))
+(function kval (Expr) i64 :merge (min old new))
+
+(rule ((= e (One))) ((eml-node e) (set (kval e) 1)) :ruleset enumerate)
+(rule ((= e (Var _))) ((eml-node e) (set (kval e) 1)) :ruleset enumerate)
+(rule ((= e (EML a b)) (eml-node a) (eml-node b) (= ka (kval a)) (= kb (kval b)))
+      ((eml-node e) (set (kval e) (+ 1 (+ ka kb)))) :ruleset enumerate)
+
+; Generate K≤13 EML trees
+(rule ((eml-node a) (eml-node b)
+       (= ka (kval a)) (= kb (kval b))
+       (<= (+ 1 (+ ka kb)) 13))
+      ((EML a b))
+      :ruleset enumerate)
+
+; ================================================================
+; Expansion: EML → semantic form (for merging with targets)
+; Only expand eml-node trees, not intermediates from simplification.
+; ================================================================
+
+; EML(a, b) = exp(a) - ln(b)
+(rule ((eml-node e) (= e (EML a b)))
+      ((Sub (Exp a) (Log b)))
+      :ruleset expand)
+
+; ================================================================
+; Simplification: reduce semantic expressions
+; These are the algebraic identities that let expanded EML trees
+; merge with target expressions.
+; ================================================================
+
+; Sub(a, a) = 0
+(rewrite (Sub a a) $Zero :ruleset simplify)
+
+; exp(ln(x)) = x when x ≠ 0
+(rewrite (Exp (Log x)) x :when ((!= x $Zero)) :ruleset simplify)
+
+; ln(exp(x)) = x when x in principal strip
+(rewrite (Log (Exp x)) x :when ((principal-strip x)) :ruleset simplify)
+
+; exp(x) - 0 = exp(x), i.e., Sub(Exp(x), $Zero) = Exp(x)
+(rewrite (Sub (Exp x) $Zero) (Exp x) :ruleset simplify)
+
+; 0 - x = -x
+(rewrite (Sub $Zero x) (Neg x) :ruleset simplify)
+
+; Neg(Neg(x)) = x
+(rewrite (Neg (Neg x)) x :ruleset simplify)
+
+; exp(a) - exp(b) as Neg: Sub(Exp(a), Exp(b)) when a=b → 0 (handled by Sub a a)
+; exp(a) * exp(b) = exp(a + b)
+(rewrite (Mul (Exp a) (Exp b)) (Exp (Add a b)) :ruleset simplify)
+
+; exp(a) / exp(b) = exp(a - b)
+(rewrite (Div (Exp a) (Exp b)) (Exp (Sub a b)) :ruleset simplify)
+
+; Arithmetic identities
+(rewrite (Add a $Zero) a :ruleset simplify)
+(rewrite (Add $Zero a) a :ruleset simplify)
+(rewrite (Sub a $Zero) a :ruleset simplify)
+(rewrite (Mul a (One)) a :ruleset simplify)
+(rewrite (Mul (One) a) a :ruleset simplify)
+(rewrite (Neg $Zero) $Zero :ruleset simplify)
+
+; exp(0) = 1
+(rewrite (Exp $Zero) (One) :ruleset simplify)
+
+; Arithmetic: commutativity
+(rewrite (Add a b) (Add b a) :ruleset simplify)
+(rewrite (Mul a b) (Mul b a) :ruleset simplify)
+
+; Arithmetic: Sub/Add relationships
+(rewrite (Sub a (Neg b)) (Add a b) :ruleset simplify)
+(rewrite (Add a (Neg b)) (Sub a b) :ruleset simplify)
+(rewrite (Neg (Sub a b)) (Sub b a) :ruleset simplify)
+(rewrite (Sub a b) (Neg (Sub b a)) :ruleset simplify)
+
+; Arithmetic: distribution/cancellation
+(rewrite (Sub (Add a b) b) a :ruleset simplify)
+(rewrite (Sub (Add a b) a) b :ruleset simplify)
+(rewrite (Add (Sub a b) b) a :ruleset simplify)
+(rewrite (Add a (Sub b a)) b :ruleset simplify)
+
+; Nested Sub simplification
+(rewrite (Sub a (Sub a b)) b :ruleset simplify)
+(rewrite (Sub a (Sub b c)) (Add (Sub a b) c) :ruleset simplify)
+
+; ================================================================
+; Targets
+; ================================================================
+
+(positive (One))
+(positive (Var 0))
+(positive (Var 1))
+
+(let $target_exp (Exp (Var 0)))
+(let $target_neg (Neg (Var 0)))
+(let $target_sub (Sub (Var 0) (Var 1)))
+(let $target_mul (Mul (Var 0) (Var 1)))
+
+; ================================================================
+; Schedule: enumerate, then expand+simplify iteratively
+; ================================================================
+
+(unstable-combined-ruleset expand-and-simplify expand simplify analysis)
+
+(run-schedule
+  (seq
+    (saturate analysis)
+    (repeat 6 enumerate)
+    (repeat 6 expand-and-simplify)
+    (repeat 3 enumerate)
+    (repeat 6 expand-and-simplify)))
+
+(print-size)
+
+(extract $target_exp)
+(extract $target_neg)
+(extract $target_sub)
+(extract $target_mul)

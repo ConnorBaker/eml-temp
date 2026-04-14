@@ -1,0 +1,14 @@
+(include "eml_mvp.egg")
+
+(positive (One))
+(positive (Var 0))
+(positive (Var 1))
+
+(let $target_neg (Neg (Var 0)))
+(let $target_mul (Mul (Var 0) (Var 1)))
+
+; Run many iterations to let the recursive lowering complete
+(run 50)
+
+(extract $target_neg)
+(extract $target_mul)
