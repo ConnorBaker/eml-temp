@@ -68,7 +68,9 @@
 (rewrite (Add a $Zero) a :ruleset simplify)
 (rewrite (Add $Zero a) a :ruleset simplify)
 (rewrite (Sub a $Zero) a :ruleset simplify)
-(rewrite (Sub $Zero a) (Neg a) :ruleset simplify)
+; REMOVED: Sub($Zero, a) → Neg(a) was cycling with Neg(x) → Sub($Zero, x).
+; The Neg→Sub direction is the lowering path; we keep that and let
+; Sub($Zero, x) lower to EML via the Sub→EML rule.
 
 ; Multiplicative identity
 (rewrite (Mul a (One)) a :ruleset simplify)
