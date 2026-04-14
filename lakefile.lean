@@ -100,3 +100,8 @@ lean_exe emlLongRun where
   root := `EmlLongRun
   srcDir := "test"
   moreLinkArgs := #["-lstdc++"]
+
+lean_exe emlEnumerate where
+  root := `EmlEnumerate
+  srcDir := "test"
+  moreLinkArgs := #["-lstdc++"]
