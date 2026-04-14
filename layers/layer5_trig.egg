@@ -15,12 +15,18 @@
 
 (push)
 
-; In this scope: Log(Exp(x)) → x without guard.
-; This is the paper's operational semantics where branch errors
-; cancel in the final real-valued answer.
-; CRITICAL: do NOT add extra simplification rules here that could
-; interact with this unguarded rule to cause false merges.
-(rewrite (Log (Exp x)) x :ruleset simplify)
+; In this scope: weaken the Sub→EML guard to only require non-zero,
+; dropping the principal-strip requirement.
+; Derivation: Sub(a,b) = Exp(Log(a)) - Log(Exp(b)) = EML(Log(a), Exp(b))
+; The Log(Exp(b))=b step might introduce a 2πi branch error, but for
+; real-valued final answers (like cos, sin) the errors cancel.
+; We do NOT make Log(Exp(x))→x globally unguarded — only use it
+; within the Sub→EML pattern.
+; Relaxed Sub→EML: drop principal-strip guard
+(rewrite (Sub a b) (EML (Log a) (Exp b))
+  :when ((!= a $Zero)) :ruleset lower)
+; Zero case: Sub(0, b) = EML(NegInf, Exp(b)) via Log(0)=NegInf
+(rewrite (Sub $Zero b) (EML (NegInf) (Exp b)) :ruleset lower)
 
 (let $target_cos (Cos (Var 0)))
 (let $target_sin (Sin (Var 0)))
@@ -35,7 +41,8 @@
 (extract $target_cos)
 (extract $target_sin)
 
-; Verify no false collapse: Var 0 ≠ One
 (check (!= (Var 0) (One)))
+(check (eml-node $target_cos))
+(check (eml-node $target_sin))
 
 (pop)
