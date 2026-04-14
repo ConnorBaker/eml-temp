@@ -85,3 +85,8 @@ lean_exe emlTermEncTest where
   root := `EmlTermEncTest
   srcDir := "test"
   moreLinkArgs := #["-lstdc++"]
+
+lean_exe emlAddInspect where
+  root := `EmlAddInspect
+  srcDir := "test"
+  moreLinkArgs := #["-lstdc++"]
