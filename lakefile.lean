@@ -75,3 +75,13 @@ lean_exe emlSmoke where
   root := `EmlSmoke
   srcDir := "test"
   moreLinkArgs := #["-lstdc++"]
+
+lean_exe emlConfigTest where
+  root := `EmlConfigTest
+  srcDir := "test"
+  moreLinkArgs := #["-lstdc++"]
+
+lean_exe emlTermEncTest where
+  root := `EmlTermEncTest
+  srcDir := "test"
+  moreLinkArgs := #["-lstdc++"]
