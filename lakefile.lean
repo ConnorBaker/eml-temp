@@ -90,3 +90,8 @@ lean_exe emlAddInspect where
   root := `EmlAddInspect
   srcDir := "test"
   moreLinkArgs := #["-lstdc++"]
+
+lean_exe emlSaturationTest where
+  root := `EmlSaturationTest
+  srcDir := "test"
+  moreLinkArgs := #["-lstdc++"]
