@@ -41,7 +41,17 @@
 (extract $target_cos)
 (extract $target_sin)
 
+; Soundness checks
 (check (!= (Var 0) (One)))
+
+; Certificate: the targets are real-valued (proved by purely-imaginary analysis).
+; This justifies the relaxed Sub→EML guard in this scope: for real-valued final
+; answers, any 2πi branch errors in intermediate complex computations project
+; to zero in the real part.
+(check (real-valued $target_cos))
+(check (real-valued $target_sin))
+
+; Extraction check
 (check (eml-node $target_cos))
 (check (eml-node $target_sin))
 

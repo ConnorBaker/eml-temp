@@ -119,6 +119,7 @@
 (relation principal-strip (Expr))
 (relation real-valued (Expr))
 (relation log-branch-ok (Expr))
+(relation purely-imaginary (Expr))
 
 ; positive seeds
 (rule ((= e (One))) ((positive e)) :ruleset analysis)
@@ -145,6 +146,40 @@
 
 ; log-branch-ok: positive
 (rule ((positive x)) ((log-branch-ok x)) :ruleset analysis)
+
+; ================================================================
+; Purely-imaginary analysis
+; ================================================================
+
+; Propagation
+(rule ((= e (Neg x)) (purely-imaginary x)) ((purely-imaginary e)) :ruleset analysis)
+(rule ((= e (Add a b)) (purely-imaginary a) (purely-imaginary b)) ((purely-imaginary e)) :ruleset analysis)
+(rule ((= e (Sub a b)) (purely-imaginary a) (purely-imaginary b)) ((purely-imaginary e)) :ruleset analysis)
+(rule ((= e (Mul a b)) (purely-imaginary a) (real-valued b)) ((purely-imaginary e)) :ruleset analysis)
+(rule ((= e (Mul a b)) (real-valued a) (purely-imaginary b)) ((purely-imaginary e)) :ruleset analysis)
+(rule ((= e (Half x)) (purely-imaginary x)) ((purely-imaginary e)) :ruleset analysis)
+
+; Product of two purely-imaginary values is real: (ia)(ib) = -ab
+(rule ((= e (Mul a b)) (purely-imaginary a) (purely-imaginary b)) ((real-valued e)) :ruleset analysis)
+
+; real-valued through unary ops
+(rule ((= e (Neg x)) (real-valued x)) ((real-valued e)) :ruleset analysis)
+(rule ((= e (Half x)) (real-valued x)) ((real-valued e)) :ruleset analysis)
+
+; ================================================================
+; Conjugation-based realness (trig-enabling rules)
+; ================================================================
+
+; exp(z) + exp(-z) is real when z is purely imaginary.
+; Proof: conj(exp(z)) = exp(conj(z)) = exp(-z) for purely-imaginary z.
+; Therefore exp(z) + exp(-z) = exp(z) + conj(exp(z)) which is always real.
+(rule ((= e (Add (Exp z) (Exp nz))) (= nz (Neg z)) (purely-imaginary z))
+      ((real-valued e)) :ruleset analysis)
+
+; exp(z) - exp(-z) is purely imaginary when z is purely imaginary.
+; Proof: this equals exp(z) - conj(exp(z)) which is always purely imaginary.
+(rule ((= e (Sub (Exp z) (Exp nz))) (= nz (Neg z)) (purely-imaginary z))
+      ((purely-imaginary e)) :ruleset analysis)
 
 ; ================================================================
 ; EML collapse rule

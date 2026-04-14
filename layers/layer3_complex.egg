@@ -27,6 +27,9 @@
 ; But Log(I) = iπ/2, so im-pi-coeff(Log(I)) = 1/2.
 ; This is derived: Log(Exp(half_ln_neg1)) → half_ln_neg1 (principal-strip check).
 
+; I is purely imaginary
+(purely-imaginary $I)
+
 ; ================================================================
 ; Verification
 ; ================================================================
