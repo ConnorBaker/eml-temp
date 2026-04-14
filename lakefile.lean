@@ -95,3 +95,8 @@ lean_exe emlSaturationTest where
   root := `EmlSaturationTest
   srcDir := "test"
   moreLinkArgs := #["-lstdc++"]
+
+lean_exe emlLongRun where
+  root := `EmlLongRun
+  srcDir := "test"
+  moreLinkArgs := #["-lstdc++"]
