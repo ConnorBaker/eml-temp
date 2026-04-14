@@ -1,0 +1,25 @@
+; Full benchmark of all layers.
+; Note: trig targets are inside push/pop in layer5, so we can't extract
+; them from here. Instead, we run layer5 directly (which extracts internally)
+; and run layers 1-4 here.
+
+(include "layers/layer4_hyperbolic.egg")
+
+; All layer 1-4 targets already defined and verified.
+; Extract with labels.
+
+(extract $target_exp)
+(extract $target_ln)
+(extract $target_sub)
+(extract $target_neg)
+(extract $target_inv)
+(extract $target_add)
+(extract $target_mul)
+(extract $target_div)
+(extract $target_sqr)
+(extract $target_half)
+(extract $target_sqrt)
+(extract $I)
+(extract $target_cosh)
+(extract $target_sinh)
+(extract $target_tanh)
