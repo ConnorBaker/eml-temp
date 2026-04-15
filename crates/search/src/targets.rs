@@ -69,7 +69,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(-5, 1),
             ],
         }),
-        "inv" => Ok(TargetDef {
+        "recip" => Ok(TargetDef {
             desc: "1/x",
             c_expr: "(1.0 / x)",
             eval_points: vec![(2, 1, 97, 1), (3, 1, 97, 1), (5, 1, 97, 1)],
