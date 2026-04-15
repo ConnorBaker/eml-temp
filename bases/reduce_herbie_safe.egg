@@ -1,0 +1,60 @@
+; reduce_herbie_safe.egg — Curated subset of Herbie rules.
+;
+; Only includes rules that are sound for symbolic equivalence
+; over positive reals. Excludes:
+; - Commutativity/associativity (divergent, handled by explore ruleset)
+; - Rules involving Num constants (conflict with our One-based system)
+; - Rules requiring domain restrictions we don't track
+;
+; Source: Herbie rules.rkt, filtered manually.
+
+; ── Definitional: trig via exp ───────────────────────────────────────────────
+
+(rewrite (Sinh x) (Div (Sub (Exp x) (Exp (Neg x))) (Add (One) (One))) :ruleset simplify)
+(rewrite (Cosh x) (Div (Add (Exp x) (Exp (Neg x))) (Add (One) (One))) :ruleset simplify)
+(rewrite (Tanh x) (Div (Sub (Exp x) (Exp (Neg x))) (Add (Exp x) (Exp (Neg x)))) :ruleset simplify)
+(rewrite (Div (Sub (Exp x) (Exp (Neg x))) (Add (One) (One))) (Sinh x) :ruleset simplify)
+(rewrite (Div (Add (Exp x) (Exp (Neg x))) (Add (One) (One))) (Cosh x) :ruleset simplify)
+(rewrite (Tanh x) (Div (Sinh x) (Cosh x)) :ruleset simplify)
+(rewrite (Div (Sinh x) (Cosh x)) (Tanh x) :ruleset simplify)
+
+; ── Inverse hyperbolic definitions ───────────────────────────────────────────
+
+(rewrite (Arcsinh x) (Log (Add x (Sqrt (Add (Mul x x) (One))))) :ruleset simplify)
+(rewrite (Arccosh x) (Log (Add x (Sqrt (Sub (Mul x x) (One))))) :ruleset simplify)
+
+; ── Power / root ─────────────────────────────────────────────────────────────
+
+(rewrite (Sqrt x) (Pow x (Div (One) (Add (One) (One)))) :ruleset simplify)
+(rewrite (Pow x (Div (One) (Add (One) (One)))) (Sqrt x) :ruleset simplify)
+(rewrite (Sqrt (Mul a a)) (Fabs a) :ruleset simplify)
+(rewrite (Mul (Sqrt a) (Sqrt a)) a :ruleset simplify)
+
+; ── Exp / log identities ────────────────────────────────────────────────────
+
+(rewrite (Exp (Log x)) x :ruleset simplify)
+(rewrite (Mul (Exp a) (Exp b)) (Exp (Add a b)) :ruleset simplify)
+(rewrite (Div (Exp a) (Exp b)) (Exp (Sub a b)) :ruleset simplify)
+(rewrite (Exp (Neg a)) (Div (One) (Exp a)) :ruleset simplify)
+(rewrite (Log (Div a b)) (Sub (Log a) (Log b)) :ruleset simplify)
+(rewrite (Log (Mul a b)) (Add (Log a) (Log b)) :ruleset simplify)
+(rewrite (Log (Exp a)) a :ruleset simplify)
+(rewrite (Log (Sqrt a)) (Div (Log a) (Add (One) (One))) :ruleset simplify)
+
+; ── Arithmetic simplification ────────────────────────────────────────────────
+
+(rewrite (Sub a a) (Sub (One) (One)) :ruleset simplify)
+(rewrite (Neg (Neg x)) x :ruleset simplify)
+(rewrite (Sub a (Neg b)) (Add a b) :ruleset simplify)
+(rewrite (Add a (Neg b)) (Sub a b) :ruleset simplify)
+(rewrite (Div a a) (One) :ruleset simplify)
+
+; ── Commutativity (explore ruleset — bounded) ────────────────────────────────
+
+(rewrite (Add a b) (Add b a) :ruleset explore)
+(rewrite (Mul a b) (Mul b a) :ruleset explore)
+
+; ── Erfc ─────────────────────────────────────────────────────────────────────
+
+(rewrite (Erfc x) (Sub (One) (Erf x)) :ruleset simplify)
+(rewrite (Sub (One) (Erf x)) (Erfc x) :ruleset simplify)

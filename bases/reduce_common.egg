@@ -14,6 +14,7 @@
 (ruleset lower)
 (ruleset simplify)
 (ruleset collapse)
+(ruleset explore)  ; divergent rules (commutativity, associativity) — bounded only
 
 ; ── Zero class ───────────────────────────────────────────────────────────────
 

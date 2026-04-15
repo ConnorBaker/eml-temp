@@ -298,8 +298,16 @@ fn main() {
             continue;
         }
 
+        // Classify: divergent rules (commutativity, associativity) go in
+        // a separate ruleset so they can be bounded independently.
+        let ruleset = if name.contains("commutative") || name.contains("associate") {
+            "explore"
+        } else {
+            "simplify"
+        };
+
         println!("; {name}");
-        println!("(rewrite {lhs_egg} {rhs_egg} :ruleset simplify)");
+        println!("(rewrite {lhs_egg} {rhs_egg} :ruleset {ruleset})");
         count += 1;
     }
 

@@ -9,41 +9,41 @@
 
 ; ── arithmetic ──
 ; +-commutative
-(rewrite (Add a b) (Add b a) :ruleset simplify)
+(rewrite (Add a b) (Add b a) :ruleset explore)
 ; *-commutative
-(rewrite (Mul a b) (Mul b a) :ruleset simplify)
+(rewrite (Mul a b) (Mul b a) :ruleset explore)
 ; associate-+r+
-(rewrite (Add a (Add b c)) (Add (Add a b) c) :ruleset simplify)
+(rewrite (Add a (Add b c)) (Add (Add a b) c) :ruleset explore)
 ; associate-+l+
-(rewrite (Add (Add a b) c) (Add a (Add b c)) :ruleset simplify)
+(rewrite (Add (Add a b) c) (Add a (Add b c)) :ruleset explore)
 ; associate-+r-
-(rewrite (Add a (Sub b c)) (Sub (Add a b) c) :ruleset simplify)
+(rewrite (Add a (Sub b c)) (Sub (Add a b) c) :ruleset explore)
 ; associate-+l-
-(rewrite (Add (Sub a b) c) (Sub a (Sub b c)) :ruleset simplify)
+(rewrite (Add (Sub a b) c) (Sub a (Sub b c)) :ruleset explore)
 ; associate--r+
-(rewrite (Sub a (Add b c)) (Sub (Sub a b) c) :ruleset simplify)
+(rewrite (Sub a (Add b c)) (Sub (Sub a b) c) :ruleset explore)
 ; associate--l+
-(rewrite (Sub (Add a b) c) (Add a (Sub b c)) :ruleset simplify)
+(rewrite (Sub (Add a b) c) (Add a (Sub b c)) :ruleset explore)
 ; associate--l-
-(rewrite (Sub (Sub a b) c) (Sub a (Add b c)) :ruleset simplify)
+(rewrite (Sub (Sub a b) c) (Sub a (Add b c)) :ruleset explore)
 ; associate--r-
-(rewrite (Sub a (Sub b c)) (Add (Sub a b) c) :ruleset simplify)
+(rewrite (Sub a (Sub b c)) (Add (Sub a b) c) :ruleset explore)
 ; associate-*r*
-(rewrite (Mul a (Mul b c)) (Mul (Mul a b) c) :ruleset simplify)
+(rewrite (Mul a (Mul b c)) (Mul (Mul a b) c) :ruleset explore)
 ; associate-*l*
-(rewrite (Mul (Mul a b) c) (Mul a (Mul b c)) :ruleset simplify)
+(rewrite (Mul (Mul a b) c) (Mul a (Mul b c)) :ruleset explore)
 ; associate-*r/
-(rewrite (Mul a (Div b c)) (Div (Mul a b) c) :ruleset simplify)
+(rewrite (Mul a (Div b c)) (Div (Mul a b) c) :ruleset explore)
 ; associate-*l/
-(rewrite (Mul (Div a b) c) (Div (Mul a c) b) :ruleset simplify)
+(rewrite (Mul (Div a b) c) (Div (Mul a c) b) :ruleset explore)
 ; associate-/r*
-(rewrite (Div a (Mul b c)) (Div (Div a b) c) :ruleset simplify)
+(rewrite (Div a (Mul b c)) (Div (Div a b) c) :ruleset explore)
 ; associate-/r/
-(rewrite (Div a (Div b c)) (Mul (Div a b) c) :ruleset simplify)
+(rewrite (Div a (Div b c)) (Mul (Div a b) c) :ruleset explore)
 ; associate-/l/
-(rewrite (Div (Div b c) a) (Div b (Mul c a)) :ruleset simplify)
+(rewrite (Div (Div b c) a) (Div b (Mul c a)) :ruleset explore)
 ; associate-/l*
-(rewrite (Div (Mul b c) a) (Mul b (Div c a)) :ruleset simplify)
+(rewrite (Div (Mul b c) a) (Mul b (Div c a)) :ruleset explore)
 ; rgt-mult-inverse
 (rewrite (Mul a (Div (Num 1) a)) (Num 1) :ruleset simplify)
 ; lft-mult-inverse

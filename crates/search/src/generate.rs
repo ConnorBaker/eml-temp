@@ -84,11 +84,12 @@ fn search_at_k(
 fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
     let program = format!(
         "{preamble}\n(let $candidate {sexp})\n\
-         (run-schedule (repeat 20 \
+         (run-schedule (repeat 10 \
              (seq (saturate analysis) \
                   (repeat 1 lower) \
                   (repeat 1 collapse) \
-                  (repeat 2 simplify) \
+                  (saturate simplify) \
+                  (repeat 1 explore) \
                   (saturate analysis))))\n\
          (extract $candidate)"
     );
