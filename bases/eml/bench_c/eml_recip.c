@@ -1,4 +1,4 @@
-// eml_recip — naive EML tree, K=5
+// eml_recip — naive tree, K=5
 // Tree: (EML (EML (NegInf) (Var 0)) (One))
 #include "eml.h"
 

@@ -953,8 +953,12 @@ dependencies = [
 name = "tree-search"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
+ "csv",
+ "egglog",
  "expr-dag",
+ "mimalloc",
  "rayon",
 ]
 

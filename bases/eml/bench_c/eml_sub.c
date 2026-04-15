@@ -1,4 +1,4 @@
-// eml_sub — naive EML tree, K=11
+// eml_sub — naive tree, K=11
 // Tree: (EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (Var 1) (One)))
 #include "eml.h"
 
