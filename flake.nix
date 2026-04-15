@@ -38,6 +38,11 @@
         {
           _module.args.pkgs = import inputs.nixpkgs {
             inherit system;
+            config = {
+              allowUnfree = true;
+              cudaSupport = true;
+              cudaCapabilities = [ "8.9" ];
+            };
           };
 
           legacyPackages = pkgs;
@@ -45,10 +50,19 @@
           devShells.default = pkgs.mkShell {
             inputsFrom = [ config.pre-commit.devShell ];
             packages = [
-              pkgs.lean4
               pkgs.cargo
               pkgs.rustc
               pkgs.gcc
+            ];
+          };
+
+          # Shell with CUDA for GPU math function analysis
+          devShells.cuda = pkgs.mkShell {
+            packages = [
+              pkgs.cudaPackages.cuda_nvcc
+              pkgs.cudaPackages.cuda_cudart
+              pkgs.cudaPackages.cuda_cuobjdump
+              pkgs.cudaPackages.cuda_nvdisasm
             ];
           };
 
@@ -71,9 +85,11 @@
               # Nix
               nixfmt.enable = true;
 
-              # Shell
-              shellcheck.enable = true;
-              shfmt.enable = true;
+              # Rust
+              rustfmt.enable = true;
+
+              # C
+              clang-format.enable = true;
             };
           };
         };

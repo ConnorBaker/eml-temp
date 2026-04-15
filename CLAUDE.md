@@ -3,28 +3,28 @@
 ## Project
 
 Equality saturation superoptimizer for the EML operator `eml(x, y) = exp(x) - ln(y)`.
-Uses egglog (local checkout at `~/egglog`) for rewriting and Lean 4 + Mathlib for
-certification. Nix flake provides the dev environment.
+Pure Rust implementation using egglog for rewriting. Nix flake provides the dev
+environment (cargo, rustc, gcc).
 
 ## Build and test
 
 ```
-nix develop --command -- lake build EmlOptimizer   # Lean library
-nix develop --command -- lake build emlSmoke        # Lean benchmark harness
-nix develop --command -- lake exe emlSmoke          # Run full benchmark
+cargo build --release                                              # Build all crates
+cargo test                                                         # Run all tests
+cargo run --release -p eml-search -- <max_k> <target>              # K-minimal tree search
+cargo run --release -p eml-tools -- reduce <rules.egg>             # Reduce an EML tree
+cargo run --release -p eml-tools -- smoke <layer.egg> -t <targets.csv>  # Smoke test
 ```
 
-**Always test through the Lean harness** (`lake exe emlSmoke`), never through
-ad-hoc bash scripts. The harness:
-- Creates egglog contexts via FFI with configurable threads/proofs/term-encoding
+**Always test through the smoke harness** (`cargo run --release -p eml-tools -- smoke`),
+never through ad-hoc bash scripts. The harness:
 - Runs each layer file and extracts results
 - Computes K in the paper's {1, eml} basis
 - Checks purity (no semantic nodes in extracted tree)
 - Compares against the paper's Table 4 values
 
-To add a new test: add a new `lean_exe` in `lakefile.lean` with a `test/` source
-file that uses the `EgglogContext` API. Do NOT use bash scripts to parse egglog
-output.
+To add a new test: add a new subcommand or test case in `crates/tools/`. Do NOT
+use bash scripts to parse egglog output.
 
 ## Egglog reference
 
@@ -139,7 +139,16 @@ github.com/VA00/SymbolicRegressionPackage:
 
 ## Architecture
 
-### Layers (in `layers/`)
+### Workspace layout
+
+- `crates/dag/` — expr-dag library (ExprDag, normalization)
+- `crates/search/` — eml-search binary (K-minimal tree search)
+- `crates/tools/` — eml-tools binary with subcommands: reduce, smoke
+- `bases/eml/` — EML-specific data (layers/*.egg, search_results/, bench_c/, reduce.egg, targets.csv)
+- `survey/` — CPU/GPU measurement scripts and data
+- `flake.nix` — Nix dev environment (provides cargo, rustc, gcc)
+
+### Layers (in `bases/eml/layers/`)
 
 Each layer is a separate .egg file that includes previous layers.
 - `core.egg` — datatype, rulesets, zero class, extended-real rules, im-pi-coeff analysis

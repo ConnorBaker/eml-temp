@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.dependencies]
+egglog = { path = "/home/connorbaker/egglog", default-features = false }
+rayon = "1"
+mimalloc = "0.1"
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+lto = true

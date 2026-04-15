@@ -1,0 +1,12 @@
+[package]
+name = "rewrite-tools"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+expr-dag = { path = "../dag" }
+egglog = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+csv = { workspace = true }
+mimalloc = { workspace = true }
