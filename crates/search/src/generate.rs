@@ -3,8 +3,8 @@
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{catalan_table, evaluate_tree, format_tree_sexp, leaf_code_to_array};
 use crate::targets::{self, TargetMatch};
-use egglog::EGraph;
 use expr_dag::cost::CostModel;
+use expr_dag::egglog_runner;
 use expr_dag::{Base, ExprDag};
 use rayon::prelude::*;
 use std::fs;
@@ -80,33 +80,7 @@ fn search_at_k(
         .collect()
 }
 
-/// Reduce an S-expression. `preamble` is the assembled datatype + rules.
-fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
-    let program = format!(
-        "{preamble}\n(let $candidate {sexp})\n\
-         (run-schedule (repeat 10 \
-             (seq (saturate analysis) \
-                  (repeat 1 lower) \
-                  (repeat 1 collapse) \
-                  (saturate simplify) \
-                  (repeat 1 explore) \
-                  (saturate analysis))))\n\
-         (extract $candidate)"
-    );
-
-    let mut egraph = EGraph::default();
-    egraph.seminaive = true;
-    let commands = egraph
-        .parse_program(None, &program)
-        .map_err(|e| format!("parse error: {e}"))?;
-    let outputs = egraph
-        .run_program(commands)
-        .map_err(|e| format!("run error: {e}"))?;
-    outputs
-        .last()
-        .map(|o| o.to_string().trim().to_string())
-        .ok_or_else(|| "no output".to_string())
-}
+// reduce and assemble_preamble are in expr_dag::egglog_runner
 
 /// The `search` subcommand.
 pub fn cmd_search(
@@ -197,23 +171,7 @@ fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
     cache
 }
 
-/// Assemble the full egglog program: datatype (with costs) + rule files.
-fn assemble_egglog_program(
-    base: &dyn Base,
-    cost_model: &CostModel,
-    rule_files: &[String],
-) -> String {
-    let mut program = cost_model.to_egglog_datatype(&base.egglog_constructors());
-    for path in rule_files {
-        let rules = fs::read_to_string(path).unwrap_or_else(|e| {
-            eprintln!("Error reading {path}: {e}");
-            std::process::exit(1);
-        });
-        program.push('\n');
-        program.push_str(&rules);
-    }
-    program
-}
+// assemble_preamble is in expr_dag::egglog_runner
 
 /// The `generate` subcommand: search + reduce + emit files.
 /// Reads existing reductions.csv and skips targets that are already cached.
@@ -226,7 +184,7 @@ pub fn cmd_generate(
     target_list: &str,
     max_k: u32,
 ) {
-    let preamble = assemble_egglog_program(base, cost_model, rule_files);
+    let preamble = egglog_runner::assemble_preamble(base, cost_model, rule_files);
 
     let all_targets = [
         "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr", "half", "sqrt",
@@ -278,7 +236,7 @@ pub fn cmd_generate(
         eprintln!("  {name}: K={k}");
 
         // Reduce via egglog
-        let reduction = match reduce(&preamble, sexp) {
+        let reduction = match egglog_runner::reduce(&preamble, sexp) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("  {name}: reduction failed: {e}");

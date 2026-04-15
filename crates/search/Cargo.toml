@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 expr-dag = { path = "../dag" }
-egglog = { workspace = true }
 rayon = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

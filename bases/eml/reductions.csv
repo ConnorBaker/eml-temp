@@ -1,13 +1,4 @@
 target,k,sexp,reduction
-exp,3,(EML (Var 0) (One)),/* reduction failed: run error: In 162:27-27: 1
- Expect expression 1 to have type BigRat, but get type i64 */
-ln,7,(EML (One) (EML (EML (One) (Var 0)) (One))),/* reduction failed: run error: In 162:27-27: 1
- Expect expression 1 to have type BigRat, but get type i64 */
-neg,5,(EML (NegInf) (EML (Var 0) (One))),/* reduction failed: run error: In 162:27-27: 1
- Expect expression 1 to have type BigRat, but get type i64 */
-recip,5,(EML (EML (NegInf) (Var 0)) (One)),/* reduction failed: run error: In 162:27-27: 1
- Expect expression 1 to have type BigRat, but get type i64 */
-sub,11,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (Var 1) (One))),/* reduction failed: run error: In 162:27-27: 1
- Expect expression 1 to have type BigRat, but get type i64 */
-add,15,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (EML (NegInf) (EML (Var 1) (One))) (One))),/* reduction failed: run error: In 162:27-27: 1
- Expect expression 1 to have type BigRat, but get type i64 */
+exp,3,(EML (Var 0) (One)),(Exp (Var 0))
+sub,11,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (Var 1) (One))),(Sub (Var 0) (Var 1))
+add,15,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (EML (NegInf) (EML (Var 1) (One))) (One))),(Sub (Var 0) (Sub (Log (One)) (Var 1)))

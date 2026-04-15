@@ -10,6 +10,7 @@
 //! - Extended-real: exp(-∞) → 0, ln(0) → -∞
 
 pub mod cost;
+pub mod egglog_runner;
 
 use std::collections::HashMap;
 
