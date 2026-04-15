@@ -30,7 +30,7 @@ cargo run --release -p tree-search -- generate \
     --base eml \
     --rules bases/eml/reduce.egg \
     --bench-dir bases/eml/bench_c \
-    --reductions bases/eml/search_results/reductions.csv
+    --reductions bases/eml/reductions.csv
 ```
 
 The `generate` command caches results in `reductions.csv`. Existing entries
