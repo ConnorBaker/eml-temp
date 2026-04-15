@@ -1,119 +1,23 @@
-; reduce.egg — EML rewrite rules for reduction (semantic extraction).
+; reduce.egg — EML-specific reduction rules.
 ;
-; Used by the Reduce tool to simplify pure EML trees into mixed
-; semantic+EML forms. All semantic nodes have cost 1 so the extractor
-; picks the simplest form, not necessarily the pure EML form.
+; Includes the general rules from bases/reduce_common.egg, adds the EML
+; constructor and its expansion/collapse rules.
 ;
 ; Usage: cargo run -p rewrite-tools -- reduce bases/eml/reduce.egg
-;
-; NOTE: This file duplicates rules from layers/core.egg, layer1_exp_ln.egg,
-; and layer2_arithmetic.egg. The duplication exists because egglog does not
-; support overriding node costs after datatype declaration. The layers
-; declare semantic nodes at cost 10000 (for pure EML extraction); this file
-; declares them at cost 1 (for simplest-form extraction). The rules are
-; identical — if you change a rule in the layers, change it here too.
 
-; Datatype with equal costs
-(datatype Expr
-  (One :cost 1)
-  (Var i64 :cost 1)
-  (EML Expr Expr :cost 1)
-  (Exp Expr :cost 1)
-  (Log Expr :cost 1)
-  (Neg Expr :cost 1)
-  (Add Expr Expr :cost 1)
-  (Sub Expr Expr :cost 1)
-  (Mul Expr Expr :cost 1)
-  (Div Expr Expr :cost 1)
-  (Inv Expr :cost 1)
-  (Half Expr :cost 1)
-)
+(include "bases/reduce_common.egg")
 
-(constructor NegInf () Expr :unextractable)
-(constructor PosInf () Expr :unextractable)
-
-(ruleset analysis)
-(ruleset lower)
-(ruleset simplify)
-(ruleset collapse)
-
-; Zero class
-(let $Zero (Sub (One) (One)))
-(rewrite (Sub a a) $Zero :ruleset simplify)
-
-; Extended-real
-(rewrite (Log $Zero) (NegInf) :ruleset simplify)
-(rewrite (Exp (NegInf)) $Zero :ruleset simplify)
-(rewrite (Sub a (NegInf)) (PosInf) :ruleset simplify)
-(rewrite (Add a (NegInf)) (NegInf) :ruleset simplify)
-(rewrite (Neg (NegInf)) (PosInf) :ruleset simplify)
-(rewrite (Neg (PosInf)) (NegInf) :ruleset simplify)
-
-; Positive/principal-strip tracking
-(relation positive (Expr))
-(relation principal-strip (Expr))
-(rule ((= e (One))) ((positive e)) :ruleset analysis)
-(rule ((= e (Exp x)) (positive x)) ((positive e)) :ruleset analysis)
-(rule ((= e (Mul a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
-(rule ((= e (Add a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
-(rule ((positive e)) ((principal-strip e)) :ruleset analysis)
-(rule ((= e (Log z))) ((principal-strip e)) :ruleset analysis)
+; EML constructor: eml(a, b) = exp(a) - ln(b)
+(constructor EML (Expr Expr) Expr :cost 1)
 
 ; EML ↔ Sub(Exp, Log)
 (rewrite (Sub (Exp a) (Log b)) (EML a b) :ruleset lower)
 (rewrite (EML a b) (Sub (Exp a) (Log b)) :ruleset simplify)
 
-; Exp/Log witnesses
+; Lowering witnesses: how to express Exp and Log as EML trees
 (rewrite (Exp x) (EML x (One)) :ruleset lower)
 (rewrite (Log x) (EML (One) (EML (EML (One) x) (One))) :ruleset lower)
 
-; Exp/Log cancellation
-(rewrite (Exp (Log x)) x :ruleset simplify)
-(rewrite (Log (Exp x)) x :when ((principal-strip x)) :ruleset simplify)
-(rewrite (Exp $Zero) (One) :ruleset simplify)
-
-; Sub/Neg/Add lowering
-(rewrite (Sub a b) (EML (Log a) (Exp b)) :when ((principal-strip b)) :ruleset lower)
-(rewrite (Neg x) (Sub $Zero x) :ruleset lower)
-(rewrite (Add a b) (Sub a (Neg b)) :ruleset lower)
-
-; Mul/Div/Inv lowering
-(rewrite (Mul a b) (Exp (Add (Log a) (Log b)))
-  :when ((!= a $Zero) (!= b $Zero)) :ruleset lower)
-(rewrite (Inv x) (Exp (Neg (Log x)))
-  :when ((!= x $Zero)) :ruleset lower)
-(rewrite (Div a b) (Mul a (Inv b))
-  :when ((!= b $Zero)) :ruleset lower)
-
-; Exp distribution
-(rewrite (Exp (Add a b)) (Mul (Exp a) (Exp b)) :ruleset simplify)
-(rewrite (Exp (Sub a b)) (Div (Exp a) (Exp b)) :ruleset simplify)
-
-; Arithmetic simplification
-(rewrite (Neg (Neg x)) x :ruleset simplify)
-(rewrite (Add a $Zero) a :ruleset simplify)
-(rewrite (Add $Zero a) a :ruleset simplify)
-(rewrite (Sub a $Zero) a :ruleset simplify)
-(rewrite (Mul a (One)) a :ruleset simplify)
-(rewrite (Mul (One) a) a :ruleset simplify)
-(rewrite (Add x x) (Mul (Add (One) (One)) x) :ruleset simplify)
-(rewrite (Sub a (Neg b)) (Add a b) :ruleset simplify)
-(rewrite (Add a (Neg b)) (Sub a b) :ruleset simplify)
-(rewrite (Sub $Zero a) (Neg a) :ruleset simplify)
-(rewrite (Inv (Inv x)) x :ruleset simplify)
-(rewrite (Inv (Div a b)) (Div b a) :ruleset simplify)
-(rewrite (Div (One) a) (Inv a) :ruleset simplify)
-(rewrite (Mul a (Inv b)) (Div a b) :ruleset simplify)
-(rewrite (Mul (Inv a) b) (Div b a) :ruleset simplify)
-(rewrite (Add a b) (Add b a) :ruleset simplify)
-(rewrite (Mul a b) (Mul b a) :ruleset simplify)
-
-; Log collapse
-(rewrite (Add (Log a) (Log b)) (Log (Mul a b))
-  :when ((positive a) (positive b)) :ruleset collapse)
-(rewrite (Sub (Log a) (Log b)) (Log (Div a b))
-  :when ((positive a) (positive b)) :ruleset collapse)
-
-; Seed variables as positive
-(positive (Var 0))
-(positive (Var 1))
+; Sub lowering via EML: a - b = eml(ln(a), exp(b))
+(rewrite (Sub a b) (EML (Log a) (Exp b))
+  :when ((principal-strip b)) :ruleset lower)

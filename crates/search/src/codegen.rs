@@ -45,8 +45,6 @@ pub fn sexp_to_c(sexp: &str, base: &dyn Base) -> String {
         ("(Exp ", "exp({})"),
         ("(Log ", "log({})"),
         ("(Neg ", "(-{})"),
-        ("(Inv ", "(1.0 / {})"),
-        ("(Half ", "({} / 2.0)"),
     ] {
         if s.starts_with(prefix) && s.ends_with(')') {
             let inner = s[prefix.len()..s.len() - 1].trim();
