@@ -35,16 +35,52 @@ pub fn sexp_to_c(sexp: &str, base: &dyn Base) -> String {
             return leaf.c_expr.to_string();
         }
     }
-    // Additional common leaves not in the base's leaf set
+    // Common leaves / constants
     if s == "(PosInf)" {
         return "(INFINITY)".to_string();
+    }
+    if s == "(E)" {
+        return "M_E".to_string();
+    }
+    if s == "(PI)" {
+        return "M_PI".to_string();
+    }
+    // Num literals: (Num 0), (Num 1), (Num 2), (Num -1), (Num 1/2), etc.
+    if s.starts_with("(Num ") && s.ends_with(')') {
+        let val = s[5..s.len() - 1].trim();
+        if val.contains('/') {
+            let parts: Vec<&str> = val.split('/').collect();
+            return format!("({}.0 / {}.0)", parts[0], parts[1]);
+        }
+        return format!("{val}.0");
     }
 
     // Unary semantic nodes
     for (prefix, fmt) in [
         ("(Exp ", "exp({})"),
         ("(Log ", "log({})"),
+        ("(Exp2 ", "exp2({})"),
+        ("(Log2 ", "log2({})"),
+        ("(Expm1 ", "expm1({})"),
+        ("(Log1p ", "log1p({})"),
         ("(Neg ", "(-{})"),
+        ("(Sin ", "sin({})"),
+        ("(Cos ", "cos({})"),
+        ("(Tan ", "tan({})"),
+        ("(Arcsin ", "asin({})"),
+        ("(Arccos ", "acos({})"),
+        ("(Arctan ", "atan({})"),
+        ("(Sinh ", "sinh({})"),
+        ("(Cosh ", "cosh({})"),
+        ("(Tanh ", "tanh({})"),
+        ("(Arcsinh ", "asinh({})"),
+        ("(Arccosh ", "acosh({})"),
+        ("(Arctanh ", "atanh({})"),
+        ("(Sqrt ", "sqrt({})"),
+        ("(Cbrt ", "cbrt({})"),
+        ("(Fabs ", "fabs({})"),
+        ("(Erf ", "erf({})"),
+        ("(Erfc ", "erfc({})"),
     ] {
         if s.starts_with(prefix) && s.ends_with(')') {
             let inner = s[prefix.len()..s.len() - 1].trim();
@@ -65,12 +101,18 @@ pub fn sexp_to_c(sexp: &str, base: &dyn Base) -> String {
             .replace("{R}", &right);
     }
 
-    // Other binary semantic nodes
+    // Binary semantic nodes
     for (prefix, fmt) in [
         ("(Add ", "({L} + {R})"),
         ("(Sub ", "({L} - {R})"),
         ("(Mul ", "({L} * {R})"),
         ("(Div ", "({L} / {R})"),
+        ("(Pow ", "pow({L}, {R})"),
+        ("(Atan2 ", "atan2({L}, {R})"),
+        ("(Fmin ", "fmin({L}, {R})"),
+        ("(Fmax ", "fmax({L}, {R})"),
+        ("(Copysign ", "copysign({L}, {R})"),
+        ("(Remainder ", "remainder({L}, {R})"),
     ] {
         if s.starts_with(prefix) && s.ends_with(')') {
             let inner = &s[prefix.len()..s.len() - 1];

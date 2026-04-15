@@ -6,6 +6,8 @@
 
 
 ; ── group ──
+; rname
+(rewrite input output :ruleset simplify)
 
 ; ── arithmetic ──
 ; +-commutative
@@ -519,21 +521,21 @@
 
 ; ── trigonometry ──
 ; sin-asin
-(rewrite (Sin (Asin x)) x :ruleset simplify)
+(rewrite (Sin (Arcsin x)) x :ruleset simplify)
 ; cos-acos
-(rewrite (Cos (Acos x)) x :ruleset simplify)
+(rewrite (Cos (Arccos x)) x :ruleset simplify)
 ; tan-atan
-(rewrite (Tan (Atan x)) x :ruleset simplify)
+(rewrite (Tan (Arctan x)) x :ruleset simplify)
 ; atan-tan
-(rewrite (Atan (Tan x)) (Remainder x (PI )) :ruleset simplify)
+(rewrite (Arctan (Tan x)) (Remainder x (PI )) :ruleset simplify)
 ; asin-sin
-(rewrite (Asin (Sin x)) (Sub (Fabs (Remainder (Add x (Div (PI ) (Num 2))) (Mul (Num 2) (PI )))) (Div (PI ) (Num 2))) :ruleset simplify)
+(rewrite (Arcsin (Sin x)) (Sub (Fabs (Remainder (Add x (Div (PI ) (Num 2))) (Mul (Num 2) (PI )))) (Div (PI ) (Num 2))) :ruleset simplify)
 ; acos-cos
-(rewrite (Acos (Cos x)) (Fabs (Remainder x (Mul (Num 2) (PI )))) :ruleset simplify)
+(rewrite (Arccos (Cos x)) (Fabs (Remainder x (Mul (Num 2) (PI )))) :ruleset simplify)
 ; acos-cos-rev
-(rewrite (Fabs (Remainder x (Mul (Num 2) (PI )))) (Acos (Cos x)) :ruleset simplify)
+(rewrite (Fabs (Remainder x (Mul (Num 2) (PI )))) (Arccos (Cos x)) :ruleset simplify)
 ; asin-sin-rev
-(rewrite (Sub (Fabs (Remainder (Add x (Div (PI ) (Num 2))) (Mul (Num 2) (PI )))) (Div (PI ) (Num 2))) (Asin (Sin x)) :ruleset simplify)
+(rewrite (Sub (Fabs (Remainder (Add x (Div (PI ) (Num 2))) (Mul (Num 2) (PI )))) (Div (PI ) (Num 2))) (Arcsin (Sin x)) :ruleset simplify)
 ; cos-sin-sum
 (rewrite (Add (Mul (Cos a) (Cos a)) (Mul (Sin a) (Sin a))) (Num 1) :ruleset simplify)
 ; 1-sub-cos
@@ -671,9 +673,9 @@
 ; sin-cos-mult
 (rewrite (Mul (Sin x) (Cos y)) (Div (Add (Sin (Sub x y)) (Sin (Add x y))) (Num 2)) :ruleset simplify)
 ; diff-atan
-(rewrite (Sub (Atan x) (Atan y)) (Atan2 (Sub x y) (Add (Num 1) (Mul x y))) :ruleset simplify)
+(rewrite (Sub (Arctan x) (Arctan y)) (Atan2 (Sub x y) (Add (Num 1) (Mul x y))) :ruleset simplify)
 ; sum-atan
-(rewrite (Add (Atan x) (Atan y)) (Atan2 (Add x y) (Sub (Num 1) (Mul x y))) :ruleset simplify)
+(rewrite (Add (Arctan x) (Arctan y)) (Atan2 (Add x y) (Sub (Num 1) (Mul x y))) :ruleset simplify)
 ; tan-quot
 (rewrite (Tan x) (Div (Sin x) (Cos x)) :ruleset simplify)
 ; quot-tan
@@ -685,13 +687,13 @@
 ; diff-sin-rev
 (rewrite (Mul (Num 2) (Mul (Sin (Div (Sub x y) (Num 2))) (Cos (Div (Add x y) (Num 2))))) (Sub (Sin x) (Sin y)) :ruleset simplify)
 ; diff-atan-rev
-(rewrite (Atan2 (Sub x y) (Add (Num 1) (Mul x y))) (Sub (Atan x) (Atan y)) :ruleset simplify)
+(rewrite (Atan2 (Sub x y) (Add (Num 1) (Mul x y))) (Sub (Arctan x) (Arctan y)) :ruleset simplify)
 ; sum-sin-rev
 (rewrite (Mul (Num 2) (Mul (Sin (Div (Add x y) (Num 2))) (Cos (Div (Sub x y) (Num 2))))) (Add (Sin x) (Sin y)) :ruleset simplify)
 ; sum-cos-rev
 (rewrite (Mul (Num 2) (Mul (Cos (Div (Add x y) (Num 2))) (Cos (Div (Sub x y) (Num 2))))) (Add (Cos x) (Cos y)) :ruleset simplify)
 ; sum-atan-rev
-(rewrite (Atan2 (Add x y) (Sub (Num 1) (Mul x y))) (Add (Atan x) (Atan y)) :ruleset simplify)
+(rewrite (Atan2 (Add x y) (Sub (Num 1) (Mul x y))) (Add (Arctan x) (Arctan y)) :ruleset simplify)
 ; sqr-cos-a-rev
 (rewrite (Add (Num 1/2) (Mul (Num 1/2) (Cos (Mul (Num 2) x)))) (Mul (Cos x) (Cos x)) :ruleset simplify)
 ; sqr-sin-a-rev
@@ -703,49 +705,49 @@
 ; sin-cos-mult-rev
 (rewrite (Div (Add (Sin (Sub x y)) (Sin (Add x y))) (Num 2)) (Mul (Sin x) (Cos y)) :ruleset simplify)
 ; cos-asin
-(rewrite (Cos (Asin x)) (Sqrt (Sub (Num 1) (Mul x x))) :ruleset simplify)
+(rewrite (Cos (Arcsin x)) (Sqrt (Sub (Num 1) (Mul x x))) :ruleset simplify)
 ; tan-asin
-(rewrite (Tan (Asin x)) (Div x (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
+(rewrite (Tan (Arcsin x)) (Div x (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
 ; sin-acos
-(rewrite (Sin (Acos x)) (Sqrt (Sub (Num 1) (Mul x x))) :ruleset simplify)
+(rewrite (Sin (Arccos x)) (Sqrt (Sub (Num 1) (Mul x x))) :ruleset simplify)
 ; tan-acos
-(rewrite (Tan (Acos x)) (Div (Sqrt (Sub (Num 1) (Mul x x))) x) :ruleset simplify)
+(rewrite (Tan (Arccos x)) (Div (Sqrt (Sub (Num 1) (Mul x x))) x) :ruleset simplify)
 ; sin-atan
-(rewrite (Sin (Atan x)) (Div x (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
+(rewrite (Sin (Arctan x)) (Div x (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
 ; cos-atan
-(rewrite (Cos (Atan x)) (Div (Num 1) (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
+(rewrite (Cos (Arctan x)) (Div (Num 1) (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
 ; asin-acos
-(rewrite (Asin x) (Sub (Div (PI ) (Num 2)) (Acos x)) :ruleset simplify)
+(rewrite (Arcsin x) (Sub (Div (PI ) (Num 2)) (Arccos x)) :ruleset simplify)
 ; acos-asin
-(rewrite (Acos x) (Sub (Div (PI ) (Num 2)) (Asin x)) :ruleset simplify)
+(rewrite (Arccos x) (Sub (Div (PI ) (Num 2)) (Arcsin x)) :ruleset simplify)
 ; asin-neg
-(rewrite (Asin (Neg x)) (Neg (Asin x)) :ruleset simplify)
+(rewrite (Arcsin (Neg x)) (Neg (Arcsin x)) :ruleset simplify)
 ; acos-neg
-(rewrite (Acos (Neg x)) (Sub (PI ) (Acos x)) :ruleset simplify)
+(rewrite (Arccos (Neg x)) (Sub (PI ) (Arccos x)) :ruleset simplify)
 ; atan-neg
-(rewrite (Atan (Neg x)) (Neg (Atan x)) :ruleset simplify)
+(rewrite (Arctan (Neg x)) (Neg (Arctan x)) :ruleset simplify)
 ; acos-asin-rev
-(rewrite (Sub (Div (PI ) (Num 2)) (Asin x)) (Acos x) :ruleset simplify)
+(rewrite (Sub (Div (PI ) (Num 2)) (Arcsin x)) (Arccos x) :ruleset simplify)
 ; asin-acos-rev
-(rewrite (Sub (Div (PI ) (Num 2)) (Acos x)) (Asin x) :ruleset simplify)
+(rewrite (Sub (Div (PI ) (Num 2)) (Arccos x)) (Arcsin x) :ruleset simplify)
 ; asin-neg-rev
-(rewrite (Neg (Asin x)) (Asin (Neg x)) :ruleset simplify)
+(rewrite (Neg (Arcsin x)) (Arcsin (Neg x)) :ruleset simplify)
 ; atan-neg-rev
-(rewrite (Neg (Atan x)) (Atan (Neg x)) :ruleset simplify)
+(rewrite (Neg (Arctan x)) (Arctan (Neg x)) :ruleset simplify)
 ; acos-neg-rev
-(rewrite (Sub (PI ) (Acos x)) (Acos (Neg x)) :ruleset simplify)
+(rewrite (Sub (PI ) (Arccos x)) (Arccos (Neg x)) :ruleset simplify)
 ; cos-atan-rev
-(rewrite (Div (Num 1) (Sqrt (Add (Num 1) (Mul x x)))) (Cos (Atan x)) :ruleset simplify)
+(rewrite (Div (Num 1) (Sqrt (Add (Num 1) (Mul x x)))) (Cos (Arctan x)) :ruleset simplify)
 ; tan-acos-rev
-(rewrite (Div (Sqrt (Sub (Num 1) (Mul x x))) x) (Tan (Acos x)) :ruleset simplify)
+(rewrite (Div (Sqrt (Sub (Num 1) (Mul x x))) x) (Tan (Arccos x)) :ruleset simplify)
 ; tan-asin-rev
-(rewrite (Div x (Sqrt (Sub (Num 1) (Mul x x)))) (Tan (Asin x)) :ruleset simplify)
+(rewrite (Div x (Sqrt (Sub (Num 1) (Mul x x)))) (Tan (Arcsin x)) :ruleset simplify)
 ; cos-asin-rev
-(rewrite (Sqrt (Sub (Num 1) (Mul x x))) (Cos (Asin x)) :ruleset simplify)
+(rewrite (Sqrt (Sub (Num 1) (Mul x x))) (Cos (Arcsin x)) :ruleset simplify)
 ; sin-atan-rev
-(rewrite (Div x (Sqrt (Add (Num 1) (Mul x x)))) (Sin (Atan x)) :ruleset simplify)
+(rewrite (Div x (Sqrt (Add (Num 1) (Mul x x)))) (Sin (Arctan x)) :ruleset simplify)
 ; sin-acos-rev
-(rewrite (Sqrt (Sub (Num 1) (Mul x x))) (Sin (Acos x)) :ruleset simplify)
+(rewrite (Sqrt (Sub (Num 1) (Mul x x))) (Sin (Arccos x)) :ruleset simplify)
 
 ; ── hyperbolic ──
 ; sinh-def
@@ -865,47 +867,47 @@
 ; sinh-neg-rev
 (rewrite (Neg (Sinh x)) (Sinh (Neg x)) :ruleset simplify)
 ; asinh-def
-(rewrite (Asinh x) (Log (Add x (Sqrt (Add (Mul x x) (Num 1))))) :ruleset simplify)
+(rewrite (Arcsinh x) (Log (Add x (Sqrt (Add (Mul x x) (Num 1))))) :ruleset simplify)
 ; acosh-def
-(rewrite (Acosh x) (Log (Add x (Sqrt (Sub (Mul x x) (Num 1))))) :ruleset simplify)
+(rewrite (Arccosh x) (Log (Add x (Sqrt (Sub (Mul x x) (Num 1))))) :ruleset simplify)
 ; atanh-def
-(rewrite (Atanh x) (Div (Log (Div (Add (Num 1) x) (Sub (Num 1) x))) (Num 2)) :ruleset simplify)
+(rewrite (Arctanh x) (Div (Log (Div (Add (Num 1) x) (Sub (Num 1) x))) (Num 2)) :ruleset simplify)
 ; sinh-asinh
-(rewrite (Sinh (Asinh x)) x :ruleset simplify)
+(rewrite (Sinh (Arcsinh x)) x :ruleset simplify)
 ; sinh-acosh
-(rewrite (Sinh (Acosh x)) (Sqrt (Sub (Mul x x) (Num 1))) :ruleset simplify)
+(rewrite (Sinh (Arccosh x)) (Sqrt (Sub (Mul x x) (Num 1))) :ruleset simplify)
 ; sinh-atanh
-(rewrite (Sinh (Atanh x)) (Div x (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
+(rewrite (Sinh (Arctanh x)) (Div x (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
 ; cosh-asinh
-(rewrite (Cosh (Asinh x)) (Sqrt (Add (Mul x x) (Num 1))) :ruleset simplify)
+(rewrite (Cosh (Arcsinh x)) (Sqrt (Add (Mul x x) (Num 1))) :ruleset simplify)
 ; cosh-acosh
-(rewrite (Cosh (Acosh x)) x :ruleset simplify)
+(rewrite (Cosh (Arccosh x)) x :ruleset simplify)
 ; cosh-atanh
-(rewrite (Cosh (Atanh x)) (Div (Num 1) (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
+(rewrite (Cosh (Arctanh x)) (Div (Num 1) (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
 ; tanh-asinh
-(rewrite (Tanh (Asinh x)) (Div x (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
+(rewrite (Tanh (Arcsinh x)) (Div x (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
 ; tanh-acosh
-(rewrite (Tanh (Acosh x)) (Div (Sqrt (Sub (Mul x x) (Num 1))) x) :ruleset simplify)
+(rewrite (Tanh (Arccosh x)) (Div (Sqrt (Sub (Mul x x) (Num 1))) x) :ruleset simplify)
 ; tanh-atanh
-(rewrite (Tanh (Atanh x)) x :ruleset simplify)
+(rewrite (Tanh (Arctanh x)) x :ruleset simplify)
 ; asinh-def-rev
-(rewrite (Log (Add x (Sqrt (Add (Mul x x) (Num 1))))) (Asinh x) :ruleset simplify)
+(rewrite (Log (Add x (Sqrt (Add (Mul x x) (Num 1))))) (Arcsinh x) :ruleset simplify)
 ; atanh-def-rev
-(rewrite (Div (Log (Div (Add (Num 1) x) (Sub (Num 1) x))) (Num 2)) (Atanh x) :ruleset simplify)
+(rewrite (Div (Log (Div (Add (Num 1) x) (Sub (Num 1) x))) (Num 2)) (Arctanh x) :ruleset simplify)
 ; acosh-def-rev
-(rewrite (Log (Add x (Sqrt (Sub (Mul x x) (Num 1))))) (Acosh x) :ruleset simplify)
+(rewrite (Log (Add x (Sqrt (Sub (Mul x x) (Num 1))))) (Arccosh x) :ruleset simplify)
 ; tanh-asinh-rev
-(rewrite (Div x (Sqrt (Add (Num 1) (Mul x x)))) (Tanh (Asinh x)) :ruleset simplify)
+(rewrite (Div x (Sqrt (Add (Num 1) (Mul x x)))) (Tanh (Arcsinh x)) :ruleset simplify)
 ; cosh-asinh-rev
-(rewrite (Sqrt (Add (Mul x x) (Num 1))) (Cosh (Asinh x)) :ruleset simplify)
+(rewrite (Sqrt (Add (Mul x x) (Num 1))) (Cosh (Arcsinh x)) :ruleset simplify)
 ; sinh-atanh-rev
-(rewrite (Div x (Sqrt (Sub (Num 1) (Mul x x)))) (Sinh (Atanh x)) :ruleset simplify)
+(rewrite (Div x (Sqrt (Sub (Num 1) (Mul x x)))) (Sinh (Arctanh x)) :ruleset simplify)
 ; cosh-atanh-rev
-(rewrite (Div (Num 1) (Sqrt (Sub (Num 1) (Mul x x)))) (Cosh (Atanh x)) :ruleset simplify)
+(rewrite (Div (Num 1) (Sqrt (Sub (Num 1) (Mul x x)))) (Cosh (Arctanh x)) :ruleset simplify)
 ; asinh-2
-(rewrite (Acosh (Add (Mul (Num 2) (Mul x x)) (Num 1))) (Mul (Num 2) (Asinh (Fabs x))) :ruleset simplify)
+(rewrite (Arccosh (Add (Mul (Num 2) (Mul x x)) (Num 1))) (Mul (Num 2) (Arcsinh (Fabs x))) :ruleset simplify)
 ; acosh-2-rev
-(rewrite (Mul (Num 2) (Acosh x)) (Acosh (Sub (Mul (Num 2) (Mul x x)) (Num 1))) :ruleset simplify)
+(rewrite (Mul (Num 2) (Arccosh x)) (Arccosh (Sub (Mul (Num 2) (Mul x x)) (Num 1))) :ruleset simplify)
 
 ; ── special ──
 ; erf-0
@@ -919,52 +921,52 @@
 
 ; ── trigonometry ──
 ; asin-0
-(rewrite (Asin (Num 0)) (Num 0) :ruleset simplify)
+(rewrite (Arcsin (Num 0)) (Num 0) :ruleset simplify)
 ; asin-1
-(rewrite (Asin (Num 1)) (Div (PI ) (Num 2)) :ruleset simplify)
+(rewrite (Arcsin (Num 1)) (Div (PI ) (Num 2)) :ruleset simplify)
 ; asin--1
-(rewrite (Asin (Num -1)) (Neg (Div (PI ) (Num 2))) :ruleset simplify)
+(rewrite (Arcsin (Num -1)) (Neg (Div (PI ) (Num 2))) :ruleset simplify)
 ; asin-1/2
-(rewrite (Asin (Num 1/2)) (Div (PI ) (Num 6)) :ruleset simplify)
+(rewrite (Arcsin (Num 1/2)) (Div (PI ) (Num 6)) :ruleset simplify)
 ; asin--1/2
-(rewrite (Asin (Num -1/2)) (Neg (Div (PI ) (Num 6))) :ruleset simplify)
+(rewrite (Arcsin (Num -1/2)) (Neg (Div (PI ) (Num 6))) :ruleset simplify)
 ; asin-sqrt2/2
-(rewrite (Asin (Div (Sqrt (Num 2)) (Num 2))) (Div (PI ) (Num 4)) :ruleset simplify)
+(rewrite (Arcsin (Div (Sqrt (Num 2)) (Num 2))) (Div (PI ) (Num 4)) :ruleset simplify)
 ; asin--sqrt2/2
-(rewrite (Asin (Div (Neg (Sqrt (Num 2))) (Num 2))) (Neg (Div (PI ) (Num 4))) :ruleset simplify)
+(rewrite (Arcsin (Div (Neg (Sqrt (Num 2))) (Num 2))) (Neg (Div (PI ) (Num 4))) :ruleset simplify)
 ; asin-sqrt3/2
-(rewrite (Asin (Div (Sqrt (Num 3)) (Num 2))) (Div (PI ) (Num 3)) :ruleset simplify)
+(rewrite (Arcsin (Div (Sqrt (Num 3)) (Num 2))) (Div (PI ) (Num 3)) :ruleset simplify)
 ; asin--sqrt3/2
-(rewrite (Asin (Div (Neg (Sqrt (Num 3))) (Num 2))) (Neg (Div (PI ) (Num 3))) :ruleset simplify)
+(rewrite (Arcsin (Div (Neg (Sqrt (Num 3))) (Num 2))) (Neg (Div (PI ) (Num 3))) :ruleset simplify)
 ; acos-1
-(rewrite (Acos (Num 1)) (Num 0) :ruleset simplify)
+(rewrite (Arccos (Num 1)) (Num 0) :ruleset simplify)
 ; acos-0
-(rewrite (Acos (Num 0)) (Div (PI ) (Num 2)) :ruleset simplify)
+(rewrite (Arccos (Num 0)) (Div (PI ) (Num 2)) :ruleset simplify)
 ; acos--1
-(rewrite (Acos (Num -1)) (PI ) :ruleset simplify)
+(rewrite (Arccos (Num -1)) (PI ) :ruleset simplify)
 ; acos-1/2
-(rewrite (Acos (Num 1/2)) (Div (PI ) (Num 3)) :ruleset simplify)
+(rewrite (Arccos (Num 1/2)) (Div (PI ) (Num 3)) :ruleset simplify)
 ; acos--1/2
-(rewrite (Acos (Num -1/2)) (Div (Mul (Num 2) (PI )) (Num 3)) :ruleset simplify)
+(rewrite (Arccos (Num -1/2)) (Div (Mul (Num 2) (PI )) (Num 3)) :ruleset simplify)
 ; acos-sqrt2/2
-(rewrite (Acos (Div (Sqrt (Num 2)) (Num 2))) (Div (PI ) (Num 4)) :ruleset simplify)
+(rewrite (Arccos (Div (Sqrt (Num 2)) (Num 2))) (Div (PI ) (Num 4)) :ruleset simplify)
 ; acos--sqrt2/2
-(rewrite (Acos (Div (Neg (Sqrt (Num 2))) (Num 2))) (Div (Mul (Num 3) (PI )) (Num 4)) :ruleset simplify)
+(rewrite (Arccos (Div (Neg (Sqrt (Num 2))) (Num 2))) (Div (Mul (Num 3) (PI )) (Num 4)) :ruleset simplify)
 ; acos-sqrt3/2
-(rewrite (Acos (Div (Sqrt (Num 3)) (Num 2))) (Div (PI ) (Num 6)) :ruleset simplify)
+(rewrite (Arccos (Div (Sqrt (Num 3)) (Num 2))) (Div (PI ) (Num 6)) :ruleset simplify)
 ; acos--sqrt3/2
-(rewrite (Acos (Div (Neg (Sqrt (Num 3))) (Num 2))) (Div (Mul (Num 5) (PI )) (Num 6)) :ruleset simplify)
+(rewrite (Arccos (Div (Neg (Sqrt (Num 3))) (Num 2))) (Div (Mul (Num 5) (PI )) (Num 6)) :ruleset simplify)
 ; atan-0
-(rewrite (Atan (Num 0)) (Num 0) :ruleset simplify)
+(rewrite (Arctan (Num 0)) (Num 0) :ruleset simplify)
 ; atan-1
-(rewrite (Atan (Num 1)) (Div (PI ) (Num 4)) :ruleset simplify)
+(rewrite (Arctan (Num 1)) (Div (PI ) (Num 4)) :ruleset simplify)
 ; atan--1
-(rewrite (Atan (Num -1)) (Neg (Div (PI ) (Num 4))) :ruleset simplify)
+(rewrite (Arctan (Num -1)) (Neg (Div (PI ) (Num 4))) :ruleset simplify)
 
 ; ── hyperbolic ──
 ; asinh-0
-(rewrite (Asinh (Num 0)) (Num 0) :ruleset simplify)
+(rewrite (Arcsinh (Num 0)) (Num 0) :ruleset simplify)
 ; acosh-1
-(rewrite (Acosh (Num 1)) (Num 0) :ruleset simplify)
+(rewrite (Arccosh (Num 1)) (Num 0) :ruleset simplify)
 ; atanh-0
-(rewrite (Atanh (Num 0)) (Num 0) :ruleset simplify)
+(rewrite (Arctanh (Num 0)) (Num 0) :ruleset simplify)
