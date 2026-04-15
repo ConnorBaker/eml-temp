@@ -53,6 +53,7 @@
               pkgs.cargo
               pkgs.rustc
               pkgs.gcc
+              pkgs.racket # for extracting Herbie rules
             ];
           };
 
