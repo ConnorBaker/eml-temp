@@ -1,7 +1,4 @@
 target,k,sexp,reduction
 exp,3,(EML (Var 0) (One)),(Exp (Var 0))
-ln,7,(EML (One) (EML (EML (One) (Var 0)) (One))),(Log (Var 0))
-neg,5,(EML (NegInf) (EML (Var 0) (One))),(Neg (Var 0))
-recip,5,(EML (EML (NegInf) (Var 0)) (One)),(Div (One) (Var 0))
 sub,11,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (Var 1) (One))),(Sub (Var 0) (Var 1))
 add,15,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (EML (NegInf) (EML (Var 1) (One))) (One))),(Add (Var 0) (Var 1))

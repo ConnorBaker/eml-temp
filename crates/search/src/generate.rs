@@ -4,6 +4,7 @@ use crate::codegen::sexp_to_c;
 use crate::enumerate::{catalan_table, evaluate_tree, format_tree_sexp, leaf_code_to_array};
 use crate::targets::{self, TargetMatch};
 use egglog::EGraph;
+use expr_dag::cost::CostModel;
 use expr_dag::{Base, ExprDag};
 use rayon::prelude::*;
 use std::fs;
@@ -79,10 +80,10 @@ fn search_at_k(
         .collect()
 }
 
-/// Reduce an S-expression using egglog rules.
-fn reduce(rules: &str, sexp: &str) -> Result<String, String> {
+/// Reduce an S-expression. `preamble` is the assembled datatype + rules.
+fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
     let program = format!(
-        "{rules}\n(let $candidate {sexp})\n\
+        "{preamble}\n(let $candidate {sexp})\n\
          (run-schedule (repeat 20 \
              (seq (saturate analysis) \
                   (repeat 1 lower) \
@@ -195,20 +196,38 @@ fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
     cache
 }
 
+/// Assemble the full egglog program: datatype (with costs) + common rules + base rules.
+fn assemble_egglog_program(
+    base: &dyn Base,
+    cost_model: &CostModel,
+    common_rules_path: &str,
+    base_rules_path: &str,
+) -> String {
+    let datatype = cost_model.to_egglog_datatype(&base.egglog_constructors());
+    let common = fs::read_to_string(common_rules_path).unwrap_or_else(|e| {
+        eprintln!("Error reading {common_rules_path}: {e}");
+        std::process::exit(1);
+    });
+    let base_rules = fs::read_to_string(base_rules_path).unwrap_or_else(|e| {
+        eprintln!("Error reading {base_rules_path}: {e}");
+        std::process::exit(1);
+    });
+    format!("{datatype}\n{common}\n{base_rules}")
+}
+
 /// The `generate` subcommand: search + reduce + emit files.
 /// Reads existing reductions.csv and skips targets that are already cached.
 pub fn cmd_generate(
     base: &dyn Base,
-    rules_path: &str,
+    cost_model: &CostModel,
+    common_rules_path: &str,
+    base_rules_path: &str,
     bench_dir: &str,
     reductions_path: &str,
     target_list: &str,
     max_k: u32,
 ) {
-    let rules = fs::read_to_string(rules_path).unwrap_or_else(|e| {
-        eprintln!("Error reading {rules_path}: {e}");
-        std::process::exit(1);
-    });
+    let preamble = assemble_egglog_program(base, cost_model, common_rules_path, base_rules_path);
 
     let all_targets = [
         "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr", "half", "sqrt",
@@ -260,7 +279,7 @@ pub fn cmd_generate(
         eprintln!("  {name}: K={k}");
 
         // Reduce via egglog
-        let reduction = match reduce(&rules, sexp) {
+        let reduction = match reduce(&preamble, sexp) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("  {name}: reduction failed: {e}");

@@ -9,6 +9,8 @@
 //! - 0 - ln(a) → ln(1/a)
 //! - Extended-real: exp(-∞) → 0, ln(0) → -∞
 
+pub mod cost;
+
 use std::collections::HashMap;
 
 /// A Sheffer-complete base operation: a binary function f(a, b) composed
@@ -28,6 +30,12 @@ pub trait Base: Send + Sync {
 
     /// C header file content defining the base function as a static inline.
     fn c_header(&self) -> String;
+
+    /// Extra egglog constructors this base adds to the Expr datatype.
+    /// Format: (name, args) e.g., ("EML", " Expr Expr")
+    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
+        vec![]
+    }
 
     /// Leaf node types available for this base. Each is (sexp_tag, c_expr).
     /// Default: One, Var(0), Var(1), NegInf.
@@ -84,6 +92,9 @@ impl Base for Eml {
          \x20\x20return exp(a) - log(b);\n\
          }\n"
         .to_string()
+    }
+    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
+        vec![("EML", " Expr Expr")]
     }
 }
 

@@ -53,9 +53,15 @@ enum Commands {
         /// Base function
         #[arg(long, default_value = "eml")]
         base: String,
-        /// Path to egglog rules file for reduction
-        #[arg(long)]
-        rules: String,
+        /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
+        #[arg(long, default_value = "uniform")]
+        cost: String,
+        /// Path to common rules file
+        #[arg(long, default_value = "bases/reduce_common.egg")]
+        common_rules: String,
+        /// Path to base-specific rules file
+        #[arg(long, default_value = "bases/eml/rules.egg")]
+        base_rules: String,
         /// Output directory for bench_c files
         #[arg(long)]
         bench_dir: String,
@@ -89,16 +95,24 @@ fn main() {
         }
         Commands::Generate {
             base,
-            rules,
+            cost,
+            common_rules,
+            base_rules,
             bench_dir,
             reductions,
             targets: target_list,
             max_k,
         } => {
             let base = resolve_base(&base);
+            let cost_model = expr_dag::cost::resolve_cost_model(&cost).unwrap_or_else(|e| {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            });
             generate::cmd_generate(
                 base.as_ref(),
-                &rules,
+                &cost_model,
+                &common_rules,
+                &base_rules,
                 &bench_dir,
                 &reductions,
                 &target_list,

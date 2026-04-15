@@ -1,0 +1,16 @@
+; rules.egg — EML-specific rewrite rules.
+;
+; RULES ONLY — no datatype. The EML constructor is added by Rust via
+; the Base::egglog_constructors() method before these rules are loaded.
+
+; EML ↔ Sub(Exp, Log)
+(rewrite (Sub (Exp a) (Log b)) (EML a b) :ruleset lower)
+(rewrite (EML a b) (Sub (Exp a) (Log b)) :ruleset simplify)
+
+; Lowering witnesses: Exp and Log as EML trees
+(rewrite (Exp x) (EML x (One)) :ruleset lower)
+(rewrite (Log x) (EML (One) (EML (EML (One) x) (One))) :ruleset lower)
+
+; Sub lowering via EML: a - b = eml(ln(a), exp(b))
+(rewrite (Sub a b) (EML (Log a) (Exp b))
+  :when ((principal-strip b)) :ruleset lower)

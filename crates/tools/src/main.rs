@@ -1,4 +1,4 @@
-//! EML tools --- reduce, smoke, and survey using egglog directly.
+//! Rewrite tools — reduce and smoke using egglog directly.
 
 mod reduce;
 mod smoke;
@@ -6,12 +6,26 @@ mod smoke;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use egglog::EGraph;
+use expr_dag::{Base, Eml};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+fn resolve_base(name: &str) -> Box<dyn Base> {
+    match name {
+        "eml" => Box::new(Eml),
+        _ => {
+            eprintln!("Unknown base: {name}. Available: eml");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[derive(Parser)]
-#[command(name = "eml-tools", about = "EML superoptimizer tools")]
+#[command(
+    name = "rewrite-tools",
+    about = "Rewrite tools for Sheffer-complete bases"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -21,8 +35,18 @@ struct Cli {
 enum Commands {
     /// Reduce an S-expression using egglog rewrite rules.
     Reduce {
-        /// Path to .egg rules file
-        rules: String,
+        /// Base function
+        #[arg(long, default_value = "eml")]
+        base: String,
+        /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
+        #[arg(long, default_value = "uniform")]
+        cost: String,
+        /// Path to common rules file
+        #[arg(long, default_value = "bases/reduce_common.egg")]
+        common_rules: String,
+        /// Path to base-specific rules file
+        #[arg(long, default_value = "bases/eml/rules.egg")]
+        base_rules: String,
         /// S-expression to reduce (reads from stdin if not provided)
         #[arg(short, long)]
         expr: Option<String>,
@@ -37,7 +61,7 @@ enum Commands {
     },
 }
 
-fn run_egglog(program: &str) -> Result<(EGraph, Vec<String>)> {
+pub fn run_egglog(program: &str) -> Result<(EGraph, Vec<String>)> {
     let mut egraph = EGraph::default();
     egraph.seminaive = true;
     let commands = egraph
@@ -53,7 +77,24 @@ fn run_egglog(program: &str) -> Result<(EGraph, Vec<String>)> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match &cli.command {
-        Commands::Reduce { rules, expr } => reduce::cmd_reduce(rules, expr.as_deref()),
+        Commands::Reduce {
+            base,
+            cost,
+            common_rules,
+            base_rules,
+            expr,
+        } => {
+            let base = resolve_base(base);
+            let cost_model =
+                expr_dag::cost::resolve_cost_model(cost).map_err(|e| anyhow::anyhow!(e))?;
+            reduce::cmd_reduce(
+                base.as_ref(),
+                &cost_model,
+                common_rules,
+                base_rules,
+                expr.as_deref(),
+            )
+        }
         Commands::Smoke { layer, targets } => smoke::cmd_smoke(layer, targets.as_deref()),
     }
 }
