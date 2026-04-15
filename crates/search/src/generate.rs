@@ -165,7 +165,38 @@ pub fn cmd_search(
     }
 }
 
+/// A cached reduction entry.
+struct CachedEntry {
+    k: u32,
+    sexp: String,
+    reduction: String,
+}
+
+/// Load existing reductions.csv if it exists.
+fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
+    let mut cache = std::collections::HashMap::new();
+    let content = match fs::read_to_string(path) {
+        Ok(c) => c,
+        Err(_) => return cache,
+    };
+    for line in content.lines().skip(1) {
+        let cols: Vec<&str> = line.splitn(4, ',').collect();
+        if cols.len() == 4 {
+            cache.insert(
+                cols[0].to_string(),
+                CachedEntry {
+                    k: cols[1].parse().unwrap_or(0),
+                    sexp: cols[2].to_string(),
+                    reduction: cols[3].to_string(),
+                },
+            );
+        }
+    }
+    cache
+}
+
 /// The `generate` subcommand: search + reduce + emit files.
+/// Reads existing reductions.csv and skips targets that are already cached.
 pub fn cmd_generate(
     base: &dyn Base,
     rules_path: &str,
@@ -188,16 +219,16 @@ pub fn cmd_generate(
         target_list.split(',').collect()
     };
 
+    let mut cache = load_cache(reductions_path);
     let catalan = catalan_table(20);
     fs::create_dir_all(bench_dir).ok();
 
-    let mut reductions_file = fs::File::create(reductions_path).unwrap_or_else(|e| {
-        eprintln!("Error creating {reductions_path}: {e}");
-        std::process::exit(1);
-    });
-    writeln!(reductions_file, "target,k,sexp,reduction").unwrap();
-
     for name in &target_names {
+        if cache.contains_key(*name) {
+            eprintln!("=== {name}: cached (K={}) ===", cache[*name].k);
+            continue;
+        }
+
         let target = match targets::get_target(name) {
             Ok(t) => t,
             Err(e) => {
@@ -211,7 +242,7 @@ pub fn cmd_generate(
         for k in (1..=max_k).step_by(2) {
             hits.extend(search_at_k(k, base, &target, &catalan));
             if !hits.is_empty() {
-                break; // Stop at first K with hits
+                break;
             }
         }
 
@@ -233,10 +264,46 @@ pub fn cmd_generate(
         };
         eprintln!("  {name}: reduced to {reduction}");
 
-        // Write reductions.csv row
-        writeln!(reductions_file, "{name},{k},{sexp},{reduction}").unwrap();
+        cache.insert(
+            name.to_string(),
+            CachedEntry {
+                k: *k,
+                sexp: sexp.clone(),
+                reduction,
+            },
+        );
+    }
 
-        // Determine signature
+    // Write reductions.csv (all entries, cached + new)
+    let mut reductions_file = fs::File::create(reductions_path).unwrap_or_else(|e| {
+        eprintln!("Error creating {reductions_path}: {e}");
+        std::process::exit(1);
+    });
+    writeln!(reductions_file, "target,k,sexp,reduction").unwrap();
+    for name in &target_names {
+        if let Some(entry) = cache.get(*name) {
+            writeln!(
+                reductions_file,
+                "{name},{},{},{}",
+                entry.k, entry.sexp, entry.reduction
+            )
+            .unwrap();
+        }
+    }
+
+    // Write bench_c files for all cached entries
+    let bn = base.name();
+    for name in &target_names {
+        let entry = match cache.get(*name) {
+            Some(e) => e,
+            None => continue,
+        };
+
+        let target = match targets::get_target(name) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+
         let is_binary = target.eval_points[0].2 != 97;
         let sig = if is_binary {
             "double x, double y"
@@ -244,33 +311,34 @@ pub fn cmd_generate(
             "double x"
         };
 
-        // Write naive bench_c file
-        let naive_c = sexp_to_c(sexp, base);
-        let bn = base.name();
+        let naive_c = sexp_to_c(&entry.sexp, base);
         let naive_path = format!("{bench_dir}/{bn}_{name}.c");
-        let naive_content = format!(
-            "// {bn}_{name} — naive tree, K={k}\n\
-             // Tree: {sexp}\n\
-             #include \"{bn}.h\"\n\n\
-             double {bn}_{name}({sig}) {{\n    return {naive_c};\n}}\n"
-        );
-        fs::write(&naive_path, &naive_content)
-            .unwrap_or_else(|e| eprintln!("  Error writing {naive_path}: {e}"));
+        fs::write(
+            &naive_path,
+            format!(
+                "// {bn}_{name} — naive tree, K={}\n\
+                 // Tree: {}\n\
+                 #include \"{bn}.h\"\n\n\
+                 double {bn}_{name}({sig}) {{\n    return {naive_c};\n}}\n",
+                entry.k, entry.sexp
+            ),
+        )
+        .unwrap_or_else(|e| eprintln!("  Error writing {naive_path}: {e}"));
 
-        // Write reduced bench_c file
-        let reduced_c = sexp_to_c(&reduction, base);
+        let reduced_c = sexp_to_c(&entry.reduction, base);
         let reduced_path = format!("{bench_dir}/{bn}_reduced_{name}.c");
-        let reduced_content = format!(
-            "// {bn}_reduced_{name} — egglog-reduced form\n\
-             // Reduction: {reduction}\n\
-             #include \"{bn}.h\"\n\n\
-             double {bn}_reduced_{name}({sig}) {{\n    return {reduced_c};\n}}\n"
-        );
-        fs::write(&reduced_path, &reduced_content)
-            .unwrap_or_else(|e| eprintln!("  Error writing {reduced_path}: {e}"));
-
-        eprintln!("  {name}: wrote {naive_path} and {reduced_path}");
+        fs::write(
+            &reduced_path,
+            format!(
+                "// {bn}_reduced_{name} — egglog-reduced form\n\
+                 // Reduction: {}\n\
+                 #include \"{bn}.h\"\n\n\
+                 double {bn}_reduced_{name}({sig}) {{\n    return {reduced_c};\n}}\n",
+                entry.reduction
+            ),
+        )
+        .unwrap_or_else(|e| eprintln!("  Error writing {reduced_path}: {e}"));
     }
 
-    eprintln!("Wrote {reductions_path}");
+    eprintln!("Wrote {reductions_path} and bench_c files");
 }
