@@ -41,12 +41,9 @@ enum Commands {
         /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
         #[arg(long, default_value = "uniform")]
         cost: String,
-        /// Path to common rules file
-        #[arg(long, default_value = "bases/reduce_common.egg")]
-        common_rules: String,
-        /// Path to base-specific rules file
-        #[arg(long, default_value = "bases/eml/rules.egg")]
-        base_rules: String,
+        /// Rule files to load (order matters)
+        #[arg(long, num_args = 1..)]
+        rules: Vec<String>,
         /// S-expression to reduce (reads from stdin if not provided)
         #[arg(short, long)]
         expr: Option<String>,
@@ -80,20 +77,13 @@ fn main() -> Result<()> {
         Commands::Reduce {
             base,
             cost,
-            common_rules,
-            base_rules,
+            rules,
             expr,
         } => {
             let base = resolve_base(base);
             let cost_model =
                 expr_dag::cost::resolve_cost_model(cost).map_err(|e| anyhow::anyhow!(e))?;
-            reduce::cmd_reduce(
-                base.as_ref(),
-                &cost_model,
-                common_rules,
-                base_rules,
-                expr.as_deref(),
-            )
+            reduce::cmd_reduce(base.as_ref(), &cost_model, rules, expr.as_deref())
         }
         Commands::Smoke { layer, targets } => smoke::cmd_smoke(layer, targets.as_deref()),
     }

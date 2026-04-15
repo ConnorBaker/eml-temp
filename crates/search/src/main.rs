@@ -56,12 +56,9 @@ enum Commands {
         /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
         #[arg(long, default_value = "uniform")]
         cost: String,
-        /// Path to common rules file
-        #[arg(long, default_value = "bases/reduce_common.egg")]
-        common_rules: String,
-        /// Path to base-specific rules file
-        #[arg(long, default_value = "bases/eml/rules.egg")]
-        base_rules: String,
+        /// Rule files to load (order matters; loaded after the generated datatype)
+        #[arg(long, num_args = 1..)]
+        rules: Vec<String>,
         /// Output directory for bench_c files
         #[arg(long)]
         bench_dir: String,
@@ -96,8 +93,7 @@ fn main() {
         Commands::Generate {
             base,
             cost,
-            common_rules,
-            base_rules,
+            rules,
             bench_dir,
             reductions,
             targets: target_list,
@@ -111,8 +107,7 @@ fn main() {
             generate::cmd_generate(
                 base.as_ref(),
                 &cost_model,
-                &common_rules,
-                &base_rules,
+                &rules,
                 &bench_dir,
                 &reductions,
                 &target_list,

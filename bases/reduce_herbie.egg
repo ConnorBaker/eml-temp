@@ -6,8 +6,6 @@
 
 
 ; ── group ──
-; rname
-(rewrite input output :ruleset simplify)
 
 ; ── arithmetic ──
 ; +-commutative
@@ -46,8 +44,6 @@
 (rewrite (Div (Div b c) a) (Div b (Mul c a)) :ruleset simplify)
 ; associate-/l*
 (rewrite (Div (Mul b c) a) (Mul b (Div c a)) :ruleset simplify)
-; remove-double-div
-(rewrite (Div (Num 1) (Div (Num 1) a)) a :ruleset simplify)
 ; rgt-mult-inverse
 (rewrite (Mul a (Div (Num 1) a)) (Num 1) :ruleset simplify)
 ; lft-mult-inverse
@@ -62,22 +58,8 @@
 (rewrite (Mul a (Num 0)) (Num 0) :ruleset simplify)
 ; *-inverses
 (rewrite (Div a a) (Num 1) :ruleset simplify)
-; +-lft-identity
-(rewrite (Add (Num 0) a) a :ruleset simplify)
-; +-rgt-identity
-(rewrite (Add a (Num 0)) a :ruleset simplify)
-; --rgt-identity
-(rewrite (Sub a (Num 0)) a :ruleset simplify)
 ; sub0-neg
 (rewrite (Sub (Num 0) a) (Neg a) :ruleset simplify)
-; remove-double-neg
-(rewrite (Neg (Neg a)) a :ruleset simplify)
-; *-lft-identity
-(rewrite (Mul (Num 1) a) a :ruleset simplify)
-; *-rgt-identity
-(rewrite (Mul a (Num 1)) a :ruleset simplify)
-; /-rgt-identity
-(rewrite (Div a (Num 1)) a :ruleset simplify)
 ; mul-1-neg
 (rewrite (Mul (Num -1) a) (Neg a) :ruleset simplify)
 ; count-2
@@ -87,7 +69,7 @@
 ; count-2-rev
 (rewrite (Mul (Num 2) x) (Add x x) :ruleset simplify)
 ; 1-split
-(rewrite (Num 1) (Mul (Num 2) (Num 1/2)) :ruleset simplify)
+(rewrite (Num 1) (Mul (Num 2) (Div (Num 1) (Num 2))) :ruleset simplify)
 ; distribute-lft-in
 (rewrite (Mul a (Add b c)) (Add (Mul a b) (Mul a c)) :ruleset simplify)
 ; distribute-rgt-in
@@ -234,8 +216,6 @@
 (rewrite (Div (Neg a) (Neg b)) (Div a b) :ruleset simplify)
 
 ; ── arithmetic ──
-; rem-square-sqrt
-(rewrite (Mul (Sqrt x) (Sqrt x)) x :ruleset simplify)
 ; rem-sqrt-square
 (rewrite (Sqrt (Mul x x)) (Fabs x) :ruleset simplify)
 ; rem-sqrt-square-rev
@@ -306,16 +286,6 @@
 (rewrite (Sqrt (Mul x y)) (Mul (Sqrt (Fabs x)) (Sqrt (Fabs y))) :ruleset simplify)
 ; sqrt-div
 (rewrite (Sqrt (Div x y)) (Div (Sqrt (Fabs x)) (Sqrt (Fabs y))) :ruleset simplify)
-; add-sqr-sqrt
-(rewrite x (Copysign (Mul (Sqrt (Fabs x)) (Sqrt (Fabs x))) x) :ruleset simplify)
-; rem-cube-cbrt
-(rewrite (Pow (Cbrt x) (Num 3)) x :ruleset simplify)
-; rem-cbrt-cube
-(rewrite (Cbrt (Pow x (Num 3))) x :ruleset simplify)
-; rem-3cbrt-lft
-(rewrite (Mul (Mul (Cbrt x) (Cbrt x)) (Cbrt x)) x :ruleset simplify)
-; rem-3cbrt-rft
-(rewrite (Mul (Cbrt x) (Mul (Cbrt x) (Cbrt x))) x :ruleset simplify)
 ; cube-neg
 (rewrite (Pow (Neg x) (Num 3)) (Neg (Pow x (Num 3))) :ruleset simplify)
 ; cube-neg-rev
@@ -342,10 +312,6 @@
 (rewrite (Pow (Cbrt x) y) (Pow x (Div y (Num 3))) :ruleset simplify)
 ; cbrt-pow
 (rewrite (Cbrt (Pow x y)) (Pow x (Div y (Num 3))) :ruleset simplify)
-; add-cube-cbrt
-(rewrite x (Mul (Mul (Cbrt x) (Cbrt x)) (Cbrt x)) :ruleset simplify)
-; add-cbrt-cube
-(rewrite x (Cbrt (Mul (Mul x x) x)) :ruleset simplify)
 ; cube-unmult
 (rewrite (Mul x (Mul x x)) (Pow x (Num 3)) :ruleset simplify)
 ; cbrt-neg
@@ -366,14 +332,6 @@
 (rewrite (Fmax a b) (Fmax b a) :ruleset simplify)
 
 ; ── exponents ──
-; add-log-exp
-(rewrite x (Log (Exp x)) :ruleset simplify)
-; add-exp-log
-(rewrite x (Exp (Log x)) :ruleset simplify)
-; rem-exp-log
-(rewrite (Exp (Log x)) x :ruleset simplify)
-; rem-log-exp
-(rewrite (Log (Exp x)) x :ruleset simplify)
 ; exp-0
 (rewrite (Exp (Num 0)) (Num 1) :ruleset simplify)
 ; exp-1-e
@@ -418,32 +376,28 @@
 (rewrite (Mul (Exp a) (Exp a)) (Exp (Mul a (Num 2))) :ruleset simplify)
 ; unpow-1
 (rewrite (Pow a (Num -1)) (Div (Num 1) a) :ruleset simplify)
-; unpow1
-(rewrite (Pow a (Num 1)) a :ruleset simplify)
 ; unpow0
 (rewrite (Pow a (Num 0)) (Num 1) :ruleset simplify)
 ; pow-base-1
 (rewrite (Pow (Num 1) a) (Num 1) :ruleset simplify)
-; pow1
-(rewrite a (Pow a (Num 1)) :ruleset simplify)
 ; unpow1/2
-(rewrite (Pow a (Num 1/2)) (Sqrt a) :ruleset simplify)
+(rewrite (Pow a (Div (Num 1) (Num 2))) (Sqrt a) :ruleset simplify)
 ; unpow2
 (rewrite (Pow a (Num 2)) (Mul a a) :ruleset simplify)
 ; unpow3
 (rewrite (Pow a (Num 3)) (Mul (Mul a a) a) :ruleset simplify)
 ; unpow1/3
-(rewrite (Pow a (Num 1/3)) (Cbrt a) :ruleset simplify)
+(rewrite (Pow a (Div (Num 1) (Num 3))) (Cbrt a) :ruleset simplify)
 ; pow-base-0
 (rewrite (Pow (Num 0) a) (Num 0) :ruleset simplify)
 ; inv-pow
 (rewrite (Div (Num 1) a) (Pow a (Num -1)) :ruleset simplify)
 ; pow1/2
-(rewrite (Sqrt a) (Pow a (Num 1/2)) :ruleset simplify)
+(rewrite (Sqrt a) (Pow a (Div (Num 1) (Num 2))) :ruleset simplify)
 ; pow2
 (rewrite (Mul a a) (Pow a (Num 2)) :ruleset simplify)
 ; pow1/3
-(rewrite (Cbrt a) (Pow a (Num 1/3)) :ruleset simplify)
+(rewrite (Cbrt a) (Pow a (Div (Num 1) (Num 3))) :ruleset simplify)
 ; pow3
 (rewrite (Mul (Mul a a) a) (Pow a (Num 3)) :ruleset simplify)
 ; exp-to-pow
@@ -520,12 +474,6 @@
 (rewrite (Sub (Num 1) (Mul (Cos x) (Cos x))) (Mul (Sin x) (Sin x)) :ruleset simplify)
 
 ; ── trigonometry ──
-; sin-asin
-(rewrite (Sin (Arcsin x)) x :ruleset simplify)
-; cos-acos
-(rewrite (Cos (Arccos x)) x :ruleset simplify)
-; tan-atan
-(rewrite (Tan (Arctan x)) x :ruleset simplify)
 ; atan-tan
 (rewrite (Arctan (Tan x)) (Remainder x (PI )) :ruleset simplify)
 ; asin-sin
@@ -551,7 +499,7 @@
 ; sub-1-sin
 (rewrite (Sub (Mul (Sin a) (Sin a)) (Num 1)) (Neg (Mul (Cos a) (Cos a))) :ruleset simplify)
 ; sin-PI/6
-(rewrite (Sin (Div (PI ) (Num 6))) (Num 1/2) :ruleset simplify)
+(rewrite (Sin (Div (PI ) (Num 6))) (Div (Num 1) (Num 2)) :ruleset simplify)
 ; sin-PI/4
 (rewrite (Sin (Div (PI ) (Num 4))) (Div (Sqrt (Num 2)) (Num 2)) :ruleset simplify)
 ; sin-PI/3
@@ -569,7 +517,7 @@
 ; cos-PI/4
 (rewrite (Cos (Div (PI ) (Num 4))) (Div (Sqrt (Num 2)) (Num 2)) :ruleset simplify)
 ; cos-PI/3
-(rewrite (Cos (Div (PI ) (Num 3))) (Num 1/2) :ruleset simplify)
+(rewrite (Cos (Div (PI ) (Num 3))) (Div (Num 1) (Num 2)) :ruleset simplify)
 ; cos-PI/2
 (rewrite (Cos (Div (PI ) (Num 2))) (Num 0) :ruleset simplify)
 ; cos-PI
@@ -655,9 +603,9 @@
 ; cos-sum-rev
 (rewrite (Sub (Mul (Cos x) (Cos y)) (Mul (Sin x) (Sin y))) (Cos (Add x y)) :ruleset simplify)
 ; sqr-sin-a
-(rewrite (Mul (Sin x) (Sin x)) (Sub (Num 1/2) (Mul (Num 1/2) (Cos (Mul (Num 2) x)))) :ruleset simplify)
+(rewrite (Mul (Sin x) (Sin x)) (Sub (Div (Num 1) (Num 2)) (Mul (Div (Num 1) (Num 2)) (Cos (Mul (Num 2) x)))) :ruleset simplify)
 ; sqr-cos-a
-(rewrite (Mul (Cos x) (Cos x)) (Add (Num 1/2) (Mul (Num 1/2) (Cos (Mul (Num 2) x)))) :ruleset simplify)
+(rewrite (Mul (Cos x) (Cos x)) (Add (Div (Num 1) (Num 2)) (Mul (Div (Num 1) (Num 2)) (Cos (Mul (Num 2) x)))) :ruleset simplify)
 ; diff-sin
 (rewrite (Sub (Sin x) (Sin y)) (Mul (Num 2) (Mul (Sin (Div (Sub x y) (Num 2))) (Cos (Div (Add x y) (Num 2))))) :ruleset simplify)
 ; diff-cos
@@ -695,9 +643,9 @@
 ; sum-atan-rev
 (rewrite (Atan2 (Add x y) (Sub (Num 1) (Mul x y))) (Add (Arctan x) (Arctan y)) :ruleset simplify)
 ; sqr-cos-a-rev
-(rewrite (Add (Num 1/2) (Mul (Num 1/2) (Cos (Mul (Num 2) x)))) (Mul (Cos x) (Cos x)) :ruleset simplify)
+(rewrite (Add (Div (Num 1) (Num 2)) (Mul (Div (Num 1) (Num 2)) (Cos (Mul (Num 2) x)))) (Mul (Cos x) (Cos x)) :ruleset simplify)
 ; sqr-sin-a-rev
-(rewrite (Sub (Num 1/2) (Mul (Num 1/2) (Cos (Mul (Num 2) x)))) (Mul (Sin x) (Sin x)) :ruleset simplify)
+(rewrite (Sub (Div (Num 1) (Num 2)) (Mul (Div (Num 1) (Num 2)) (Cos (Mul (Num 2) x)))) (Mul (Sin x) (Sin x)) :ruleset simplify)
 ; cos-mult-rev
 (rewrite (Div (Add (Cos (Add x y)) (Cos (Sub x y))) (Num 2)) (Mul (Cos x) (Cos y)) :ruleset simplify)
 ; sin-mult-rev
@@ -872,24 +820,18 @@
 (rewrite (Arccosh x) (Log (Add x (Sqrt (Sub (Mul x x) (Num 1))))) :ruleset simplify)
 ; atanh-def
 (rewrite (Arctanh x) (Div (Log (Div (Add (Num 1) x) (Sub (Num 1) x))) (Num 2)) :ruleset simplify)
-; sinh-asinh
-(rewrite (Sinh (Arcsinh x)) x :ruleset simplify)
 ; sinh-acosh
 (rewrite (Sinh (Arccosh x)) (Sqrt (Sub (Mul x x) (Num 1))) :ruleset simplify)
 ; sinh-atanh
 (rewrite (Sinh (Arctanh x)) (Div x (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
 ; cosh-asinh
 (rewrite (Cosh (Arcsinh x)) (Sqrt (Add (Mul x x) (Num 1))) :ruleset simplify)
-; cosh-acosh
-(rewrite (Cosh (Arccosh x)) x :ruleset simplify)
 ; cosh-atanh
 (rewrite (Cosh (Arctanh x)) (Div (Num 1) (Sqrt (Sub (Num 1) (Mul x x)))) :ruleset simplify)
 ; tanh-asinh
 (rewrite (Tanh (Arcsinh x)) (Div x (Sqrt (Add (Num 1) (Mul x x)))) :ruleset simplify)
 ; tanh-acosh
 (rewrite (Tanh (Arccosh x)) (Div (Sqrt (Sub (Mul x x) (Num 1))) x) :ruleset simplify)
-; tanh-atanh
-(rewrite (Tanh (Arctanh x)) x :ruleset simplify)
 ; asinh-def-rev
 (rewrite (Log (Add x (Sqrt (Add (Mul x x) (Num 1))))) (Arcsinh x) :ruleset simplify)
 ; atanh-def-rev
@@ -927,9 +869,9 @@
 ; asin--1
 (rewrite (Arcsin (Num -1)) (Neg (Div (PI ) (Num 2))) :ruleset simplify)
 ; asin-1/2
-(rewrite (Arcsin (Num 1/2)) (Div (PI ) (Num 6)) :ruleset simplify)
+(rewrite (Arcsin (Div (Num 1) (Num 2))) (Div (PI ) (Num 6)) :ruleset simplify)
 ; asin--1/2
-(rewrite (Arcsin (Num -1/2)) (Neg (Div (PI ) (Num 6))) :ruleset simplify)
+(rewrite (Arcsin (Div (Num -1) (Num 2))) (Neg (Div (PI ) (Num 6))) :ruleset simplify)
 ; asin-sqrt2/2
 (rewrite (Arcsin (Div (Sqrt (Num 2)) (Num 2))) (Div (PI ) (Num 4)) :ruleset simplify)
 ; asin--sqrt2/2
@@ -945,9 +887,9 @@
 ; acos--1
 (rewrite (Arccos (Num -1)) (PI ) :ruleset simplify)
 ; acos-1/2
-(rewrite (Arccos (Num 1/2)) (Div (PI ) (Num 3)) :ruleset simplify)
+(rewrite (Arccos (Div (Num 1) (Num 2))) (Div (PI ) (Num 3)) :ruleset simplify)
 ; acos--1/2
-(rewrite (Arccos (Num -1/2)) (Div (Mul (Num 2) (PI )) (Num 3)) :ruleset simplify)
+(rewrite (Arccos (Div (Num -1) (Num 2))) (Div (Mul (Num 2) (PI )) (Num 3)) :ruleset simplify)
 ; acos-sqrt2/2
 (rewrite (Arccos (Div (Sqrt (Num 2)) (Num 2))) (Div (PI ) (Num 4)) :ruleset simplify)
 ; acos--sqrt2/2

@@ -88,7 +88,7 @@ fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
              (seq (saturate analysis) \
                   (repeat 1 lower) \
                   (repeat 1 collapse) \
-                  (saturate simplify) \
+                  (repeat 2 simplify) \
                   (saturate analysis))))\n\
          (extract $candidate)"
     );
@@ -196,23 +196,22 @@ fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
     cache
 }
 
-/// Assemble the full egglog program: datatype (with costs) + common rules + base rules.
+/// Assemble the full egglog program: datatype (with costs) + rule files.
 fn assemble_egglog_program(
     base: &dyn Base,
     cost_model: &CostModel,
-    common_rules_path: &str,
-    base_rules_path: &str,
+    rule_files: &[String],
 ) -> String {
-    let datatype = cost_model.to_egglog_datatype(&base.egglog_constructors());
-    let common = fs::read_to_string(common_rules_path).unwrap_or_else(|e| {
-        eprintln!("Error reading {common_rules_path}: {e}");
-        std::process::exit(1);
-    });
-    let base_rules = fs::read_to_string(base_rules_path).unwrap_or_else(|e| {
-        eprintln!("Error reading {base_rules_path}: {e}");
-        std::process::exit(1);
-    });
-    format!("{datatype}\n{common}\n{base_rules}")
+    let mut program = cost_model.to_egglog_datatype(&base.egglog_constructors());
+    for path in rule_files {
+        let rules = fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("Error reading {path}: {e}");
+            std::process::exit(1);
+        });
+        program.push('\n');
+        program.push_str(&rules);
+    }
+    program
 }
 
 /// The `generate` subcommand: search + reduce + emit files.
@@ -220,14 +219,13 @@ fn assemble_egglog_program(
 pub fn cmd_generate(
     base: &dyn Base,
     cost_model: &CostModel,
-    common_rules_path: &str,
-    base_rules_path: &str,
+    rule_files: &[String],
     bench_dir: &str,
     reductions_path: &str,
     target_list: &str,
     max_k: u32,
 ) {
-    let preamble = assemble_egglog_program(base, cost_model, common_rules_path, base_rules_path);
+    let preamble = assemble_egglog_program(base, cost_model, rule_files);
 
     let all_targets = [
         "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr", "half", "sqrt",

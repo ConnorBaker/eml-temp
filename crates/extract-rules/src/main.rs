@@ -67,13 +67,15 @@ fn translate(expr: &str, ops: &HashMap<&str, &str>) -> String {
     if let Ok(n) = expr.parse::<i64>() {
         return format!("(Num {n})");
     }
-    if let Ok(f) = expr.parse::<f64>() {
-        // Fractions like 1/2
-        return format!("(Num {f})");
-    }
-    // Handle Racket fractions like 1/2
+    // Racket fractions like 1/2, -1/2, 3/4
     if expr.contains('/') && !expr.contains(' ') && !expr.starts_with('(') {
-        return format!("(Num {expr})");
+        let parts: Vec<&str> = expr.split('/').collect();
+        if parts.len() == 2 {
+            if let (Ok(n), Ok(d)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
+                return format!("(Div (Num {n}) (Num {d}))");
+            }
+        }
+        return format!("(Num 0)"); // fallback
     }
 
     // Variable (bare symbol, lowercase, not a keyword)
@@ -286,6 +288,12 @@ fn main() {
 
         // Skip rules with sound-* wrappers (Herbie-specific safety)
         if lhs_egg.contains("Sound-") || rhs_egg.contains("Sound-") {
+            skipped += 1;
+            continue;
+        }
+
+        // Skip rules where LHS or RHS is a bare symbol (not an expression)
+        if !lhs_egg.starts_with('(') || !rhs_egg.starts_with('(') {
             skipped += 1;
             continue;
         }

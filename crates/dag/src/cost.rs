@@ -163,7 +163,7 @@ impl CostModel {
             // Constants and variables
             ("One", ""),
             ("Var", " i64"),
-            ("Num", " BigRat"),
+            ("Num", " i64"),
             ("E", ""),
             ("PI", ""),
             // Arithmetic

@@ -1,5 +1,11 @@
 // eml_reduced_add — egglog-reduced form
-// Reduction: (Add (Var 0) (Var 1))
+// Reduction: /* reduction failed: run error: In 162:27-27: 1
+Expect expression 1 to have type BigRat,
+    but get type i64 * /
 #include "eml.h"
 
-double eml_reduced_add(double x, double y) { return (x + y); }
+        double eml_reduced_add(double x, double y) {
+  return /* unknown: /* reduction failed: run error: In 162:27-27: 1
+Expect expression 1 to have type BigRat, but get type i64 */
+      */ 0.0;
+}

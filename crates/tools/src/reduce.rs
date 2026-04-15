@@ -1,6 +1,6 @@
 //! The `reduce` subcommand: reduce an S-expression using egglog rewrite rules.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use expr_dag::Base;
 use expr_dag::cost::CostModel;
 
@@ -9,16 +9,16 @@ use crate::run_egglog;
 pub fn cmd_reduce(
     base: &dyn Base,
     cost_model: &CostModel,
-    common_rules_path: &str,
-    base_rules_path: &str,
+    rule_files: &[String],
     expr: Option<&str>,
 ) -> Result<()> {
-    let common_rules = std::fs::read_to_string(common_rules_path)
-        .with_context(|| format!("reading {common_rules_path}"))?;
-    let base_rules = std::fs::read_to_string(base_rules_path)
-        .with_context(|| format!("reading {base_rules_path}"))?;
-
-    let datatype = cost_model.to_egglog_datatype(&base.egglog_constructors());
+    let mut preamble = cost_model.to_egglog_datatype(&base.egglog_constructors());
+    for path in rule_files {
+        let rules =
+            std::fs::read_to_string(path).map_err(|e| anyhow::anyhow!("reading {path}: {e}"))?;
+        preamble.push('\n');
+        preamble.push_str(&rules);
+    }
 
     let sexp = match expr {
         Some(e) => e.to_string(),
@@ -30,13 +30,13 @@ pub fn cmd_reduce(
     };
 
     let program = format!(
-        "{datatype}\n{common_rules}\n{base_rules}\n\
+        "{preamble}\n\
          (let $candidate {sexp})\n\
          (run-schedule (repeat 20 \
              (seq (saturate analysis) \
                   (repeat 1 lower) \
                   (repeat 1 collapse) \
-                  (saturate simplify) \
+                  (repeat 2 simplify) \
                   (saturate analysis))))\n\
          (extract $candidate)"
     );
