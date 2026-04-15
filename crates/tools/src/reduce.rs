@@ -1,10 +1,33 @@
 //! The `reduce` subcommand: reduce an S-expression using egglog rewrite rules.
+//!
+//! Uses egglog's Rust API with a bounded scheduler to prevent e-graph explosion
+//! from commutativity/associativity rules.
 
 use anyhow::Result;
+use egglog::scheduler::{Matches, Scheduler};
 use expr_dag::Base;
 use expr_dag::cost::CostModel;
 
-use crate::run_egglog;
+/// A scheduler that limits the total number of matches applied per rule per step.
+#[derive(Clone)]
+struct BoundedScheduler {
+    max_matches_per_rule: usize,
+}
+
+impl Scheduler for BoundedScheduler {
+    fn filter_matches(&mut self, _rule: &str, _ruleset: &str, matches: &mut Matches) -> bool {
+        let n = matches.match_size();
+        if n <= self.max_matches_per_rule {
+            matches.choose_all();
+        } else {
+            // Only apply the first N matches
+            for i in 0..self.max_matches_per_rule {
+                matches.choose(i);
+            }
+        }
+        true
+    }
+}
 
 pub fn cmd_reduce(
     base: &dyn Base,
@@ -29,20 +52,66 @@ pub fn cmd_reduce(
         }
     };
 
-    let program = format!(
-        "{preamble}\n\
-         (let $candidate {sexp})\n\
-         (run-schedule (repeat 10 \
-             (seq (saturate analysis) \
-                  (repeat 1 lower) \
-                  (repeat 1 collapse) \
-                  (saturate simplify) \
-                  (repeat 1 explore) \
-                  (saturate analysis))))\n\
-         (extract $candidate)"
-    );
+    let mut egraph = egglog::EGraph::default();
+    egraph.seminaive = true;
 
-    let (_eg, outputs) = run_egglog(&program)?;
+    // Load rules
+    let commands = egraph
+        .parse_program(None, &preamble)
+        .map_err(|e| anyhow::anyhow!("parse: {e}"))?;
+    egraph
+        .run_program(commands)
+        .map_err(|e| anyhow::anyhow!("load rules: {e}"))?;
+
+    // Inject candidate
+    let commands = egraph
+        .parse_program(None, &format!("(let $candidate {sexp})"))
+        .map_err(|e| anyhow::anyhow!("parse inject: {e}"))?;
+    egraph
+        .run_program(commands)
+        .map_err(|e| anyhow::anyhow!("inject: {e}"))?;
+
+    // Run schedule with bounded scheduler
+    let sched_id = egraph.add_scheduler(Box::new(BoundedScheduler {
+        max_matches_per_rule: 100,
+    }));
+
+    for _ in 0..10 {
+        // saturate analysis (convergent, safe)
+        for _ in 0..100 {
+            let r = egraph.step_rules("analysis")?;
+            if !r.updated {
+                break;
+            }
+        }
+        egraph.step_rules("lower")?;
+        egraph.step_rules("collapse")?;
+        // bounded simplify
+        for _ in 0..3 {
+            let r = egraph.step_rules_with_scheduler(sched_id, "simplify")?;
+            if !r.updated {
+                break;
+            }
+        }
+        // bounded explore (commutativity/associativity)
+        let _ = egraph.step_rules_with_scheduler(sched_id, "explore");
+        // saturate analysis again
+        for _ in 0..100 {
+            let r = egraph.step_rules("analysis")?;
+            if !r.updated {
+                break;
+            }
+        }
+    }
+
+    // Extract
+    let commands = egraph
+        .parse_program(None, "(extract $candidate)")
+        .map_err(|e| anyhow::anyhow!("parse extract: {e}"))?;
+    let outputs = egraph
+        .run_program(commands)
+        .map_err(|e| anyhow::anyhow!("extract: {e}"))?;
+
     if let Some(result) = outputs.last() {
         println!("{result}");
     }
