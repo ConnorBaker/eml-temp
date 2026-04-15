@@ -9,22 +9,40 @@ environment (cargo, rustc, gcc).
 ## Build and test
 
 ```
-cargo build --release                                              # Build all crates
-cargo test                                                         # Run all tests
-cargo run --release -p eml-search -- <max_k> <target>              # K-minimal tree search
-cargo run --release -p eml-tools -- reduce <rules.egg>             # Reduce an EML tree
-cargo run --release -p eml-tools -- smoke <layer.egg> -t <targets.csv>  # Smoke test
+cargo build --release        # Build all crates
+cargo test                   # Run all tests
 ```
 
-**Always test through the smoke harness** (`cargo run --release -p eml-tools -- smoke`),
-never through ad-hoc bash scripts. The harness:
-- Runs each layer file and extracts results
-- Computes K in the paper's {1, eml} basis
-- Checks purity (no semantic nodes in extracted tree)
-- Compares against the paper's Table 4 values
+## Tools
 
-To add a new test: add a new subcommand or test case in `crates/tools/`. Do NOT
-use bash scripts to parse egglog output.
+```
+# Search for K-minimal trees
+cargo run --release -p tree-search -- search <max_k> <target> --base eml
+
+# Reduce a tree via egglog
+echo '<sexp>' | cargo run --release -p rewrite-tools -- reduce <rules.egg>
+
+# Smoke test (egglog benchmark)
+cargo run --release -p rewrite-tools -- smoke <layer.egg> -t <targets.csv>
+
+# Generate bench_c files and reductions.csv for a base (the full pipeline)
+cargo run --release -p tree-search -- generate \
+    --base eml \
+    --rules bases/eml/reduce.egg \
+    --bench-dir bases/eml/bench_c \
+    --reductions bases/eml/search_results/reductions.csv
+```
+
+The `generate` command caches results in `reductions.csv`. Existing entries
+are preserved; only missing targets are searched. To force a full re-search,
+delete `reductions.csv` first.
+
+## Survey scripts
+
+```
+nix develop --command -- bash survey/cpu/measure.sh          # CPU (writes survey/cpu/results.csv)
+nix develop .#cuda --command -- bash survey/gpu/measure.sh   # GPU (writes survey/gpu/results.csv)
+```
 
 ## Egglog reference
 
