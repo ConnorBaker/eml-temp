@@ -23,8 +23,11 @@ pub trait Base: Send + Sync {
     /// S-expression tag for this base's node (e.g., "EML")
     fn sexp_tag(&self) -> &str;
 
-    /// C expression template for this base. {L} and {R} are replaced with children.
+    /// C expression template for calls. {L} and {R} are replaced with children.
     fn c_template(&self) -> &str;
+
+    /// C header file content defining the base function as a static inline.
+    fn c_header(&self) -> String;
 
     /// Leaf node types available for this base. Each is (sexp_tag, c_expr).
     /// Default: One, Var(0), Var(1), NegInf.
@@ -73,6 +76,14 @@ impl Base for Eml {
     }
     fn c_template(&self) -> &str {
         "eml({L}, {R})"
+    }
+    fn c_header(&self) -> String {
+        "#pragma once\n\
+         #include <math.h>\n\n\
+         static inline double eml(double a, double b) {\n\
+         \x20\x20return exp(a) - log(b);\n\
+         }\n"
+        .to_string()
     }
 }
 

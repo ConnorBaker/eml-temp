@@ -223,6 +223,11 @@ pub fn cmd_generate(
     let catalan = catalan_table(20);
     fs::create_dir_all(bench_dir).ok();
 
+    // Write the base's header file
+    let header_path = format!("{bench_dir}/{}.h", base.name());
+    fs::write(&header_path, base.c_header())
+        .unwrap_or_else(|e| eprintln!("Error writing {header_path}: {e}"));
+
     for name in &target_names {
         if cache.contains_key(*name) {
             eprintln!("=== {name}: cached (K={}) ===", cache[*name].k);
@@ -274,14 +279,27 @@ pub fn cmd_generate(
         );
     }
 
-    // Write reductions.csv (all entries, cached + new)
+    // Write reductions.csv (all cached entries, preserving those not in current target list)
     let mut reductions_file = fs::File::create(reductions_path).unwrap_or_else(|e| {
         eprintln!("Error creating {reductions_path}: {e}");
         std::process::exit(1);
     });
     writeln!(reductions_file, "target,k,sexp,reduction").unwrap();
+    // Write current targets first (in order), then any extras from cache
+    let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in &target_names {
         if let Some(entry) = cache.get(*name) {
+            writeln!(
+                reductions_file,
+                "{name},{},{},{}",
+                entry.k, entry.sexp, entry.reduction
+            )
+            .unwrap();
+            written.insert(name.to_string());
+        }
+    }
+    for (name, entry) in &cache {
+        if !written.contains(name) {
             writeln!(
                 reductions_file,
                 "{name},{},{},{}",
