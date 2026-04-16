@@ -8,6 +8,7 @@ fn main() {
             "-ptx",
             &format!("-arch={arch}"),
             "-O3",
+            "--expt-relaxed-constexpr",
             "--extra-device-vectorization",
             "-Xptxas",
             "--allow-expensive-optimizations=true",
