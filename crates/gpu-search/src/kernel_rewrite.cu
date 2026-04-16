@@ -126,12 +126,7 @@
 
 static constexpr int     MAX_HITS   = 1048576;
 static constexpr int     POOL_SIZE  = 128;
-static constexpr int     INTERN_CAP = 32;
 static constexpr int     MAX_VARS   = 2;
-static constexpr int     RAT_CAP    = 8;
-static constexpr uint8_t NONE       = 0xFF;
-
-static_assert(POOL_SIZE < NONE, "POOL_SIZE must be < NONE (0xFF sentinel)");
 
 // --- Node tags ---
 
@@ -211,42 +206,17 @@ using PNode = uint32_t;
     return make_fat(pn_tag(n), idx);
 }
 
-// --- Intern tables ---
-
-struct UnaryIntern {
-    uint8_t child[INTERN_CAP];
-    uint8_t id[INTERN_CAP];
-    uint8_t count;
-};
-
-struct BinaryIntern {
-    uint8_t c1[INTERN_CAP];
-    uint8_t c2[INTERN_CAP];
-    uint8_t id[INTERN_CAP];
-    uint8_t count;
-};
-
 // --- Per-thread state ---
+//
+// The pool IS the intern table. Deduplication scans pool[0..pool_size] with
+// packed uint32_t comparisons instead of using 6 separate intern table structs.
+// This eliminates ~486B of intern tables + ~21B of cached indices, cutting the
+// State struct from ~1018B to ~514B (50% reduction in L1 cache pressure).
 
 struct State {
     Node    pool[POOL_SIZE];
     uint8_t pool_size;
     bool    overflow;
-
-    UnaryIntern  exp_tab;
-    UnaryIntern  ln_tab;
-    UnaryIntern  rec_tab;
-    BinaryIntern sub_tab;
-    BinaryIntern add_tab;
-    BinaryIntern mul_tab;
-
-    uint8_t id_neginf;
-    uint8_t id_posinf;
-
-    uint8_t var_id[MAX_VARS];
-    int8_t  rat_vals[RAT_CAP];
-    uint8_t rat_ids[RAT_CAP];
-    uint8_t n_rat;
 };
 
 // --- Packed node load/store (requires State, defined after State struct) ---
@@ -256,12 +226,16 @@ struct State {
     return *reinterpret_cast<const uint32_t*>(&s.pool[idx]);
 }
 
+// Pack (tag, c1, c2) into a uint32_t for storage or comparison.
+[[nodiscard]] __attribute__((const)) __device__ PNode pack_node(Tag tag, int8_t c1, uint8_t c2) {
+    return static_cast<uint32_t>(static_cast<uint8_t>(tag)) |
+           (static_cast<uint32_t>(static_cast<uint8_t>(c1)) << 8) |
+           (static_cast<uint32_t>(c2) << 16);
+}
+
 // Write a pool entry as a single 32-bit word.
 __device__ void store_node(State* s, uint8_t idx, Tag tag, int8_t c1, uint8_t c2) {
-    *reinterpret_cast<uint32_t*>(&s->pool[idx]) =
-        static_cast<uint32_t>(static_cast<uint8_t>(tag)) |
-        (static_cast<uint32_t>(static_cast<uint8_t>(c1)) << 8) |
-        (static_cast<uint32_t>(c2) << 16);
+    *reinterpret_cast<uint32_t*>(&s->pool[idx]) = pack_node(tag, c1, c2);
 }
 
 // Load a child node and construct its FatID in one pool read.
@@ -293,25 +267,13 @@ __device__ void init_state(State* s) {
     store_node(s, 2, Tag::RAT,   1, 0);
     s->pool_size = 3;
     s->overflow = false;
-
-    s->exp_tab.count = 0;
-    s->ln_tab.count  = 0;
-    s->rec_tab.count = 0;
-    s->sub_tab.count = 0;
-    s->add_tab.count = 0;
-    s->mul_tab.count = 0;
-
-    s->rat_vals[0] = 0; s->rat_ids[0] = 1;
-    s->rat_vals[1] = 1; s->rat_ids[1] = 2;
-    s->n_rat = 2;
-
-    s->id_neginf = NONE;
-    s->id_posinf = NONE;
-    s->var_id[0] = NONE;
-    s->var_id[1] = NONE;
 }
 
-// --- Allocation + interning ---
+// --- Allocation + pool-scan interning ---
+//
+// The pool IS the intern table. Deduplication scans pool[0..pool_size] with
+// a single uint32_t comparison per entry (pack_node constructs the target).
+// This replaces 6 separate intern table structs (486B), halving State size.
 
 [[nodiscard]] __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
     if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
@@ -320,91 +282,59 @@ __device__ void init_state(State* s) {
     return id;
 }
 
+// Core intern: scan pool for exact match, allocate if not found.
+[[nodiscard]] __device__ FatID intern(State* s, Tag tag, int8_t c1, uint8_t c2) {
+    PNode target = pack_node(tag, c1, c2);
+    for (int i = 0; i < s->pool_size; i++) {
+        PNode n = load_node(*s, i);
+        if (n == target) return pn_to_fat(n, static_cast<uint8_t>(i));
+    }
+    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return FAT_UNDEF; }
+    uint8_t id = s->pool_size++;
+    *reinterpret_cast<uint32_t*>(&s->pool[id]) = target;
+    return make_fat(tag, id);
+}
+
 [[nodiscard]] __device__ FatID intern_var(State* s, uint8_t idx) {
-    if (idx >= MAX_VARS) [[unlikely]] { s->overflow = true; return FAT_UNDEF; }
-    if (s->var_id[idx] != NONE) return make_fat(Tag::VAR, s->var_id[idx]);
-    uint8_t id = alloc(s, Tag::VAR, static_cast<int8_t>(idx), 0);
-    if (s->overflow) [[unlikely]] return FAT_UNDEF;
-    s->var_id[idx] = id;
-    return make_fat(Tag::VAR, id);
+    return intern(s, Tag::VAR, static_cast<int8_t>(idx), 0);
 }
 
 [[nodiscard]] __device__ FatID intern_rat(State* s, int8_t val) {
-    for (int i = 0; i < s->n_rat; i++)
-        if (s->rat_vals[i] == val) return make_fat(Tag::RAT, s->rat_ids[i]);
-    if (s->n_rat >= RAT_CAP) [[unlikely]] { s->overflow = true; return FAT_UNDEF; }
-    uint8_t id = alloc(s, Tag::RAT, val, 0);
-    if (s->overflow) [[unlikely]] return FAT_UNDEF;
-    s->rat_vals[s->n_rat] = val;
-    s->rat_ids[s->n_rat] = id;
-    s->n_rat++;
-    return make_fat(Tag::RAT, id);
+    return intern(s, Tag::RAT, val, 0);
 }
 
 [[nodiscard]] __device__ FatID get_neginf(State* s) {
-    if (s->id_neginf != NONE) return make_fat(Tag::NEGINF, s->id_neginf);
-    uint8_t id = alloc(s, Tag::NEGINF, 0, 0);
-    if (s->overflow) [[unlikely]] return FAT_UNDEF;
-    s->id_neginf = id;
-    return make_fat(Tag::NEGINF, id);
+    return intern(s, Tag::NEGINF, 0, 0);
 }
 
 [[nodiscard]] __device__ FatID get_posinf(State* s) {
-    if (s->id_posinf != NONE) return make_fat(Tag::POSINF, s->id_posinf);
-    uint8_t id = alloc(s, Tag::POSINF, 0, 0);
-    if (s->overflow) [[unlikely]] return FAT_UNDEF;
-    s->id_posinf = id;
-    return make_fat(Tag::POSINF, id);
-}
-
-template <Tag tag_val>
-[[nodiscard]] __device__ FatID intern_unary(State* s, UnaryIntern& tbl, uint8_t child_idx) {
-    for (int i = 0; i < tbl.count; i++)
-        if (tbl.child[i] == child_idx) return make_fat(tag_val, tbl.id[i]);
-    if (tbl.count >= INTERN_CAP) [[unlikely]] { s->overflow = true; return FAT_UNDEF; }
-    uint8_t id = alloc(s, tag_val, static_cast<int8_t>(child_idx), 0);
-    if (s->overflow) [[unlikely]] return FAT_UNDEF;
-    tbl.child[tbl.count] = child_idx;
-    tbl.id[tbl.count] = id;
-    tbl.count++;
-    return make_fat(tag_val, id);
-}
-
-template <Tag tag_val, bool canon>
-[[nodiscard]] __device__ FatID intern_binary(State* s, BinaryIntern& tbl, FatID c1, FatID c2) {
-    uint8_t c1i = fat_idx(c1);
-    uint8_t c2i = fat_idx(c2);
-    uint8_t lo = canon ? ((c1i < c2i) ? c1i : c2i) : c1i;
-    uint8_t hi = canon ? ((c1i < c2i) ? c2i : c1i) : c2i;
-    for (int i = 0; i < tbl.count; i++)
-        if (tbl.c1[i] == lo && tbl.c2[i] == hi) return make_fat(tag_val, tbl.id[i]);
-    if (tbl.count >= INTERN_CAP) [[unlikely]] { s->overflow = true; return FAT_UNDEF; }
-    uint8_t id = alloc(s, tag_val, static_cast<int8_t>(lo), hi);
-    if (s->overflow) [[unlikely]] return FAT_UNDEF;
-    tbl.c1[tbl.count] = lo;
-    tbl.c2[tbl.count] = hi;
-    tbl.id[tbl.count] = id;
-    tbl.count++;
-    return make_fat(tag_val, id);
+    return intern(s, Tag::POSINF, 0, 0);
 }
 
 [[nodiscard]] __device__ FatID intern_exp(State* s, uint8_t child_idx) {
-    return intern_unary<Tag::EXP>(s, s->exp_tab, child_idx);
+    return intern(s, Tag::EXP, static_cast<int8_t>(child_idx), 0);
 }
 [[nodiscard]] __device__ FatID intern_ln(State* s, uint8_t child_idx) {
-    return intern_unary<Tag::LN>(s, s->ln_tab, child_idx);
+    return intern(s, Tag::LN, static_cast<int8_t>(child_idx), 0);
 }
 [[nodiscard]] __device__ FatID intern_recip(State* s, uint8_t child_idx) {
-    return intern_unary<Tag::RECIP>(s, s->rec_tab, child_idx);
+    return intern(s, Tag::RECIP, static_cast<int8_t>(child_idx), 0);
 }
 [[nodiscard]] __device__ FatID intern_sub(State* s, FatID c1, FatID c2) {
-    return intern_binary<Tag::SUB, false>(s, s->sub_tab, c1, c2);
+    uint8_t c1i = fat_idx(c1), c2i = fat_idx(c2);
+    return intern(s, Tag::SUB, static_cast<int8_t>(c1i), c2i);
 }
 [[nodiscard]] __device__ FatID intern_add(State* s, FatID c1, FatID c2) {
-    return intern_binary<Tag::ADD, true>(s, s->add_tab, c1, c2);
+    uint8_t c1i = fat_idx(c1), c2i = fat_idx(c2);
+    uint8_t lo = (c1i < c2i) ? c1i : c2i;
+    uint8_t hi = (c1i < c2i) ? c2i : c1i;
+    return intern(s, Tag::ADD, static_cast<int8_t>(lo), hi);
 }
 [[nodiscard]] __device__ FatID intern_mul(State* s, FatID c1, FatID c2) {
-    return intern_binary<Tag::MUL, true>(s, s->mul_tab, c1, c2);
+    uint8_t c1i = fat_idx(c1), c2i = fat_idx(c2);
+    uint8_t lo = (c1i < c2i) ? c1i : c2i;
+    uint8_t hi = (c1i < c2i) ? c2i : c1i;
+    return intern(s, Tag::MUL, static_cast<int8_t>(lo), hi);
 }
 
 // --- Safe rat arithmetic ---

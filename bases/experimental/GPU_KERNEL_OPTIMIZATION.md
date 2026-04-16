@@ -171,6 +171,51 @@ pool read, replacing the previous 2-read pattern (nc1 + pool_to_fat).
 K=21 benefits more than K=17 because deeper trees do more normalization
 (more pool reads per thread), amplifying the savings from packed loads.
 
+## Optimization 4: Pool-scan interning (eliminate intern tables)
+
+### Approach
+
+Replace 6 separate intern table structs (3 UnaryIntern + 3 BinaryIntern = 486B)
+with a linear scan of the pool itself. Since every allocated node is already stored
+in the pool as a 4-byte packed Node, deduplication becomes a single uint32_t
+comparison per entry: `load_node(*s, i) == pack_node(tag, c1, c2)`.
+
+This eliminates ~504B from the State struct (486B intern tables + 17B rat cache +
+2B var cache), cutting it from ~1018B to ~514B — a **50% reduction**.
+
+### Why it works
+
+The intern tables were redundant with the pool — they stored (child_id → pool_id)
+mappings that are already implicit in the pool's (tag, c1, c2) storage. By scanning
+the pool directly with packed uint32_t comparisons, we:
+
+1. **Halve the State footprint**: 514B vs 1018B. With ~1024 threads/SM, total working
+   set drops from 1043KB to 527KB. L1 cache (80KB) covers 15% instead of 8%.
+2. **Improve L1 hit rate**: 77.3% (was 70.2%) — more of the pool stays cache-resident.
+3. **Simpler code**: one `intern()` function replaces 6 separate intern tables + init code.
+
+The pool scan reads more bytes per intern call (up to 128×4B = 512B vs ~32×1B per
+table), but the improved cache behavior MORE than offsets this.
+
+### Results (K=17 mul, all optimizations combined)
+
+| Metric | Previous | +Pool-scan | Change |
+|--------|---------|------------|--------|
+| Duration (K=17, all shapes) | 115ms | 68.8ms | **-40%** |
+| IPC Active | 0.72 | 2.23 | **+210%** |
+| CPI | 56.6 | 17.1 | **-70%** |
+| Memory Throughput | 377 GB/s | 129 GB/s | **No longer mem-bound!** |
+| L1 Hit Rate | 70.2% | 77.3% | +10% |
+| Local load utilization | 0.5/32 | 1.2/32 | +140% |
+| Registers/thread | 40 | 40 | same |
+| Wall-clock (K≤17) | 1.73s | 1.63s | -6% |
+| Wall-clock (K≤21) | 20.49s | 13.28s | **-35%** |
+
+The kernel's character fundamentally shifted: from memory-bandwidth-bound (97%
+throughput, 0.72 IPC) to compute-bound (95% throughput at much lower absolute
+bandwidth, 2.23 IPC). The halved State size eliminated enough L1 cache thrashing
+to move the bottleneck from memory to compute.
+
 ## Remaining bottleneck: local memory access pattern
 
 The local memory utilization (0.4/32 bytes/sector) remains the dominant bottleneck (~48% estimated speedup per NCU). This is fundamentally caused by each thread maintaining its own expression pool with thread-divergent access patterns. Fixing it requires either:
