@@ -228,6 +228,30 @@ to move the bottleneck from memory to compute.
 | +Pre-alloc inf, shift opt | — | — | — | — | 1.35s | 13.3s |
 | +Overflow fix, stack 1536 | 71.5ms | 2.97 | 13.3 | 74.5% | 1.14s | 14.3s |
 
+## Compiler comparison: nvcc vs clang CUDA
+
+Tested clang 22.1.2 (LLVM) as an alternative CUDA compiler on the
+same kernel source. Key findings:
+
+**Struct comparison optimization:**
+- Clang merges ALL representations (uint32_t packed, separate fields,
+  bitfields) into single-word compares via SROA. nvcc only merges the
+  uint32_t form reliably in complex control flow.
+- In isolation (simple test kernel), nvcc ALSO merges separate fields.
+  The failure is specific to complex CFGs like the hylo trampoline.
+
+**Inlining:**
+- nvcc: 1 .func entry (hylo), 54 call instructions. Aggressively inlines
+  all algebra functions and helpers into hylo.
+- clang: many .func entries, 109 call instructions. Keeps every function
+  separate, doubling call overhead.
+- clang's ld.local/st.local: 121/165 (vs nvcc's 94/128) from the extra
+  call-frame saves.
+
+**Conclusion:** nvcc is the right compiler for this kernel. The uint32_t
+packing works around nvcc's weaker struct optimization, while benefiting
+from nvcc's stronger inlining. The trade-off is nvcc-specific.
+
 ## Remaining bottleneck: local memory access pattern
 
 The local memory utilization (1.1/32 bytes/sector for loads) is still suboptimal.
