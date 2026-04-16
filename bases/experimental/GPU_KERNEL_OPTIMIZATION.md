@@ -252,6 +252,22 @@ same kernel source. Key findings:
 packing works around nvcc's weaker struct optimization, while benefiting
 from nvcc's stronger inlining. The trade-off is nvcc-specific.
 
+## nvcc/ptxas tuning survey
+
+Exhaustive survey of nvcc (928-line --help) and ptxas (288-line --help)
+options. All tested with NCU profiling, not just wall-clock timing.
+
+| Flag | Result |
+|------|--------|
+| `--jump-table-density=50` | Jump table generated (cmem 36→64B) but kernel identical: 60.9ms vs 61.0ms |
+| `--register-usage-level=2/5/8` | 38-39 regs, 0 spills regardless. No room to trade. |
+| `--def-load-cache=ca/cg/cs` | Identical NCU profiles. Local memory uses L1 regardless. |
+| `--maxrregcount`, `--minnctapersm` | Register count stable at 38-39. |
+| `-dlto --gen-opt-lto` | Single-file kernel, link step required — not applicable. |
+
+**Conclusion:** The nvcc/ptxas combination is already at the achievable optimum
+for this kernel's PTX structure. Further improvement requires algorithmic changes.
+
 ## Remaining bottleneck: local memory access pattern
 
 The local memory utilization (1.1/32 bytes/sector for loads) is still suboptimal.
