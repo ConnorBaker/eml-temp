@@ -12,7 +12,7 @@
 pub mod cost;
 pub mod egglog_runner;
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// A Sheffer-complete base operation: a binary function f(a, b) composed
 /// of elementary functions. Different bases produce different K-minimal trees.
@@ -38,8 +38,15 @@ pub trait Base: Send + Sync {
         vec![]
     }
 
-    /// Leaf node types available for this base. Each is (sexp_tag, c_expr).
-    /// Default: One, Var(0), Var(1), NegInf.
+    /// Whether f(Undef, b) = Undef for all b. If true, the search can skip
+    /// the right subtree when the left evaluates to Undef. Default: true
+    /// (correct for any base composed of elementary functions, since they
+    /// all propagate Undef).
+    fn undef_propagates_left(&self) -> bool {
+        true
+    }
+
+    /// Leaf node types for binary targets (uses both Var0 and Var1).
     fn leaves(&self) -> Vec<Leaf> {
         vec![
             Leaf {
@@ -53,6 +60,25 @@ pub trait Base: Send + Sync {
             Leaf {
                 sexp: "(Var 1)",
                 c_expr: "y",
+            },
+            Leaf {
+                sexp: "(NegInf)",
+                c_expr: "(-INFINITY)",
+            },
+        ]
+    }
+
+    /// Leaf node types for unary targets (no Var1 — 3 types instead of 4).
+    /// Reduces search space by (4/3)^n_leaves ≈ 24x at K=21.
+    fn unary_leaves(&self) -> Vec<Leaf> {
+        vec![
+            Leaf {
+                sexp: "(One)",
+                c_expr: "1.0",
+            },
+            Leaf {
+                sexp: "(Var 0)",
+                c_expr: "x",
             },
             Leaf {
                 sexp: "(NegInf)",
@@ -103,6 +129,11 @@ impl Base for Eml {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(u32);
 
+impl NodeId {
+    /// Placeholder value for uninitialized arrays. Not a valid node.
+    pub const ZERO: NodeId = NodeId(0);
+}
+
 /// The expression a node represents.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Expr {
@@ -115,27 +146,115 @@ pub enum Expr {
     Undef,
 }
 
-/// Hash-consed expression DAG with eager normalization.
+/// Expression DAG with eager normalization.
+///
+/// Uses type-specialized linear-scan arrays for interning instead of a HashMap.
+/// At K=17 (9 leaves, ~20 unique nodes), linear scan over ~8 entries per type
+/// is faster than HashMap hashing + probing (measured: 58% of instructions
+/// were in HashMap operations; gungraun/callgrind analysis showed hashbrown
+/// bucket probing dominated).
+#[derive(Clone)]
 pub struct ExprDag {
     nodes: Vec<Expr>,
-    intern: HashMap<Expr, NodeId>,
+    // Type-specific intern tables: (key fields) → NodeId.
+    // Linear scan — faster than HashMap for <30 entries per type.
+    rats: Vec<(i64, u64, NodeId)>,
+    exps: Vec<(NodeId, NodeId)>,         // (child, result)
+    lns: Vec<(NodeId, NodeId)>,          // (child, result)
+    subs: Vec<(NodeId, NodeId, NodeId)>, // (a, b, result)
+    // Singletons (at most one each)
+    neginf_id: Option<NodeId>,
+    posinf_id: Option<NodeId>,
+    undef_id: Option<NodeId>,
 }
 
 impl ExprDag {
     pub fn new() -> Self {
         Self {
             nodes: Vec::new(),
-            intern: HashMap::new(),
+            rats: Vec::new(),
+            exps: Vec::new(),
+            lns: Vec::new(),
+            subs: Vec::new(),
+            neginf_id: None,
+            posinf_id: None,
+            undef_id: None,
         }
     }
 
-    fn intern(&mut self, expr: Expr) -> NodeId {
-        if let Some(&id) = self.intern.get(&expr) {
-            return id;
+    /// Create with pre-allocated capacity (avoids reallocations).
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            nodes: Vec::with_capacity(cap),
+            rats: Vec::with_capacity(cap / 3),
+            exps: Vec::with_capacity(cap / 4),
+            lns: Vec::with_capacity(cap / 4),
+            subs: Vec::with_capacity(cap / 4),
+            neginf_id: None,
+            posinf_id: None,
+            undef_id: None,
         }
+    }
+
+    /// Clear all nodes without deallocating. Reuse for next evaluation.
+    pub fn clear(&mut self) {
+        self.nodes.clear();
+        self.rats.clear();
+        self.exps.clear();
+        self.lns.clear();
+        self.subs.clear();
+        self.neginf_id = None;
+        self.posinf_id = None;
+        self.undef_id = None;
+    }
+
+    fn push_node(&mut self, expr: Expr) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
-        self.nodes.push(expr.clone());
-        self.intern.insert(expr, id);
+        self.nodes.push(expr);
+        id
+    }
+
+    fn intern_rat(&mut self, p: i64, q: u64) -> NodeId {
+        for &(rp, rq, id) in &self.rats {
+            if rp == p && rq == q {
+                return id;
+            }
+        }
+        let id = self.push_node(Expr::Rat(p, q));
+        self.rats.push((p, q, id));
+        id
+    }
+
+    fn intern_exp(&mut self, child: NodeId) -> NodeId {
+        for &(c, id) in &self.exps {
+            if c == child {
+                return id;
+            }
+        }
+        let id = self.push_node(Expr::Exp(child));
+        self.exps.push((child, id));
+        id
+    }
+
+    fn intern_ln(&mut self, child: NodeId) -> NodeId {
+        for &(c, id) in &self.lns {
+            if c == child {
+                return id;
+            }
+        }
+        let id = self.push_node(Expr::Ln(child));
+        self.lns.push((child, id));
+        id
+    }
+
+    fn intern_sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        for &(sa, sb, id) in &self.subs {
+            if sa == a && sb == b {
+                return id;
+            }
+        }
+        let id = self.push_node(Expr::Sub(a, b));
+        self.subs.push((a, b, id));
         id
     }
 
@@ -146,20 +265,35 @@ impl ExprDag {
     pub fn rat(&mut self, p: i64, q: u64) -> NodeId {
         assert!(q > 0);
         if p == 0 {
-            return self.intern(Expr::Rat(0, 1));
+            return self.intern_rat(0, 1);
         }
         let g = gcd(p.unsigned_abs(), q);
-        self.intern(Expr::Rat(p / g as i64, q / g))
+        self.intern_rat(p / g as i64, q / g)
     }
 
     pub fn neginf(&mut self) -> NodeId {
-        self.intern(Expr::NegInf)
+        if let Some(id) = self.neginf_id {
+            return id;
+        }
+        let id = self.push_node(Expr::NegInf);
+        self.neginf_id = Some(id);
+        id
     }
     pub fn posinf(&mut self) -> NodeId {
-        self.intern(Expr::PosInf)
+        if let Some(id) = self.posinf_id {
+            return id;
+        }
+        let id = self.push_node(Expr::PosInf);
+        self.posinf_id = Some(id);
+        id
     }
     pub fn undef(&mut self) -> NodeId {
-        self.intern(Expr::Undef)
+        if let Some(id) = self.undef_id {
+            return id;
+        }
+        let id = self.push_node(Expr::Undef);
+        self.undef_id = Some(id);
+        id
     }
 
     pub fn exp(&mut self, child: NodeId) -> NodeId {
@@ -169,7 +303,7 @@ impl ExprDag {
             Expr::NegInf => self.rat(0, 1),
             Expr::PosInf => self.posinf(),
             Expr::Undef => self.undef(),
-            _ => self.intern(Expr::Exp(child)),
+            _ => self.intern_exp(child),
         }
     }
 
@@ -181,11 +315,24 @@ impl ExprDag {
             Expr::Exp(inner) => inner,
             Expr::PosInf => self.posinf(),
             Expr::NegInf | Expr::Undef => self.undef(),
-            _ => self.intern(Expr::Ln(child)),
+            _ => self.intern_ln(child),
         }
     }
 
     pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        // Indeterminate forms must be caught before the a == b identity check.
+        // These are singletons, so a == b would be true, but ∞ - ∞ and ⊥ - ⊥
+        // are not zero — they're undefined.
+        if self.is_undef(a) || self.is_undef(b) {
+            return self.undef();
+        }
+        match (self.get(a), self.get(b)) {
+            // -∞ - (-∞) = indeterminate, +∞ - (+∞) = indeterminate
+            (Expr::NegInf, Expr::NegInf) | (Expr::PosInf, Expr::PosInf) => {
+                return self.undef();
+            }
+            _ => {}
+        }
         if a == b {
             return self.rat(0, 1);
         }
@@ -207,7 +354,7 @@ impl ExprDag {
                         return self.ln(recip);
                     }
                 }
-                self.intern(Expr::Sub(a, b))
+                self.intern_sub(a, b)
             }
             // a - (a - b) = b
             (_, Expr::Sub(inner_a, inner_b)) if a == *inner_a => *inner_b,
@@ -232,20 +379,24 @@ impl ExprDag {
                         }
                     }
                 }
-                self.intern(Expr::Sub(a, b))
+                self.intern_sub(a, b)
             }
             // Extended-real
             (_, Expr::NegInf) => self.posinf(),
             (_, Expr::PosInf) => self.neginf(),
             (Expr::PosInf, _) => self.posinf(),
             (Expr::NegInf, _) => self.neginf(),
-            (Expr::Undef, _) | (_, Expr::Undef) => self.undef(),
-            _ => self.intern(Expr::Sub(a, b)),
+            // Undef is handled at the top of sub(), before the a == b check.
+            _ => self.intern_sub(a, b),
         }
     }
 
     pub fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
         matches!(self.get(id), Expr::Rat(rp, rq) if *rp == p && *rq == q)
+    }
+
+    pub fn is_undef(&self, id: NodeId) -> bool {
+        matches!(self.get(id), Expr::Undef)
     }
 
     pub fn format(&self, id: NodeId) -> String {
@@ -381,5 +532,78 @@ mod tests {
             "2*3 should be 6, got: {}",
             d.format(result)
         );
+    }
+
+    /// Regression test: Undef - Undef must NOT be 0.
+    /// Previously, the singleton Undef node caused a == b to fire in sub(),
+    /// returning Rat(0,1). This is unsound: "undefined - undefined" is
+    /// not zero. The fix moves Undef/∞ checks before the identity check.
+    #[test]
+    fn undef_minus_undef_is_undef() {
+        let mut d = ExprDag::new();
+        let u1 = d.undef();
+        let u2 = d.undef();
+        assert_eq!(u1, u2, "Undef should be a singleton");
+        let result = d.sub(u1, u2);
+        assert!(
+            d.is_undef(result),
+            "Undef - Undef should be Undef, got: {}",
+            d.format(result)
+        );
+    }
+
+    /// Regression test: -∞ - (-∞) must be Undef (indeterminate), not 0.
+    #[test]
+    fn neginf_minus_neginf_is_undef() {
+        let mut d = ExprDag::new();
+        let ni1 = d.neginf();
+        let ni2 = d.neginf();
+        let result = d.sub(ni1, ni2);
+        assert!(
+            d.is_undef(result),
+            "-∞ - (-∞) should be Undef, got: {}",
+            d.format(result)
+        );
+    }
+
+    /// Regression test: +∞ - (+∞) must be Undef (indeterminate), not 0.
+    #[test]
+    fn posinf_minus_posinf_is_undef() {
+        let mut d = ExprDag::new();
+        let pi1 = d.posinf();
+        let pi2 = d.posinf();
+        let result = d.sub(pi1, pi2);
+        assert!(
+            d.is_undef(result),
+            "+∞ - (+∞) should be Undef, got: {}",
+            d.format(result)
+        );
+    }
+
+    /// Test that eml(Undef, anything) = Undef.
+    /// This validates the undef_propagates_left optimization in evaluate_tree.
+    /// The optimization is sound because sub(Undef, x) = Undef for all x
+    /// (Undef check at the top of ExprDag::sub fires before any other rule).
+    #[test]
+    fn eml_undef_propagates() {
+        let eml = Eml;
+        let mut d = ExprDag::new();
+        let u = d.undef();
+        let one = d.rat(1, 1);
+        let ni = d.neginf();
+        let x = d.rat(5, 1);
+
+        // eml(Undef, One)
+        let r = eml.apply(&mut d, u, one);
+        assert!(d.is_undef(r), "eml(Undef, One) should be Undef");
+        // eml(Undef, NegInf)
+        let r = eml.apply(&mut d, u, ni);
+        assert!(d.is_undef(r), "eml(Undef, NegInf) should be Undef");
+        // eml(Undef, x)
+        let r = eml.apply(&mut d, u, x);
+        assert!(d.is_undef(r), "eml(Undef, x) should be Undef");
+        // eml(Undef, Undef)
+        let r = eml.apply(&mut d, u, u);
+        assert!(d.is_undef(r), "eml(Undef, Undef) should be Undef");
     }
 }

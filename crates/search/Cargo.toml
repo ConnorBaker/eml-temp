@@ -5,8 +5,19 @@ edition = "2024"
 
 [dependencies]
 expr-dag = { path = "../dag" }
+gpu-search = { path = "../gpu-search", optional = true }
 rayon = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 csv = { workspace = true }
 mimalloc = { workspace = true }
+
+[features]
+gpu = ["gpu-search"]
+
+[dev-dependencies]
+gungraun = { workspace = true }
+
+[[bench]]
+name = "search_bench"
+harness = false

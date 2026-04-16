@@ -27,6 +27,22 @@ pub fn leaf_code_to_array(num_leaves: u32, mut code: u64, num_types: u64) -> Vec
     leaves
 }
 
+/// Decode leaf code into a stack-allocated array (no heap allocation).
+/// Supports up to 16 leaves (K≤31). Panics if num_leaves > 16.
+pub fn leaf_code_to_stack(num_leaves: u32, mut code: u64, num_types: u64) -> ([u8; 16], usize) {
+    let n = num_leaves as usize;
+    assert!(
+        n <= 16,
+        "leaf_code_to_stack supports at most 16 leaves (K≤31), got {n}"
+    );
+    let mut leaves = [0u8; 16];
+    for i in (0..n).rev() {
+        leaves[i] = (code % num_types) as u8;
+        code /= num_types;
+    }
+    (leaves, n)
+}
+
 /// Evaluate a tree through the DAG using the given base operation.
 pub fn evaluate_tree(
     base: &dyn Base,
@@ -61,6 +77,16 @@ pub fn evaluate_tree(
                 leaf_values,
                 catalan,
             );
+            // Undef early termination: if the base propagates Undef through
+            // the left argument, skip evaluating the right subtree entirely.
+            // For EML: eml(Undef, b) = sub(exp(Undef), ln(b)) = sub(Undef, ln(b)).
+            // This is Undef for ALL b because ExprDag::sub checks for Undef
+            // before any other rule (including the a == b identity check).
+            // If that ordering changes, this optimization becomes unsound.
+            if base.undef_propagates_left() && dag.is_undef(left) {
+                *leaf_offset += n - left_leaves;
+                return dag.undef();
+            }
             let right = evaluate_tree(
                 base,
                 dag,

@@ -1,7 +1,9 @@
 //! Search + reduce + emit: the full pipeline.
 
 use crate::codegen::sexp_to_c;
-use crate::enumerate::{catalan_table, evaluate_tree, format_tree_sexp, leaf_code_to_array};
+use crate::enumerate::{
+    catalan_table, evaluate_tree, format_tree_sexp, leaf_code_to_array, leaf_code_to_stack,
+};
 use crate::targets::{self, TargetMatch};
 use expr_dag::cost::CostModel;
 use expr_dag::egglog_runner;
@@ -21,66 +23,145 @@ fn search_at_k(
     let num_leaves = (k + 1) / 2;
     let n = num_leaves as usize;
     let num_shapes = catalan[n - 1];
-    let leaves = base.leaves();
+    let leaves = if target.binary {
+        base.leaves()
+    } else {
+        base.unary_leaves()
+    };
     let num_types = leaves.len() as u64;
     let num_assignments = num_types.pow(num_leaves);
     let total = num_shapes.saturating_mul(num_assignments);
 
     eprintln!("  K={k}: {num_shapes} shapes x {num_assignments} assignments = {total} trees");
 
+    // Estimated DAG capacity: 4 leaves + ~3 nodes per internal node
+    let dag_capacity = 4 + (num_leaves as usize) * 3;
+
+    // Precompute leaf-to-value mapping for each eval point.
+    // leaf_kind[i] encodes what dag operation to perform:
+    //   0 = One (rat(1,1)), 1 = Var0 (rat(xn,xd)), 2 = Var1 (rat(yn,yd)), 3 = NegInf
+    let leaf_kinds: Vec<u8> = leaves
+        .iter()
+        .map(|l| match l.sexp {
+            "(One)" => 0,
+            "(Var 0)" => 1,
+            "(Var 1)" => 2,
+            "(NegInf)" => 3,
+            _ => 0,
+        })
+        .collect();
+
+    // Use Rayon's fold to get a thread-local DAG that persists across
+    // all trees processed by the same worker. Each Rayon worker creates
+    // one DAG (via the init closure), then reuses it for all its tasks.
+    // The DAG is moved through the fold (no clone), so HashMap allocation
+    // happens only once per worker thread (~16 times total, not 375M).
     (0..total)
         .into_par_iter()
-        .filter_map(|idx| {
-            let shape = idx / num_assignments;
-            let code = idx % num_assignments;
-            let leaf_arr = leaf_code_to_array(num_leaves, code, num_types);
+        .fold(
+            || {
+                (
+                    ExprDag::with_capacity(dag_capacity),
+                    Vec::<(String, u32)>::new(),
+                )
+            },
+            |(mut dag, mut hits), idx| {
+                let shape = idx / num_assignments;
+                let code = idx % num_assignments;
+                let (leaf_arr, _) = leaf_code_to_stack(num_leaves, code, num_types);
 
-            for (pi, (xn, xd, yn, yd)) in target.eval_points.iter().enumerate() {
-                let mut dag = ExprDag::new();
-                let leaf_values: Vec<_> = base
-                    .leaves()
-                    .iter()
-                    .map(|l| match l.sexp {
-                        "(One)" => dag.rat(1, 1),
-                        "(Var 0)" => dag.rat(*xn, *xd),
-                        "(Var 1)" => dag.rat(*yn, *yd),
-                        "(NegInf)" => dag.neginf(),
-                        _ => dag.rat(0, 1),
-                    })
-                    .collect();
+                let mut matched = true;
+                for (pi, (xn, xd, yn, yd)) in target.eval_points.iter().enumerate() {
+                    dag.clear();
+                    let mut leaf_values = [expr_dag::NodeId::ZERO; 4];
+                    for (i, &kind) in leaf_kinds.iter().enumerate() {
+                        leaf_values[i] = match kind {
+                            0 => dag.rat(1, 1),
+                            1 => dag.rat(*xn, *xd),
+                            2 => dag.rat(*yn, *yd),
+                            3 => dag.neginf(),
+                            _ => dag.rat(0, 1),
+                        };
+                    }
 
-                let mut off = 0;
-                let result = evaluate_tree(
-                    base,
-                    &mut dag,
-                    num_leaves,
-                    shape,
-                    &leaf_arr,
-                    &mut off,
-                    &leaf_values,
-                    catalan,
-                );
-                let ok = match &target.targets[pi] {
-                    TargetMatch::Rat(p, q) => dag.is_rat(result, *p, *q),
-                    TargetMatch::Dag(f) => result == f(&mut dag, leaf_values[1], leaf_values[2]),
-                };
-                if !ok {
-                    return None;
+                    let mut off = 0;
+                    let result = evaluate_tree(
+                        base,
+                        &mut dag,
+                        num_leaves,
+                        shape,
+                        &leaf_arr,
+                        &mut off,
+                        &leaf_values[..leaf_kinds.len()],
+                        catalan,
+                    );
+                    let ok = match &target.targets[pi] {
+                        TargetMatch::Rat(p, q) => dag.is_rat(result, *p, *q),
+                        TargetMatch::Dag(f) => {
+                            result == f(&mut dag, leaf_values[1], leaf_values[2])
+                        }
+                    };
+                    if !ok {
+                        matched = false;
+                        break;
+                    }
                 }
-            }
 
-            let leaves = base.leaves();
-            let mut off = 0;
-            let sexp = format_tree_sexp(
-                base, &leaves, num_leaves, shape, &leaf_arr, &mut off, catalan,
-            );
-            eprintln!("  *** HIT: K={k} {sexp}");
-            Some((sexp, k))
-        })
-        .collect()
+                if matched {
+                    let leaf_arr = leaf_code_to_array(num_leaves, code, num_types);
+                    let mut off = 0;
+                    let sexp = format_tree_sexp(
+                        base, &leaves, num_leaves, shape, &leaf_arr, &mut off, catalan,
+                    );
+                    eprintln!("  *** HIT: K={k} {sexp}");
+                    hits.push((sexp, k));
+                }
+
+                (dag, hits)
+            },
+        )
+        .reduce(
+            || (ExprDag::with_capacity(0), Vec::new()),
+            |mut a, b| {
+                a.1.extend(b.1);
+                a
+            },
+        )
+        .1
 }
 
 // reduce and assemble_preamble are in expr_dag::egglog_runner
+
+/// Convert a tree-search TargetDef to a gpu-search TargetDef.
+#[cfg(feature = "gpu")]
+fn to_gpu_target(target: &targets::TargetDef) -> gpu_search::TargetDef {
+    let gpu_targets = target
+        .targets
+        .iter()
+        .map(|t| match t {
+            TargetMatch::Rat(p, q) => gpu_search::TargetMatch::Rat(*p, *q),
+            TargetMatch::Dag(_) => {
+                // Dag targets (exp, ln) can't be cloned across crate boundaries.
+                // The GPU filter uses f32 matching via compute_target_f64(desc, ...)
+                // which doesn't need these closures.
+                // For CPU verification of GPU hits, we reconstruct the closures
+                // from the target description.
+                match target.desc {
+                    "exp(x)" => gpu_search::TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
+                    "ln(x)" => gpu_search::TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
+                    _ => gpu_search::TargetMatch::Rat(0, 1), // should not happen
+                }
+            }
+        })
+        .collect();
+
+    gpu_search::TargetDef {
+        desc: target.desc,
+        eval_points: target.eval_points.clone(),
+        targets: gpu_targets,
+        binary: target.binary,
+    }
+}
 
 /// The `search` subcommand.
 pub fn cmd_search(
@@ -89,6 +170,7 @@ pub fn cmd_search(
     max_k: u32,
     output: &str,
     target_name: &str,
+    use_gpu: bool,
 ) {
     let catalan = catalan_table(20);
     eprintln!(
@@ -101,6 +183,18 @@ pub fn cmd_search(
     let start = Instant::now();
     let mut hits = Vec::new();
     for k in (1..=max_k).step_by(2) {
+        #[cfg(feature = "gpu")]
+        if use_gpu {
+            let gpu_target = to_gpu_target(target);
+            match gpu_search::gpu_search_at_k(k, base, &gpu_target, &catalan) {
+                Ok(gpu_hits) => {
+                    hits.extend(gpu_hits);
+                    continue;
+                }
+                Err(e) => eprintln!("  GPU search failed ({e}), falling back to CPU"),
+            }
+        }
+        let _ = use_gpu; // suppress unused warning when gpu feature disabled
         hits.extend(search_at_k(k, base, target, &catalan));
     }
     eprintln!("Time: {:.2?}, Hits: {}", start.elapsed(), hits.len());
@@ -183,6 +277,7 @@ pub fn cmd_generate(
     reductions_path: &str,
     target_list: &str,
     max_k: u32,
+    use_gpu: bool,
 ) {
     let preamble = egglog_runner::assemble_preamble(base, cost_model, rule_files);
 
@@ -221,6 +316,22 @@ pub fn cmd_generate(
         eprintln!("=== {name}: searching K<={max_k} ===");
         let mut hits = Vec::new();
         for k in (1..=max_k).step_by(2) {
+            #[cfg(feature = "gpu")]
+            if use_gpu {
+                let gpu_target = to_gpu_target(&target);
+                match gpu_search::gpu_search_at_k(k, base, &gpu_target, &catalan) {
+                    Ok(gpu_hits) => {
+                        hits.extend(gpu_hits);
+                        if !hits.is_empty() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(e) => eprintln!("  GPU search failed ({e}), falling back to CPU"),
+                }
+            }
+            #[cfg(not(feature = "gpu"))]
+            let _ = use_gpu;
             hits.extend(search_at_k(k, base, &target, &catalan));
             if !hits.is_empty() {
                 break;

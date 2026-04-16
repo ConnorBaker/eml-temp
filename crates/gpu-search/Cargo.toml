@@ -1,0 +1,10 @@
+[package]
+name = "gpu-search"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+expr-dag = { path = "../dag" }
+cudarc = { version = "0.16", features = ["cuda-12060"] }
+
+[dev-dependencies]

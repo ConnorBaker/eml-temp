@@ -54,17 +54,26 @@
               pkgs.rustc
               pkgs.gcc
               pkgs.racket # for extracting Herbie rules
+              pkgs.valgrind # for gungraun benchmarking (callgrind, cachegrind, DHAT)
+              # pkgs.kcachegrind — removed from nixpkgs (KDE Gear 5 EOL)
+              # Use `callgrind_annotate` from valgrind for text-based analysis
             ];
           };
 
-          # Shell with CUDA for GPU math function analysis
+          # Shell with CUDA for GPU math function analysis + Rust toolchain
           devShells.cuda = pkgs.mkShell {
+            inputsFrom = [ config.pre-commit.devShell ];
             packages = [
+              pkgs.cargo
+              pkgs.rustc
+              pkgs.gcc
               pkgs.cudaPackages.cuda_nvcc
               pkgs.cudaPackages.cuda_cudart
               pkgs.cudaPackages.cuda_cuobjdump
               pkgs.cudaPackages.cuda_nvdisasm
             ];
+            # libcuda.so (NVIDIA driver) lives in the OpenGL driver runpath on NixOS
+            env.LD_LIBRARY_PATH = "/run/opengl-driver/lib";
           };
 
           pre-commit.settings.hooks = {
