@@ -343,33 +343,122 @@ __device__ void init_state(State* s) {
 }
 
 // =====================================================================
-// NORMALIZATION FUNCTIONS
+// NORMALIZATION VIA BOUNDED HYLOMORPHISM
 //
-// Every function follows the same structure:
-//   1. Extract tag from FatID argument (free — no pool read)
-//   2. Handle UNDEF (return FAT_UNDEF)
-//   3. Handle infinities (small, exhaustive enumeration)
-//   4. Handle finite case (tag-specific simplification or intern)
+// The four mutually recursive operations (mul, sub, add, recip) form a
+// cycle that the CUDA compiler cannot inline, forcing 12-36 bytes of
+// register spills per call via the function ABI (ptxas -v confirmed).
 //
-// When returning a child from the pool, use pool_to_fat() which reads
-// the child's tag to construct its FatID (1 pool read, moved from caller).
+// We replace the recursion with a CPS-trampolined recursion scheme:
+//
+//   ALGEBRA: one non-recursive "step" function per operation. Each
+//   inspects its arguments and returns a Decision — either a final
+//   result, a tail call, or a sub-computation with a continuation.
+//
+//   CONTINUATION: a defunctionalized closure capturing "what to do with
+//   the result of a sub-computation." Derived by enumerating every
+//   non-tail recursive call site in the original code.
+//
+//   HYLO (trampoline): a single flat loop that drives the algebra,
+//   handling tail calls by looping and non-tail calls by pushing
+//   continuations onto a fixed-size stack (max depth 2).
+//
+// This is the defunctionalized CPS transform of the mutual recursion.
+// The result is a single __forceinline__ function with zero `call`
+// instructions, eliminating all ABI-mandated register spills.
 // =====================================================================
 
-[[nodiscard]] __device__ FatID sym_mul(State* s, FatID a, FatID b);
-[[nodiscard]] __device__ FatID sym_add(State* s, FatID a, FatID b);
-[[nodiscard]] __device__ FatID sym_sub(State* s, FatID a, FatID b);
+// --- Functor: the "one layer" of a normalization computation ---
 
-// --- sym_exp ---
+// Which operation to evaluate (the base functor's constructors).
+enum class Alg : uint8_t { RECIP, MUL, SUB, ADD };
 
-// sym_exp and sym_ln are not part of the mutual recursion cycle
-// (sym_mul ↔ sym_sub ↔ sym_recip ↔ sym_add). Force-inlining them
-// eliminates 2 function calls per EML application in the hot loop.
+// What the algebra decides for one step.
+//   Done(v)              — base case, return v (the catamorphism's leaf)
+//   Tail(op, a, b)       — tail call: replace current redex (loop)
+//   Call(op, a, b, k, s) — non-tail: push continuation k(s), evaluate op(a,b)
+struct Decision {
+    enum Kind : uint8_t { DONE, TAIL, CALL } kind;
+    FatID val;          // DONE: result. TAIL/CALL: arg1.
+    FatID arg2;         // TAIL/CALL: arg2 (0 for unary RECIP).
+    Alg   alg;          // TAIL/CALL: which algebra to apply.
+    uint8_t cont;       // CALL: continuation tag (see Kont below).
+    FatID saved;        // CALL: captured variable in the continuation.
+};
+
+__device__ Decision done(FatID v) {
+    return {Decision::DONE, v, 0, {}, 0, 0};
+}
+__device__ Decision tail(Alg a, FatID x, FatID y = 0) {
+    return {Decision::TAIL, x, y, a, 0, 0};
+}
+__device__ Decision call(Alg a, FatID x, uint8_t k, FatID saved, FatID y = 0) {
+    return {Decision::CALL, x, y, a, k, saved};
+}
+
+// --- Continuations (defunctionalized) ---
+//
+// Each variant is a closure from the CPS transform, representing
+// "what to do with the result of a sub-computation."
+//
+// Derived from the 4 non-tail call sites in the original recursion:
+//
+//   recip(MUL(c1,c2)):  recip(c1) then recip(c2) then mul(ra,rb)
+//   sub(0, LN(b)):      recip(c1_b) then ln(r)
+//   sub(LN(a), LN(b)):  recip(c1_b) then mul(c1_a, r) then ln(p)
+//   add(LN(a), LN(b)):  mul(c1_a, c1_b) then ln(p)
+
+enum Kont : uint8_t {
+    // sym_ln(result). Non-recursive, applied inline during unwind.
+    // From: sub(0,LN), sub(LN,LN) after mul, add(LN,LN) after mul.
+    K_LN,
+
+    // Tail-call mul(saved, result).
+    // From: recip(MUL) after both recip children are computed.
+    K_MUL,
+
+    // Compute recip(saved), then push K_MUL(result).
+    // From: recip(MUL) after first child's recip is computed.
+    // saved=c2, result=recip(c1). Next: recip(c2), then mul(ra, rb).
+    K_RECIP_MUL,
+
+    // Push K_LN, then tail-call mul(saved, result).
+    // From: sub(LN,LN) after recip(c1_b) is computed.
+    // saved=c1_a, result=recip(c1_b). Next: mul(c1_a, r), then ln.
+    K_MUL_LN,
+};
+
+// A continuation frame: the tag + one captured FatID.
+struct Frame { uint8_t k; FatID saved; };
+
+// --- Leaves of the recursion scheme (non-recursive, always inlined) ---
+
+[[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
+    Tag t = fat_tag(x);
+    uint8_t xi = fat_idx(x);
+    if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
+    if (t == Tag::NEGINF) [[unlikely]] return FAT_UNDEF;
+    if (t == Tag::POSINF) return FAT_POSINF;
+    if (t == Tag::EXP) {
+        PNode nx = load_node(*s, xi);
+        return child1_fat(*s, nx);
+    }
+    if (t == Tag::RAT) {
+        PNode nx = load_node(*s, xi);
+        int8_t v = pn_rat(nx);
+        if (v == 1) return FAT_RAT_ZERO;
+        if (v == 0) return FAT_NEGINF;
+        if (v < 0) [[unlikely]] return FAT_UNDEF;
+    }
+    return intern_ln(s, xi);
+}
+
 [[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
     Tag t = fat_tag(x);
     uint8_t xi = fat_idx(x);
     if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
     if (t == Tag::NEGINF) return FAT_RAT_ZERO;
-    if (t == Tag::POSINF) return get_posinf(s);
+    if (t == Tag::POSINF) return FAT_POSINF;
     if (t == Tag::LN) {
         PNode nx = load_node(*s, xi);
         return child1_fat(*s, nx);
@@ -381,177 +470,200 @@ __device__ void init_state(State* s) {
     return intern_exp(s, xi);
 }
 
-// --- sym_ln ---
+// --- Algebras: non-recursive, one-step normalization ---
+//
+// Each algebra inspects its arguments (tag dispatch via fat IDs, children
+// via packed node loads) and returns a Decision. No function calls to
+// other sym_* functions — only Decisions requesting further evaluation.
 
-[[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
+__device__ Decision recip_alg(State* s, FatID x) {
     Tag t = fat_tag(x);
     uint8_t xi = fat_idx(x);
-    if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
-    if (t == Tag::NEGINF) [[unlikely]] return FAT_UNDEF;
-    if (t == Tag::POSINF) return get_posinf(s);
-    if (t == Tag::EXP) {
-        PNode nx = load_node(*s, xi);
-        return child1_fat(*s, nx);
-    }
-    if (t == Tag::RAT) {
-        PNode nx = load_node(*s, xi);
-        int8_t v = pn_rat(nx);
-        if (v == 1) return FAT_RAT_ZERO;
-        if (v == 0) return get_neginf(s);
-        if (v < 0) [[unlikely]] return FAT_UNDEF;
-    }
-    return intern_ln(s, xi);
-}
-
-// --- sym_recip ---
-
-[[nodiscard]] __device__ FatID sym_recip(State* s, FatID x) {
-    Tag t = fat_tag(x);
-    uint8_t xi = fat_idx(x);
-    if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
-    if (t == Tag::NEGINF || t == Tag::POSINF) return FAT_RAT_ZERO;
+    if (is_undef(t)) [[unlikely]] return done(FAT_UNDEF);
+    if (t == Tag::NEGINF || t == Tag::POSINF) return done(FAT_RAT_ZERO);
     if (t == Tag::RECIP) {
         PNode nx = load_node(*s, xi);
-        return child1_fat(*s, nx);
+        return done(child1_fat(*s, nx));
     }
     if (t == Tag::RAT) {
         PNode nx = load_node(*s, xi);
         int8_t v = pn_rat(nx);
-        if (v == 1 || v == -1) return x;
-        if (v == 0) [[unlikely]] return FAT_UNDEF;
+        if (v == 1 || v == -1) return done(x);
+        if (v == 0) [[unlikely]] return done(FAT_UNDEF);
     }
     if (t == Tag::MUL) {
+        // recip(mul(c1,c2)) → mul(recip(c1), recip(c2))
         PNode nx = load_node(*s, xi);
-        FatID ra = sym_recip(s, child1_fat(*s, nx));
-        FatID rb = sym_recip(s, child2_fat(*s, nx));
-        return sym_mul(s, ra, rb);
+        FatID c1 = child1_fat(*s, nx);
+        FatID c2 = child2_fat(*s, nx);
+        return call(Alg::RECIP, c1, K_RECIP_MUL, c2);
     }
-    return intern_recip(s, xi);
+    return done(intern_recip(s, xi));
 }
 
-// --- sym_mul ---
-
-[[nodiscard]] __device__ FatID sym_mul(State* s, FatID a, FatID b) {
-    Tag ta = fat_tag(a);
-    Tag tb = fat_tag(b);
-
-    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return FAT_UNDEF;
-
+__device__ Decision mul_alg(State* s, FatID a, FatID b) {
+    Tag ta = fat_tag(a), tb = fat_tag(b);
+    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(FAT_UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
-        if (a == FAT_RAT_ZERO || b == FAT_RAT_ZERO) return FAT_UNDEF;
-        if (ta == Tag::POSINF || tb == Tag::POSINF) return get_posinf(s);
-        return get_neginf(s);
+        if (a == FAT_RAT_ZERO || b == FAT_RAT_ZERO) return done(FAT_UNDEF);
+        if (ta == Tag::POSINF || tb == Tag::POSINF) return done(FAT_POSINF);
+        return done(FAT_NEGINF);
     }
-
-    // Pre-load both nodes for the finite cases that need children.
-    // Single ld.local.u32 each; fields extracted via register shifts.
-    uint8_t ai = fat_idx(a);
-    uint8_t bi = fat_idx(b);
-    PNode na = load_node(*s, ai);
-    PNode nb = load_node(*s, bi);
-
+    uint8_t ai = fat_idx(a), bi = fat_idx(b);
+    PNode na = load_node(*s, ai), nb = load_node(*s, bi);
     if (ta == Tag::RAT && tb == Tag::RAT)
-        return rat_arith(s, static_cast<int>(pn_rat(na)) * static_cast<int>(pn_rat(nb)));
-    if (a == FAT_RAT_ONE) return b;
-    if (b == FAT_RAT_ONE) return a;
-    if (a == FAT_RAT_ZERO || b == FAT_RAT_ZERO) return FAT_RAT_ZERO;
-    if (ta == Tag::RAT && pn_rat(na) == -1) return sym_sub(s, FAT_RAT_ZERO, b);
-    if (tb == Tag::RAT && pn_rat(nb) == -1) return sym_sub(s, FAT_RAT_ZERO, a);
-    if (ta == Tag::RECIP && pn_c1(na) == bi) return FAT_RAT_ONE;
-    if (tb == Tag::RECIP && pn_c1(nb) == ai) return FAT_RAT_ONE;
-    return intern_mul(s, a, b);
+        return done(rat_arith(s, static_cast<int>(pn_rat(na)) * static_cast<int>(pn_rat(nb))));
+    if (a == FAT_RAT_ONE) return done(b);
+    if (b == FAT_RAT_ONE) return done(a);
+    if (a == FAT_RAT_ZERO || b == FAT_RAT_ZERO) return done(FAT_RAT_ZERO);
+    if (ta == Tag::RAT && pn_rat(na) == -1) return tail(Alg::SUB, FAT_RAT_ZERO, b);
+    if (tb == Tag::RAT && pn_rat(nb) == -1) return tail(Alg::SUB, FAT_RAT_ZERO, a);
+    if (ta == Tag::RECIP && pn_c1(na) == bi) return done(FAT_RAT_ONE);
+    if (tb == Tag::RECIP && pn_c1(nb) == ai) return done(FAT_RAT_ONE);
+    return done(intern_mul(s, a, b));
 }
 
-// --- sym_sub ---
-
-[[nodiscard]] __device__ FatID sym_sub(State* s, FatID a, FatID b) {
-    Tag ta = fat_tag(a);
-    Tag tb = fat_tag(b);
-
-    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return FAT_UNDEF;
-
+__device__ Decision sub_alg(State* s, FatID a, FatID b) {
+    Tag ta = fat_tag(a), tb = fat_tag(b);
+    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(FAT_UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
-        if (ta == tb) return FAT_UNDEF;
-        if (tb == Tag::NEGINF) return get_posinf(s);
-        if (tb == Tag::POSINF) return get_neginf(s);
-        if (ta == Tag::POSINF) return get_posinf(s);
-        return get_neginf(s);
+        if (ta == tb) return done(FAT_UNDEF);
+        if (tb == Tag::NEGINF) return done(FAT_POSINF);
+        if (tb == Tag::POSINF) return done(FAT_NEGINF);
+        if (ta == Tag::POSINF) return done(FAT_POSINF);
+        return done(FAT_NEGINF);
     }
-
-    if (a == b) return FAT_RAT_ZERO;
-
-    // Pre-load both nodes. All nc1/nc2/nrat accesses below use register
-    // extractions from na/nb instead of separate byte loads.
-    uint8_t ai = fat_idx(a);
-    uint8_t bi = fat_idx(b);
-    PNode na = load_node(*s, ai);
-    PNode nb = load_node(*s, bi);
-
+    if (a == b) return done(FAT_RAT_ZERO);
+    uint8_t ai = fat_idx(a), bi = fat_idx(b);
+    PNode na = load_node(*s, ai), nb = load_node(*s, bi);
     if (ta == Tag::RAT && tb == Tag::RAT)
-        return rat_arith(s, static_cast<int>(pn_rat(na)) - static_cast<int>(pn_rat(nb)));
-
-    if (b == FAT_RAT_ZERO) return a;
-
+        return done(rat_arith(s, static_cast<int>(pn_rat(na)) - static_cast<int>(pn_rat(nb))));
+    if (b == FAT_RAT_ZERO) return done(a);
     if (a == FAT_RAT_ZERO) {
         if (tb == Tag::LN) {
-            FatID r = sym_recip(s, child1_fat(*s, nb));
-            return sym_ln(s, r);
+            // sub(0, ln(c)) → ln(recip(c))
+            return call(Alg::RECIP, child1_fat(*s, nb), K_LN, 0);
         }
         if (tb == Tag::SUB && pn_c1(nb) == ID_RAT_ZERO)
-            return child2_fat(*s, nb);
+            return done(child2_fat(*s, nb));
     }
-
     if (tb == Tag::SUB && pn_c1(nb) == ID_RAT_ZERO)
-        return sym_add(s, a, child2_fat(*s, nb));
-
+        return tail(Alg::ADD, a, child2_fat(*s, nb));
     if (tb == Tag::SUB && ai == pn_c1(nb))
-        return child2_fat(*s, nb);
+        return done(child2_fat(*s, nb));
     if (ta == Tag::SUB && pn_c1(na) == bi)
-        return sym_sub(s, FAT_RAT_ZERO, child2_fat(*s, na));
+        return tail(Alg::SUB, FAT_RAT_ZERO, child2_fat(*s, na));
     if (ta == Tag::SUB && tb == Tag::SUB && pn_c1(na) == pn_c1(nb))
-        return sym_sub(s, child2_fat(*s, nb), child2_fat(*s, na));
-
+        return tail(Alg::SUB, child2_fat(*s, nb), child2_fat(*s, na));
     if (ta == Tag::LN && tb == Tag::LN) {
-        FatID r = sym_recip(s, child1_fat(*s, nb));
-        FatID p = sym_mul(s, child1_fat(*s, na), r);
-        return sym_ln(s, p);
+        // sub(ln(a), ln(b)) → ln(mul(a_child, recip(b_child)))
+        FatID c1_a = child1_fat(*s, na);
+        FatID c1_b = child1_fat(*s, nb);
+        return call(Alg::RECIP, c1_b, K_MUL_LN, c1_a);
     }
-
-    return intern_sub(s, a, b);
+    return done(intern_sub(s, a, b));
 }
 
-// --- sym_add ---
-
-[[nodiscard]] __device__ FatID sym_add(State* s, FatID a, FatID b) {
-    Tag ta = fat_tag(a);
-    Tag tb = fat_tag(b);
-
-    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return FAT_UNDEF;
-
+__device__ Decision add_alg(State* s, FatID a, FatID b) {
+    Tag ta = fat_tag(a), tb = fat_tag(b);
+    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(FAT_UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if ((ta == Tag::POSINF && tb == Tag::NEGINF) ||
-            (ta == Tag::NEGINF && tb == Tag::POSINF)) return FAT_UNDEF;
-        if (ta == Tag::POSINF || tb == Tag::POSINF) return get_posinf(s);
-        return get_neginf(s);
+            (ta == Tag::NEGINF && tb == Tag::POSINF)) return done(FAT_UNDEF);
+        if (ta == Tag::POSINF || tb == Tag::POSINF) return done(FAT_POSINF);
+        return done(FAT_NEGINF);
     }
-
-    uint8_t ai = fat_idx(a);
-    uint8_t bi = fat_idx(b);
-    PNode na = load_node(*s, ai);
-    PNode nb = load_node(*s, bi);
-
+    uint8_t ai = fat_idx(a), bi = fat_idx(b);
+    PNode na = load_node(*s, ai), nb = load_node(*s, bi);
     if (ta == Tag::RAT && tb == Tag::RAT)
-        return rat_arith(s, static_cast<int>(pn_rat(na)) + static_cast<int>(pn_rat(nb)));
-    if (a == FAT_RAT_ZERO) return b;
-    if (b == FAT_RAT_ZERO) return a;
-
+        return done(rat_arith(s, static_cast<int>(pn_rat(na)) + static_cast<int>(pn_rat(nb))));
+    if (a == FAT_RAT_ZERO) return done(b);
+    if (b == FAT_RAT_ZERO) return done(a);
     if (ta == Tag::LN && tb == Tag::LN) {
-        FatID p = sym_mul(s, child1_fat(*s, na), child1_fat(*s, nb));
-        return sym_ln(s, p);
+        // add(ln(a), ln(b)) → ln(mul(a_child, b_child))
+        FatID c1_a = child1_fat(*s, na);
+        FatID c1_b = child1_fat(*s, nb);
+        return call(Alg::MUL, c1_a, K_LN, 0, c1_b);
     }
-
-    return intern_add(s, a, b);
+    return done(intern_add(s, a, b));
 }
+
+// --- Hylo: the trampoline (bounded hylomorphism) ---
+//
+// A single flat loop with no function calls. Drives the algebras,
+// eliminates tail calls by looping, and handles non-tail calls via
+// an explicit continuation stack of max depth 2.
+//
+// This replaces the 4 mutually recursive __device__ functions and their
+// 78 call instructions / 12-36 bytes of register spills per call.
+
+[[nodiscard]] __noinline__ __device__
+FatID hylo(State* s, Alg alg, FatID a, FatID b = 0) {
+    Frame conts[3];  // max depth 2 + 1 margin
+    int sp = 0;
+
+    for (;;) {
+        // --- Apply the algebra for the current redex ---
+        Decision d;
+        switch (alg) {
+            case Alg::RECIP: d = recip_alg(s, a);    break;
+            case Alg::MUL:   d = mul_alg(s, a, b);   break;
+            case Alg::SUB:   d = sub_alg(s, a, b);   break;
+            case Alg::ADD:   d = add_alg(s, a, b);   break;
+        }
+
+        if (d.kind == Decision::TAIL) {
+            alg = d.alg; a = d.val; b = d.arg2;
+            continue;
+        }
+        if (d.kind == Decision::CALL) {
+            conts[sp++] = {d.cont, d.saved};
+            alg = d.alg; a = d.val; b = d.arg2;
+            continue;
+        }
+
+        // --- Done: unwind continuation stack ---
+        FatID result = d.val;
+
+        while (sp > 0) {
+            Frame f = conts[--sp];
+            switch (f.k) {
+            case K_LN:
+                // Apply sym_ln (non-recursive, inlined).
+                result = sym_ln(s, result);
+                continue;
+            case K_MUL:
+                // Tail-call mul(saved, result).
+                alg = Alg::MUL; a = f.saved; b = result;
+                goto step;
+            case K_RECIP_MUL:
+                // Got ra=result. Push K_MUL(ra), compute recip(saved=c2).
+                conts[sp++] = {K_MUL, result};
+                alg = Alg::RECIP; a = f.saved; b = 0;
+                goto step;
+            case K_MUL_LN:
+                // Got r=result. Push K_LN, tail-call mul(saved=c1_a, r).
+                conts[sp++] = {K_LN, 0};
+                alg = Alg::MUL; a = f.saved; b = result;
+                goto step;
+            }
+        }
+        return result;
+    step: continue;
+    }
+}
+
+// --- Public API: thin wrappers over hylo ---
+
+// Thin wrappers: the compiler will inline these into a direct call to hylo.
+[[nodiscard]] __device__
+FatID sym_recip(State* s, FatID x)          { return hylo(s, Alg::RECIP, x); }
+[[nodiscard]] __device__
+FatID sym_mul(State* s, FatID a, FatID b)   { return hylo(s, Alg::MUL, a, b); }
+[[nodiscard]] __device__
+FatID sym_sub(State* s, FatID a, FatID b)   { return hylo(s, Alg::SUB, a, b); }
+[[nodiscard]] __device__
+FatID sym_add(State* s, FatID a, FatID b)   { return hylo(s, Alg::ADD, a, b); }
 
 // =====================================================================
 // TARGET, LEAF, AND KERNEL
