@@ -25,6 +25,26 @@ fn main() {
                 // 32-bit pointers for local/shared address spaces. Our State
                 // struct lives in local memory; 32-bit ptrs halve pointer math.
                 "-fcuda-short-ptr",
+                // Don't require structured CFG. The default structured-CFG
+                // lowering inserts extra BSSY/BSYNC warp convergence barriers
+                // in the hylo trampoline's switch/goto control flow (+117%
+                // more barriers vs nvcc). Disabling this halves PRMT count.
+                "-mllvm",
+                "-disable-nvptx-require-structured-cfg",
+                // Schedule for register pressure — reduces spills at cost of ILP.
+                "-mllvm",
+                "-nvptx-sched4reg",
+                // Enable MAD wide optimization for address arithmetic.
+                "-mllvm",
+                "-nvptx-mad-wide-opt",
+                // Aggressively fold phi nodes into select instructions.
+                // Default=2 is conservative; raising it converts the phi copies
+                // at the hylo loop header into select+mov pairs, which ptxas
+                // can then optimize into predicated moves.
+                "-mllvm",
+                "-phi-node-folding-threshold=8",
+                "-mllvm",
+                "-two-entry-phi-node-folding-threshold=8",
                 // ptxas flags
                 "-Xcuda-ptxas",
                 "--allow-expensive-optimizations=true",
