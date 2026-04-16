@@ -147,15 +147,6 @@ enum class Tag : uint8_t {
     __builtin_unreachable();
 }
 
-[[nodiscard]] __forceinline__ constexpr bool is_undef(Tag t) {
-    switch (t) {
-        case Tag::UNDEF: return true;
-        case Tag::VAR: case Tag::RAT: case Tag::EXP: case Tag::LN:
-        case Tag::SUB: case Tag::ADD: case Tag::MUL: case Tag::RECIP:
-        case Tag::NEGINF: case Tag::POSINF: return false;
-    }
-    __builtin_unreachable();
-}
 
 // --- FatID: tag + pool index in a single 16-bit word ---
 //
@@ -452,39 +443,31 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx();
-    if (is_undef(t)) [[unlikely]] return UNDEF;
+    if (t == Tag::UNDEF) [[unlikely]] return UNDEF;
     if (t == Tag::NEGINF) [[unlikely]] return UNDEF;
     if (t == Tag::POSINF) return POSINF;
-    if (t == Tag::EXP) {
-        Node nx = s->pool[xi];
-        return child1_fat(*s, nx);
-    }
+    uint8_t xi = x.idx();
+    Node nx = s->pool[xi];
+    if (t == Tag::EXP) return child1_fat(*s, nx);
     if (t == Tag::RAT) {
-        Node nx = s->pool[xi];
         int8_t v = nx.rat();
         if (v == 1) return RAT_ZERO;
         if (v == 0) return NEGINF;
         if (v < 0) [[unlikely]] return UNDEF;
     }
-    return intern_unary<Tag::LN>(s,xi);
+    return intern_unary<Tag::LN>(s, xi);
 }
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx();
-    if (is_undef(t)) [[unlikely]] return UNDEF;
+    if (t == Tag::UNDEF) [[unlikely]] return UNDEF;
     if (t == Tag::NEGINF) return RAT_ZERO;
     if (t == Tag::POSINF) return POSINF;
-    if (t == Tag::LN) {
-        Node nx = s->pool[xi];
-        return child1_fat(*s, nx);
-    }
-    if (t == Tag::RAT) {
-        Node nx = s->pool[xi];
-        if (nx.rat() == 0) return RAT_ONE;
-    }
-    return intern_unary<Tag::EXP>(s,xi);
+    uint8_t xi = x.idx();
+    Node nx = s->pool[xi];
+    if (t == Tag::LN) return child1_fat(*s, nx);
+    if (t == Tag::RAT && nx.rat() == 0) return RAT_ONE;
+    return intern_unary<Tag::EXP>(s, xi);
 }
 
 // --- Algebras: non-recursive, one-step normalization ---
@@ -495,32 +478,26 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ Decision recip_alg(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx();
-    if (is_undef(t)) [[unlikely]] return done(UNDEF);
+    if (t == Tag::UNDEF) [[unlikely]] return done(UNDEF);
     if (t == Tag::NEGINF || t == Tag::POSINF) return done(RAT_ZERO);
-    if (t == Tag::RECIP) {
-        Node nx = s->pool[xi];
-        return done(child1_fat(*s, nx));
-    }
+    uint8_t xi = x.idx();
+    Node nx = s->pool[xi];
+    if (t == Tag::RECIP) return done(child1_fat(*s, nx));
     if (t == Tag::RAT) {
-        Node nx = s->pool[xi];
         int8_t v = nx.rat();
         if (v == 1 || v == -1) return done(x);
         if (v == 0) [[unlikely]] return done(UNDEF);
     }
     if (t == Tag::MUL) {
         // recip(mul(c1,c2)) → mul(recip(c1), recip(c2))
-        Node nx = s->pool[xi];
-        FatID c1 = child1_fat(*s, nx);
-        FatID c2 = child2_fat(*s, nx);
-        return call(Alg::RECIP, c1, K_RECIP_MUL, c2);
+        return call(Alg::RECIP, child1_fat(*s, nx), K_RECIP_MUL, child2_fat(*s, nx));
     }
-    return done(intern_unary<Tag::RECIP>(s,xi));
+    return done(intern_unary<Tag::RECIP>(s, xi));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision mul_alg(State* s, FatID a, FatID b) {
     Tag ta = a.tag(), tb = b.tag();
-    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(UNDEF);
+    if (ta == Tag::UNDEF || tb == Tag::UNDEF) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if (a == RAT_ZERO || b == RAT_ZERO) return done(UNDEF);
         if (ta == Tag::POSINF || tb == Tag::POSINF) return done(POSINF);
@@ -542,7 +519,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ Decision sub_alg(State* s, FatID a, FatID b) {
     Tag ta = a.tag(), tb = b.tag();
-    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(UNDEF);
+    if (ta == Tag::UNDEF || tb == Tag::UNDEF) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if (ta == tb) return done(UNDEF);
         if (tb == Tag::NEGINF) return done(POSINF);
@@ -583,7 +560,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ Decision add_alg(State* s, FatID a, FatID b) {
     Tag ta = a.tag(), tb = b.tag();
-    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(UNDEF);
+    if (ta == Tag::UNDEF || tb == Tag::UNDEF) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if ((ta == Tag::POSINF && tb == Tag::NEGINF) ||
             (ta == Tag::NEGINF && tb == Tag::POSINF)) return done(UNDEF);
