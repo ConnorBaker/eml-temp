@@ -279,36 +279,27 @@ __forceinline__ __device__ void init_state(State* s) {
     return FatID{tag, id};
 }
 
-[[nodiscard]] __forceinline__ __device__ FatID intern_var(State* s, uint8_t idx) {
-    return intern(s, Tag::VAR, static_cast<int8_t>(idx), 0);
+// Intern a unary node (EXP, LN, RECIP) or leaf (VAR).
+// c1 is the child pool index or leaf value (VAR index).
+[[nodiscard]] __forceinline__ __device__
+FatID intern_unary(State* s, Tag tag, uint8_t c1) {
+    return intern(s, tag, static_cast<int8_t>(c1), 0);
 }
-[[nodiscard]] __forceinline__ __device__ FatID intern_rat(State* s, int8_t val) {
+
+// Intern a binary node. Commutative ops (ADD, MUL) canonicalize by
+// sorting children (smaller pool index first) for order-independent
+// dedup. Non-commutative ops (SUB) preserve argument order.
+[[nodiscard]] __forceinline__ __device__
+FatID intern_binary(State* s, Tag tag, FatID c1, FatID c2, bool canon) {
+    uint8_t a = c1.idx(), b = c2.idx();
+    if (canon && a > b) { uint8_t t = a; a = b; b = t; }
+    return intern(s, tag, static_cast<int8_t>(a), b);
+}
+
+// Intern a rational constant by its int8_t value.
+[[nodiscard]] __forceinline__ __device__
+FatID intern_rat(State* s, int8_t val) {
     return intern(s, Tag::RAT, val, 0);
-}
-[[nodiscard]] __forceinline__ __device__ FatID intern_exp(State* s, uint8_t child_idx) {
-    return intern(s, Tag::EXP, static_cast<int8_t>(child_idx), 0);
-}
-[[nodiscard]] __forceinline__ __device__ FatID intern_ln(State* s, uint8_t child_idx) {
-    return intern(s, Tag::LN, static_cast<int8_t>(child_idx), 0);
-}
-[[nodiscard]] __forceinline__ __device__ FatID intern_recip(State* s, uint8_t child_idx) {
-    return intern(s, Tag::RECIP, static_cast<int8_t>(child_idx), 0);
-}
-[[nodiscard]] __forceinline__ __device__ FatID intern_sub(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx(), c2i = c2.idx();
-    return intern(s, Tag::SUB, static_cast<int8_t>(c1i), c2i);
-}
-[[nodiscard]] __forceinline__ __device__ FatID intern_add(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx(), c2i = c2.idx();
-    uint8_t lo = (c1i < c2i) ? c1i : c2i;
-    uint8_t hi = (c1i < c2i) ? c2i : c1i;
-    return intern(s, Tag::ADD, static_cast<int8_t>(lo), hi);
-}
-[[nodiscard]] __forceinline__ __device__ FatID intern_mul(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx(), c2i = c2.idx();
-    uint8_t lo = (c1i < c2i) ? c1i : c2i;
-    uint8_t hi = (c1i < c2i) ? c2i : c1i;
-    return intern(s, Tag::MUL, static_cast<int8_t>(lo), hi);
 }
 
 // --- Safe rat arithmetic ---
@@ -426,7 +417,7 @@ struct Frame { uint8_t k; FatID saved; };
         if (v == 0) return NEGINF;
         if (v < 0) [[unlikely]] return UNDEF;
     }
-    return intern_ln(s, xi);
+    return intern_unary(s, Tag::LN,xi);
 }
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
@@ -443,7 +434,7 @@ struct Frame { uint8_t k; FatID saved; };
         Node nx = s->pool[xi];
         if (nx.rat() == 0) return RAT_ONE;
     }
-    return intern_exp(s, xi);
+    return intern_unary(s, Tag::EXP,xi);
 }
 
 // --- Algebras: non-recursive, one-step normalization ---
@@ -474,7 +465,7 @@ struct Frame { uint8_t k; FatID saved; };
         FatID c2 = child2_fat(*s, nx);
         return call(Alg::RECIP, c1, K_RECIP_MUL, c2);
     }
-    return done(intern_recip(s, xi));
+    return done(intern_unary(s, Tag::RECIP,xi));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision mul_alg(State* s, FatID a, FatID b) {
@@ -496,7 +487,7 @@ struct Frame { uint8_t k; FatID saved; };
     if (tb == Tag::RAT && nb.rat() == -1) return tail(Alg::SUB, RAT_ZERO, a);
     if (ta == Tag::RECIP && na.c1()== bi) return done(RAT_ONE);
     if (tb == Tag::RECIP && nb.c1()== ai) return done(RAT_ONE);
-    return done(intern_mul(s, a, b));
+    return done(intern_binary(s, Tag::MUL, a, b, true));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision sub_alg(State* s, FatID a, FatID b) {
@@ -537,7 +528,7 @@ struct Frame { uint8_t k; FatID saved; };
         FatID c1_b = child1_fat(*s, nb);
         return call(Alg::RECIP, c1_b, K_MUL_LN, c1_a);
     }
-    return done(intern_sub(s, a, b));
+    return done(intern_binary(s, Tag::SUB, a, b, false));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision add_alg(State* s, FatID a, FatID b) {
@@ -561,7 +552,7 @@ struct Frame { uint8_t k; FatID saved; };
         FatID c1_b = child1_fat(*s, nb);
         return call(Alg::MUL, c1_a, K_LN, {}, c1_b);
     }
-    return done(intern_add(s, a, b));
+    return done(intern_binary(s, Tag::ADD, a, b, true));
 }
 
 // --- Hylo: the trampoline (bounded hylomorphism) ---
@@ -658,17 +649,17 @@ enum class Target : uint32_t {
 };
 
 [[nodiscard]] __forceinline__ __device__ FatID build_target(State* s, Target target) {
-    FatID v0 = intern_var(s, 0);
+    FatID v0 = intern_unary(s, Tag::VAR,0);
     FatID v1;
     switch (target) {
         case Target::EXP:   return sym_exp(s, v0);
         case Target::LN:    return sym_ln(s, v0);
         case Target::NEG:   return sym_sub(s, RAT_ZERO, v0);
         case Target::RECIP: return sym_recip(s, v0);
-        case Target::SUB:   v1 = intern_var(s, 1); return sym_sub(s, v0, v1);
-        case Target::ADD:   v1 = intern_var(s, 1); return sym_add(s, v0, v1);
-        case Target::MUL:   v1 = intern_var(s, 1); return sym_mul(s, v0, v1);
-        case Target::DIV:   v1 = intern_var(s, 1); return sym_mul(s, v0, sym_recip(s, v1));
+        case Target::SUB:   v1 = intern_unary(s, Tag::VAR,1); return sym_sub(s, v0, v1);
+        case Target::ADD:   v1 = intern_unary(s, Tag::VAR,1); return sym_add(s, v0, v1);
+        case Target::MUL:   v1 = intern_unary(s, Tag::VAR,1); return sym_mul(s, v0, v1);
+        case Target::DIV:   v1 = intern_unary(s, Tag::VAR,1); return sym_mul(s, v0, sym_recip(s, v1));
         case Target::SQR:   return sym_mul(s, v0, v0);
     }
     __builtin_unreachable();
@@ -685,8 +676,8 @@ enum class Leaf : uint8_t {
 [[nodiscard]] __forceinline__ __device__ FatID leaf_to_node(State* s, Leaf leaf) {
     switch (leaf) {
         case Leaf::ONE:        return RAT_ONE;
-        case Leaf::VAR0:       return intern_var(s, 0);
-        case Leaf::VAR1:       return intern_var(s, 1);
+        case Leaf::VAR0:       return intern_unary(s, Tag::VAR,0);
+        case Leaf::VAR1:       return intern_unary(s, Tag::VAR,1);
         case Leaf::NEGINF:     return NEGINF;
         case Leaf::NUM_LEAVES_: break;
     }
