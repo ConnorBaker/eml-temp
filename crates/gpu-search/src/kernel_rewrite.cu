@@ -39,44 +39,29 @@
  *   arguments). With 8 EML ops at K=17, that's ~32 fewer scattered
  *   local memory accesses per thread.
  *
- * TERMINATION AND RECURSION BOUNDS:
+ * NORMALIZATION VIA CPS TRAMPOLINE:
  *
- * The normalization functions (sym_mul, sym_sub, sym_add, sym_recip) are
- * mutually recursive. Termination is guaranteed by the following argument:
+ * The four normalization operations (recip, mul, sub, add) form a
+ * mutually recursive system. Instead of recursive __device__ functions
+ * (which cause 12-36B register spills per call via the CUDA ABI), they
+ * are implemented as non-recursive "algebra" functions that return a
+ * Decision (done / tail-call / call-with-continuation). A single
+ * trampoline loop (hylo) drives them with an explicit continuation stack.
  *
- *   Pool IDs are assigned by intern() in strictly increasing order. Every
- *   node's children (stored in c1/c2) have lower IDs than the node itself.
- *   Every recursive call in the sym_* functions operates on children of
- *   existing pool nodes — never on newly allocated nodes. Specifically:
+ * TERMINATION: Every algebra operates on children of existing pool nodes.
+ * Pool IDs are assigned in strictly increasing order, so children always
+ * have lower IDs than their parent. Every Decision::CALL or TAIL targets
+ * children (lower IDs), guaranteeing termination.
  *
- *   - sym_recip(MUL(a,b)): recurses on nc1(x), nc2(x) — children of x.
- *   - sym_mul(RAT(-1), b): calls sym_sub(0, b) — original argument.
- *   - sym_sub(0, LN(c)): calls sym_recip(nc1(b)) — child of b.
- *   - sym_sub(SUB, SUB): calls sym_sub(nc2(b), nc2(a)) — children.
- *   - sym_sub(LN, LN): calls sym_recip(nc1(b)) — child of b.
- *   - sym_add(LN, LN): calls sym_mul(nc1(a), nc1(b)) — children.
+ * CONTINUATION STACK DEPTH:
  *
- *   The indirect chain sym_recip → sym_mul → sym_sub → sym_recip can
- *   only reach sym_recip again via sym_sub(0, LN(c)) where c is a child
- *   of a node returned by a previous sym_recip. The only way sym_recip
- *   returns a LN node is when its input is RECIP(LN(c)), unwrapping to
- *   LN(c). The subsequent sym_recip(c) then has pool_id(c) strictly less
- *   than pool_id(RECIP(LN(c))). Therefore every chain of sym_recip calls
- *   operates on strictly decreasing pool IDs.
+ *   The primary source of stack growth is recip_alg on nested MUL nodes:
+ *   recip(MUL(MUL(...), x)) pushes one K_RECIP_MUL per nesting level.
+ *   Additional +1 if reached via sub_alg (K_MUL_LN) or (K_NEG).
  *
- *   Since pool IDs are non-negative integers, the recursion terminates.
- *
- * STACK DEPTH BOUND:
- *
- *   Between consecutive sym_recip calls in a recursive chain, at most 2
- *   intermediate frames are added (sym_mul + sym_sub). So the maximum
- *   stack depth is bounded by:
- *
- *     max_stack_frames <= 3 * pool_id_of_initial_arg <= 3 * POOL_SIZE
- *
- *   The host sets cudaLimitStackSize accordingly (see launch_rewrite.rs).
- *   This bound is very conservative — actual recursion depth depends on
- *   the depth of the expression tree in the pool, not its size.
+ *   Max depth = MUL nesting depth + (1 if via sub/add CALL).
+ *   MUL nesting is bounded by INTERN_CAP (per-tag pool limit).
+ *   Stack is sized to INTERN_CAP + 4 with an overflow guard.
  *
  * CONSTANT SIZING:
  *
@@ -409,12 +394,13 @@ struct Decision {
 // Each variant is a closure from the CPS transform, representing
 // "what to do with the result of a sub-computation."
 //
-// Derived from the 4 non-tail call sites in the original recursion:
+// Derived from the non-tail call sites in the algebras:
 //
-//   recip(MUL(c1,c2)):  recip(c1) then recip(c2) then mul(ra,rb)
-//   sub(0, LN(b)):      recip(c1_b) then ln(r)
-//   sub(LN(a), LN(b)):  recip(c1_b) then mul(c1_a, r) then ln(p)
-//   add(LN(a), LN(b)):  mul(c1_a, c1_b) then ln(p)
+//   recip(MUL(c1,c2)):     recip(c1) then recip(c2) then mul(ra,rb)
+//   sub(0, LN(b)):         recip(c1_b) then ln(r)
+//   sub(LN(a), LN(b)):     recip(c1_b) then mul(c1_a, r) then ln(p)
+//   sub(SUB(0,x), y):      add(x, y) then sub(0, result)
+//   add(LN(a), LN(b)):     mul(c1_a, c1_b) then ln(p)
 
 enum Kont : uint8_t {
     // sym_ln(result). Non-recursive, applied inline during unwind.
@@ -434,6 +420,10 @@ enum Kont : uint8_t {
     // From: sub(LN,LN) after recip(c1_b) is computed.
     // saved=c1_a, result=recip(c1_b). Next: mul(c1_a, r), then ln.
     K_MUL_LN,
+
+    // Tail-call sub(0, result) — negate the result.
+    // From: sub(SUB(0,x), y) after computing add(x, y).
+    K_NEG,
 };
 
 // A continuation frame: the tag + one captured FatID.
@@ -499,8 +489,15 @@ struct Frame { uint8_t k; FatID saved; };
     if (ta == Tag::UNDEF || tb == Tag::UNDEF) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if (a == RAT_ZERO || b == RAT_ZERO) return done(UNDEF);
-        if (ta == Tag::POSINF || tb == Tag::POSINF) return done(POSINF);
-        return done(NEGINF);
+        // Determine sign of each factor for sign(a)*sign(b).
+        // Finite non-zero: check RAT sign (non-RAT finite are positive
+        // since variables and exp/ln/sub/add/mul/recip over positive reals).
+        // NEGINF is negative, POSINF is positive.
+        bool a_neg = (ta == Tag::NEGINF) ||
+                     (ta == Tag::RAT && s->pool[a.idx()].rat() < 0);
+        bool b_neg = (tb == Tag::NEGINF) ||
+                     (tb == Tag::RAT && s->pool[b.idx()].rat() < 0);
+        return done((a_neg != b_neg) ? NEGINF : POSINF);
     }
     uint8_t ai = a.idx(), bi = b.idx();
     Node na = s->pool[ai], nb = s->pool[bi];
@@ -546,6 +543,10 @@ struct Frame { uint8_t k; FatID saved; };
         return done(child2_fat(*s, nb));
     if (ta == Tag::SUB && na.c1()== bi)
         return tail(Alg::SUB, RAT_ZERO, child2_fat(*s, na));
+    if (ta == Tag::SUB && na.c1() == RAT_ZERO.idx()) {
+        // sub(SUB(0,x), y) = -x - y = -(x+y) → sub(0, add(x, y))
+        return call(Alg::ADD, child2_fat(*s, na), K_NEG, {}, b);
+    }
     if (ta == Tag::SUB && tb == Tag::SUB && na.c1() == nb.c1())
         return tail(Alg::SUB, child2_fat(*s, nb), child2_fat(*s, na));
     if (ta == Tag::LN && tb == Tag::LN) {
@@ -572,27 +573,38 @@ struct Frame { uint8_t k; FatID saved; };
         return done(rat_arith(s, static_cast<int>(na.rat()) + static_cast<int>(nb.rat())));
     if (a == RAT_ZERO) return done(b);
     if (b == RAT_ZERO) return done(a);
+    // add(SUB(0,x), y) = y - x
+    if (ta == Tag::SUB && na.c1() == RAT_ZERO.idx())
+        return tail(Alg::SUB, b, child2_fat(*s, na));
+    // add(x, SUB(0,y)) = x - y
+    if (tb == Tag::SUB && nb.c1() == RAT_ZERO.idx())
+        return tail(Alg::SUB, a, child2_fat(*s, nb));
     if (ta == Tag::LN && tb == Tag::LN) {
         // add(ln(a), ln(b)) → ln(mul(a_child, b_child))
         FatID c1_a = child1_fat(*s, na);
         FatID c1_b = child1_fat(*s, nb);
         return call(Alg::MUL, c1_a, K_LN, {}, c1_b);
     }
+    // add(x, x) = 2x → mul(2, x)
+    if (a == b) return tail(Alg::MUL, intern_rat(s, 2), a);
     return done(intern_binary<Tag::ADD>(s, a, b));
 }
 
 // --- Hylo: the trampoline (bounded hylomorphism) ---
 //
-// A single flat loop with no function calls. Drives the algebras,
-// eliminates tail calls by looping, and handles non-tail calls via
-// an explicit continuation stack of max depth 2.
+// A single loop with all algebra functions force-inlined. Drives the
+// algebras, eliminates tail calls by looping, and handles non-tail
+// calls via an explicit continuation stack.
 //
-// This replaces the 4 mutually recursive __device__ functions and their
-// 78 call instructions / 12-36 bytes of register spills per call.
+// Stack depth is bounded by MUL nesting depth (≤ INTERN_CAP) plus a
+// small constant for sub/add entry points. Sized to INTERN_CAP + 4
+// with an overflow guard.
+
+static constexpr int HYLO_STACK_SIZE = INTERN_CAP + 4;
 
 [[nodiscard]] __noinline__ __device__
 FatID hylo(State* s, Alg alg, FatID a, FatID b = {}) {
-    Frame conts[3];  // max depth 2 + 1 margin
+    Frame conts[HYLO_STACK_SIZE];
     int sp = 0;
 
     for (;;) {
@@ -610,6 +622,7 @@ FatID hylo(State* s, Alg alg, FatID a, FatID b = {}) {
             continue;
         }
         if (d.kind == Decision::CALL) {
+            if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return UNDEF; }
             conts[sp++] = {d.cont, d.saved};
             alg = d.alg; a = d.val; b = d.arg2;
             continue;
@@ -631,13 +644,19 @@ FatID hylo(State* s, Alg alg, FatID a, FatID b = {}) {
                 goto step;
             case K_RECIP_MUL:
                 // Got ra=result. Push K_MUL(ra), compute recip(saved=c2).
+                if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return UNDEF; }
                 conts[sp++] = {K_MUL, result};
                 alg = Alg::RECIP; a = f.saved; b = {};
                 goto step;
             case K_MUL_LN:
                 // Got r=result. Push K_LN, tail-call mul(saved=c1_a, r).
+                if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return UNDEF; }
                 conts[sp++] = {K_LN, {}};
                 alg = Alg::MUL; a = f.saved; b = result;
+                goto step;
+            case K_NEG:
+                // Tail-call sub(0, result) — negate.
+                alg = Alg::SUB; a = RAT_ZERO; b = result;
                 goto step;
             }
         }

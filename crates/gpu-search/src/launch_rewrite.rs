@@ -92,11 +92,11 @@ pub fn gpu_search_rewrite_at_k(
     // Initialize CUDA
     let ctx = CudaContext::new(0).map_err(|e| format!("No CUDA device found: {e}"))?;
 
-    // Per-thread stack size for sym_recip ↔ sym_mul recursion.
-    // State struct is ~514B (pool + scalars). Stack frames for the mutually
-    // recursive sym_* functions need additional space for locals + return
-    // addresses. 1536 bytes suffices for the bounded recursion depth
-    // (max 3 * POOL_SIZE = 384 frames, but actual depth is much less).
+    // Per-thread stack size for the hylo trampoline.
+    // The trampoline uses a fixed-size continuation stack (INTERN_CAP + 4
+    // frames in local memory), not recursive calls. The CUDA stack only
+    // needs space for the hylo frame itself (locals, spilled registers)
+    // plus the kernel entry frame. 1536 bytes provides headroom.
     unsafe {
         use cudarc::driver::sys::{CUlimit::CU_LIMIT_STACK_SIZE, cuCtxSetLimit};
         let result = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 1536);
@@ -137,7 +137,14 @@ pub fn gpu_search_rewrite_at_k(
 
     // Grid covers all shapes × all assignments in one launch.
     let block_size = 256u32;
-    let total_threads = (num_shapes as u64) * assignments_per_shape;
+    let total_threads = (num_shapes as u64)
+        .checked_mul(assignments_per_shape)
+        .ok_or_else(|| {
+            format!(
+                "Total thread count overflows u64 at K={k}: \
+                 {num_shapes} shapes × {assignments_per_shape} assignments"
+            )
+        })?;
     let grid_size_u64 = (total_threads + block_size as u64 - 1) / block_size as u64;
     if grid_size_u64 > u32::MAX as u64 {
         return Err(format!(
