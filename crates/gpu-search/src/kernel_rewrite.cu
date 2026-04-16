@@ -136,10 +136,10 @@ enum class Tag : uint8_t {
     UNDEF,
 };
 
-[[nodiscard]] __attribute__((const)) __forceinline__ __device__ bool is_finite(Tag tag) {
+[[nodiscard]] __forceinline__ constexpr bool is_finite(Tag tag) {
     return tag != Tag::NEGINF && tag != Tag::POSINF && tag != Tag::UNDEF;
 }
-[[nodiscard]] __attribute__((const)) __forceinline__ __device__ bool is_undef(Tag tag) { return tag == Tag::UNDEF; }
+[[nodiscard]] __forceinline__ constexpr bool is_undef(Tag tag) { return tag == Tag::UNDEF; }
 
 // --- FatID: tag + pool index in a single 16-bit word ---
 //
@@ -154,23 +154,23 @@ enum class Tag : uint8_t {
 // Bitfields are even worse (3 compares per == in isolation).
 // The uint16_t backing guarantees a single compare in ALL contexts.
 
-struct FatID {
-    // Union gives us both named field access (idx, tag) and a packed
-    // word (bits) for single-instruction comparison. The uint16_t
-    // backing is required because nvcc does not optimize separate-field
-    // operator== into a single compare in complex control flow.
+class FatID {
+    // Private union: idx at low byte, tag at high byte of a uint16_t.
+    // The uint16_t member enables single-instruction equality comparison,
+    // which nvcc fails to synthesize from separate fields in complex CFGs.
     union {
-        struct { uint8_t idx; uint8_t _tag; };  // little-endian: idx at low byte
-        uint16_t bits;
+        struct { uint8_t _idx; Tag _tag; };
+        uint16_t _bits;
     };
-
+public:
     FatID() = default;
-    constexpr FatID(Tag t, uint8_t i) : idx(i), _tag(static_cast<uint8_t>(t)) {}
+    constexpr FatID(Tag t, uint8_t i) : _idx(i), _tag(t) {}
 
-    constexpr Tag tag() const { return static_cast<Tag>(_tag); }
+    [[nodiscard]] __forceinline__ constexpr Tag     tag() const { return _tag; }
+    [[nodiscard]] __forceinline__ constexpr uint8_t idx() const { return _idx; }
 
-    constexpr bool operator==(FatID o) const { return bits == o.bits; }
-    constexpr bool operator!=(FatID o) const { return bits != o.bits; }
+    [[nodiscard]] __forceinline__ constexpr bool operator==(FatID o) const { return _bits == o._bits; }
+    [[nodiscard]] __forceinline__ constexpr bool operator!=(FatID o) const { return _bits != o._bits; }
 };
 
 // Canonical constants. Pre-allocated in init_state at fixed pool indices.
@@ -194,23 +194,29 @@ static constexpr FatID POSINF   {Tag::POSINF, 4};
 // The uint32_t backing guarantees single-instruction load (ld.local.u32),
 // store (st.local.u32), and comparison (setp.eq.s32) in ALL contexts.
 
-struct Node {
-    uint32_t bits;
-
+class Node {
+    // Private union: tag at byte 0, c1 at byte 1, c2 at byte 2, pad at byte 3.
+    // The uint32_t member enables single-instruction load (ld.local.u32),
+    // store (st.local.u32), and comparison (setp.eq.s32) — all critical
+    // for the intern scan hot loop. nvcc does not synthesize these from
+    // separate fields in complex control flow.
+    union {
+        struct { Tag _tag; uint8_t _c1; uint8_t _c2; uint8_t _pad; };
+        uint32_t _bits;
+    };
+public:
     Node() = default;
     constexpr Node(Tag tag, int8_t c1, uint8_t c2)
-        : bits(static_cast<uint32_t>(static_cast<uint8_t>(tag)) |
-               (static_cast<uint32_t>(static_cast<uint8_t>(c1)) << 8) |
-               (static_cast<uint32_t>(c2) << 16)) {}
+        : _tag(tag), _c1(static_cast<uint8_t>(c1)), _c2(c2), _pad(0) {}
 
-    constexpr Tag     tag() const { return static_cast<Tag>(bits & 0xFF); }
-    constexpr uint8_t c1()  const { return static_cast<uint8_t>((bits >> 8) & 0xFF); }
-    constexpr uint8_t c2()  const { return static_cast<uint8_t>((bits >> 16) & 0xFF); }
-    constexpr int8_t  rat() const { return static_cast<int8_t>((bits >> 8) & 0xFF); }
+    [[nodiscard]] __forceinline__ constexpr Tag     tag() const { return _tag; }
+    [[nodiscard]] __forceinline__ constexpr uint8_t c1()  const { return _c1; }
+    [[nodiscard]] __forceinline__ constexpr uint8_t c2()  const { return _c2; }
+    [[nodiscard]] __forceinline__ constexpr int8_t  rat() const { return static_cast<int8_t>(_c1); }
 
-    constexpr bool operator==(Node o) const { return bits == o.bits; }
+    [[nodiscard]] __forceinline__ constexpr bool operator==(Node o) const { return _bits == o._bits; }
 
-    constexpr FatID to_fat(uint8_t idx) const { return {tag(), idx}; }
+    [[nodiscard]] __forceinline__ constexpr FatID to_fat(uint8_t idx) const { return {tag(), idx}; }
 };
 
 // --- Per-thread state ---
@@ -253,7 +259,7 @@ __forceinline__ __device__ void init_state(State* s) {
 // This replaces 6 separate intern table structs (486B), halving State size.
 
 [[nodiscard]] __forceinline__ __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
-    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return UNDEF.idx; }
+    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return UNDEF.idx(); }
     uint8_t id = s->pool_size++;
     s->pool[id] = {tag, c1, c2};
     return id;
@@ -290,8 +296,8 @@ __forceinline__ __device__ void init_state(State* s) {
 }
 
 // NEGINF/POSINF are pre-allocated at fixed pool indices — no scan needed.
-[[nodiscard]] __attribute__((const)) __forceinline__ __device__ FatID get_neginf(State*) { return NEGINF; }
-[[nodiscard]] __attribute__((const)) __forceinline__ __device__ FatID get_posinf(State*) { return POSINF; }
+[[nodiscard]] __forceinline__ constexpr FatID get_neginf(State*) { return NEGINF; }
+[[nodiscard]] __forceinline__ constexpr FatID get_posinf(State*) { return POSINF; }
 
 [[nodiscard]] __forceinline__ __device__ FatID intern_exp(State* s, uint8_t child_idx) {
     return intern(s, Tag::EXP, static_cast<int8_t>(child_idx), 0);
@@ -303,17 +309,17 @@ __forceinline__ __device__ void init_state(State* s) {
     return intern(s, Tag::RECIP, static_cast<int8_t>(child_idx), 0);
 }
 [[nodiscard]] __forceinline__ __device__ FatID intern_sub(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx, c2i = c2.idx;
+    uint8_t c1i = c1.idx(), c2i = c2.idx();
     return intern(s, Tag::SUB, static_cast<int8_t>(c1i), c2i);
 }
 [[nodiscard]] __forceinline__ __device__ FatID intern_add(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx, c2i = c2.idx;
+    uint8_t c1i = c1.idx(), c2i = c2.idx();
     uint8_t lo = (c1i < c2i) ? c1i : c2i;
     uint8_t hi = (c1i < c2i) ? c2i : c1i;
     return intern(s, Tag::ADD, static_cast<int8_t>(lo), hi);
 }
 [[nodiscard]] __forceinline__ __device__ FatID intern_mul(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx, c2i = c2.idx;
+    uint8_t c1i = c1.idx(), c2i = c2.idx();
     uint8_t lo = (c1i < c2i) ? c1i : c2i;
     uint8_t hi = (c1i < c2i) ? c2i : c1i;
     return intern(s, Tag::MUL, static_cast<int8_t>(lo), hi);
@@ -419,7 +425,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx;
+    uint8_t xi = x.idx();
     if (is_undef(t)) [[unlikely]] return UNDEF;
     if (t == Tag::NEGINF) [[unlikely]] return UNDEF;
     if (t == Tag::POSINF) return POSINF;
@@ -439,7 +445,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx;
+    uint8_t xi = x.idx();
     if (is_undef(t)) [[unlikely]] return UNDEF;
     if (t == Tag::NEGINF) return RAT_ZERO;
     if (t == Tag::POSINF) return POSINF;
@@ -462,7 +468,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ Decision recip_alg(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx;
+    uint8_t xi = x.idx();
     if (is_undef(t)) [[unlikely]] return done(UNDEF);
     if (t == Tag::NEGINF || t == Tag::POSINF) return done(RAT_ZERO);
     if (t == Tag::RECIP) {
@@ -493,7 +499,7 @@ struct Frame { uint8_t k; FatID saved; };
         if (ta == Tag::POSINF || tb == Tag::POSINF) return done(POSINF);
         return done(NEGINF);
     }
-    uint8_t ai = a.idx, bi = b.idx;
+    uint8_t ai = a.idx(), bi = b.idx();
     Node na = s->pool[ai], nb = s->pool[bi];
     if (ta == Tag::RAT && tb == Tag::RAT)
         return done(rat_arith(s, static_cast<int>(na.rat()) * static_cast<int>(nb.rat())));
@@ -518,7 +524,7 @@ struct Frame { uint8_t k; FatID saved; };
         return done(NEGINF);
     }
     if (a == b) return done(RAT_ZERO);
-    uint8_t ai = a.idx, bi = b.idx;
+    uint8_t ai = a.idx(), bi = b.idx();
     Node na = s->pool[ai], nb = s->pool[bi];
     if (ta == Tag::RAT && tb == Tag::RAT)
         return done(rat_arith(s, static_cast<int>(na.rat()) - static_cast<int>(nb.rat())));
@@ -528,10 +534,10 @@ struct Frame { uint8_t k; FatID saved; };
             // sub(0, ln(c)) → ln(recip(c))
             return call(Alg::RECIP, child1_fat(*s, nb), K_LN, {});
         }
-        if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx)
+        if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx())
             return done(child2_fat(*s, nb));
     }
-    if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx)
+    if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx())
         return tail(Alg::ADD, a, child2_fat(*s, nb));
     if (tb == Tag::SUB && ai == nb.c1())
         return done(child2_fat(*s, nb));
@@ -557,7 +563,7 @@ struct Frame { uint8_t k; FatID saved; };
         if (ta == Tag::POSINF || tb == Tag::POSINF) return done(POSINF);
         return done(NEGINF);
     }
-    uint8_t ai = a.idx, bi = b.idx;
+    uint8_t ai = a.idx(), bi = b.idx();
     Node na = s->pool[ai], nb = s->pool[bi];
     if (ta == Tag::RAT && tb == Tag::RAT)
         return done(rat_arith(s, static_cast<int>(na.rat()) + static_cast<int>(nb.rat())));
