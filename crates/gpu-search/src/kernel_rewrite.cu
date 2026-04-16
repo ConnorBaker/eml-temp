@@ -138,10 +138,24 @@ enum class Tag : uint8_t {
     UNDEF,
 };
 
-[[nodiscard]] __forceinline__ constexpr bool is_finite(Tag tag) {
-    return tag != Tag::NEGINF && tag != Tag::POSINF && tag != Tag::UNDEF;
+[[nodiscard]] __forceinline__ constexpr bool is_finite(Tag t) {
+    switch (t) {
+        case Tag::VAR: case Tag::RAT: case Tag::EXP: case Tag::LN:
+        case Tag::SUB: case Tag::ADD: case Tag::MUL: case Tag::RECIP: return true;
+        case Tag::NEGINF: case Tag::POSINF: case Tag::UNDEF: return false;
+    }
+    __builtin_unreachable();
 }
-[[nodiscard]] __forceinline__ constexpr bool is_undef(Tag tag) { return tag == Tag::UNDEF; }
+
+[[nodiscard]] __forceinline__ constexpr bool is_undef(Tag t) {
+    switch (t) {
+        case Tag::UNDEF: return true;
+        case Tag::VAR: case Tag::RAT: case Tag::EXP: case Tag::LN:
+        case Tag::SUB: case Tag::ADD: case Tag::MUL: case Tag::RECIP:
+        case Tag::NEGINF: case Tag::POSINF: return false;
+    }
+    __builtin_unreachable();
+}
 
 // --- FatID: tag + pool index in a single 16-bit word ---
 //
@@ -279,20 +293,56 @@ __forceinline__ __device__ void init_state(State* s) {
     return FatID{tag, id};
 }
 
-// Intern a unary node (EXP, LN, RECIP) or leaf (VAR).
-// c1 is the child pool index or leaf value (VAR index).
+// --- Tag classification (constexpr, exhaustive switch) ---
+
+[[nodiscard]] __forceinline__ constexpr bool is_unary_tag(Tag t) {
+    switch (t) {
+        case Tag::EXP: case Tag::LN: case Tag::RECIP: case Tag::VAR: return true;
+        case Tag::RAT: case Tag::SUB: case Tag::ADD: case Tag::MUL:
+        case Tag::NEGINF: case Tag::POSINF: case Tag::UNDEF: return false;
+    }
+    __builtin_unreachable();
+}
+
+[[nodiscard]] __forceinline__ constexpr bool is_binary_tag(Tag t) {
+    switch (t) {
+        case Tag::SUB: case Tag::ADD: case Tag::MUL: return true;
+        case Tag::VAR: case Tag::RAT: case Tag::EXP: case Tag::LN: case Tag::RECIP:
+        case Tag::NEGINF: case Tag::POSINF: case Tag::UNDEF: return false;
+    }
+    __builtin_unreachable();
+}
+
+[[nodiscard]] __forceinline__ constexpr bool is_commutative(Tag t) {
+    switch (t) {
+        case Tag::ADD: case Tag::MUL: return true;
+        case Tag::SUB: return false;
+        case Tag::VAR: case Tag::RAT: case Tag::EXP: case Tag::LN: case Tag::RECIP:
+        case Tag::NEGINF: case Tag::POSINF: case Tag::UNDEF: return false;
+    }
+    __builtin_unreachable();
+}
+
+// --- Typed intern wrappers ---
+//
+// Template on Tag so invalid tag/arity combinations are caught at
+// compile time. The tag is a template parameter, not a runtime value.
+
+template <Tag tag>
 [[nodiscard]] __forceinline__ __device__
-FatID intern_unary(State* s, Tag tag, uint8_t c1) {
+FatID intern_unary(State* s, uint8_t c1) {
+    static_assert(is_unary_tag(tag), "intern_unary requires a unary tag (EXP, LN, RECIP, VAR)");
     return intern(s, tag, static_cast<int8_t>(c1), 0);
 }
 
-// Intern a binary node. Commutative ops (ADD, MUL) canonicalize by
-// sorting children (smaller pool index first) for order-independent
-// dedup. Non-commutative ops (SUB) preserve argument order.
+template <Tag tag>
 [[nodiscard]] __forceinline__ __device__
-FatID intern_binary(State* s, Tag tag, FatID c1, FatID c2, bool canon) {
+FatID intern_binary(State* s, FatID c1, FatID c2) {
+    static_assert(is_binary_tag(tag), "intern_binary requires a binary tag (SUB, ADD, MUL)");
     uint8_t a = c1.idx(), b = c2.idx();
-    if (canon && a > b) { uint8_t t = a; a = b; b = t; }
+    if constexpr (is_commutative(tag)) {
+        if (a > b) { uint8_t t = a; a = b; b = t; }
+    }
     return intern(s, tag, static_cast<int8_t>(a), b);
 }
 
@@ -417,7 +467,7 @@ struct Frame { uint8_t k; FatID saved; };
         if (v == 0) return NEGINF;
         if (v < 0) [[unlikely]] return UNDEF;
     }
-    return intern_unary(s, Tag::LN,xi);
+    return intern_unary<Tag::LN>(s,xi);
 }
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
@@ -434,7 +484,7 @@ struct Frame { uint8_t k; FatID saved; };
         Node nx = s->pool[xi];
         if (nx.rat() == 0) return RAT_ONE;
     }
-    return intern_unary(s, Tag::EXP,xi);
+    return intern_unary<Tag::EXP>(s,xi);
 }
 
 // --- Algebras: non-recursive, one-step normalization ---
@@ -465,7 +515,7 @@ struct Frame { uint8_t k; FatID saved; };
         FatID c2 = child2_fat(*s, nx);
         return call(Alg::RECIP, c1, K_RECIP_MUL, c2);
     }
-    return done(intern_unary(s, Tag::RECIP,xi));
+    return done(intern_unary<Tag::RECIP>(s,xi));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision mul_alg(State* s, FatID a, FatID b) {
@@ -487,7 +537,7 @@ struct Frame { uint8_t k; FatID saved; };
     if (tb == Tag::RAT && nb.rat() == -1) return tail(Alg::SUB, RAT_ZERO, a);
     if (ta == Tag::RECIP && na.c1()== bi) return done(RAT_ONE);
     if (tb == Tag::RECIP && nb.c1()== ai) return done(RAT_ONE);
-    return done(intern_binary(s, Tag::MUL, a, b, true));
+    return done(intern_binary<Tag::MUL>(s, a, b));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision sub_alg(State* s, FatID a, FatID b) {
@@ -528,7 +578,7 @@ struct Frame { uint8_t k; FatID saved; };
         FatID c1_b = child1_fat(*s, nb);
         return call(Alg::RECIP, c1_b, K_MUL_LN, c1_a);
     }
-    return done(intern_binary(s, Tag::SUB, a, b, false));
+    return done(intern_binary<Tag::SUB>(s, a, b));
 }
 
 [[nodiscard]] __forceinline__ __device__ Decision add_alg(State* s, FatID a, FatID b) {
@@ -552,7 +602,7 @@ struct Frame { uint8_t k; FatID saved; };
         FatID c1_b = child1_fat(*s, nb);
         return call(Alg::MUL, c1_a, K_LN, {}, c1_b);
     }
-    return done(intern_binary(s, Tag::ADD, a, b, true));
+    return done(intern_binary<Tag::ADD>(s, a, b));
 }
 
 // --- Hylo: the trampoline (bounded hylomorphism) ---
@@ -649,17 +699,17 @@ enum class Target : uint32_t {
 };
 
 [[nodiscard]] __forceinline__ __device__ FatID build_target(State* s, Target target) {
-    FatID v0 = intern_unary(s, Tag::VAR,0);
+    FatID v0 = intern_unary<Tag::VAR>(s,0);
     FatID v1;
     switch (target) {
         case Target::EXP:   return sym_exp(s, v0);
         case Target::LN:    return sym_ln(s, v0);
         case Target::NEG:   return sym_sub(s, RAT_ZERO, v0);
         case Target::RECIP: return sym_recip(s, v0);
-        case Target::SUB:   v1 = intern_unary(s, Tag::VAR,1); return sym_sub(s, v0, v1);
-        case Target::ADD:   v1 = intern_unary(s, Tag::VAR,1); return sym_add(s, v0, v1);
-        case Target::MUL:   v1 = intern_unary(s, Tag::VAR,1); return sym_mul(s, v0, v1);
-        case Target::DIV:   v1 = intern_unary(s, Tag::VAR,1); return sym_mul(s, v0, sym_recip(s, v1));
+        case Target::SUB:   v1 = intern_unary<Tag::VAR>(s,1); return sym_sub(s, v0, v1);
+        case Target::ADD:   v1 = intern_unary<Tag::VAR>(s,1); return sym_add(s, v0, v1);
+        case Target::MUL:   v1 = intern_unary<Tag::VAR>(s,1); return sym_mul(s, v0, v1);
+        case Target::DIV:   v1 = intern_unary<Tag::VAR>(s,1); return sym_mul(s, v0, sym_recip(s, v1));
         case Target::SQR:   return sym_mul(s, v0, v0);
     }
     __builtin_unreachable();
@@ -676,8 +726,8 @@ enum class Leaf : uint8_t {
 [[nodiscard]] __forceinline__ __device__ FatID leaf_to_node(State* s, Leaf leaf) {
     switch (leaf) {
         case Leaf::ONE:        return RAT_ONE;
-        case Leaf::VAR0:       return intern_unary(s, Tag::VAR,0);
-        case Leaf::VAR1:       return intern_unary(s, Tag::VAR,1);
+        case Leaf::VAR0:       return intern_unary<Tag::VAR>(s,0);
+        case Leaf::VAR1:       return intern_unary<Tag::VAR>(s,1);
         case Leaf::NEGINF:     return NEGINF;
         case Leaf::NUM_LEAVES_: break;
     }
