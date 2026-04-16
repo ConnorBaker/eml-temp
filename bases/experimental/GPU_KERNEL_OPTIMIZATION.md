@@ -1,0 +1,136 @@
+# GPU Kernel Optimization — NCU-Guided Analysis
+
+## Baseline Profile (K=17, mul, sm_89, original per-shape kernel)
+
+Single shape launch (shape 626 of 1430, 262,144 threads):
+
+| Metric | Value |
+|--------|-------|
+| Duration | 281 µs |
+| Memory Throughput | 84% (L2 bottleneck) |
+| Compute Throughput | 25% |
+| L1/TEX Hit Rate | 75.74% |
+| L2 Hit Rate | 93.46% |
+| Registers/thread | 29 |
+| Block size | 256, Grid: 1024 |
+| Achieved Occupancy | 83.9% (100% theoretical) |
+| Active threads/warp | 13.9/32 |
+| CPI (cycles per instruction) | 78.1 |
+| L1TEX scoreboard stalls | 64.9% of stall time (50.7 cycles) |
+| Local load utilization | 0.4/32 bytes/sector |
+| Local store utilization | 0.4/32 bytes/sector |
+| Global load utilization | 3.5/32 bytes/sector |
+
+### Root cause analysis
+
+1. **Local memory scatter (0.4/32 utilization)**: The ~1KB State struct (pool + intern tables) lives in local memory (stack-allocated, backed by L1→L2→DRAM). Each thread accesses `pool[id]` with a thread-divergent `id`, causing each access to generate a separate 32-byte sector transaction. With 32 threads per warp accessing different `id` values, 31 of the 32 bytes per sector are wasted.
+
+2. **L1 cache thrashing**: ~1280 concurrent threads per SM, each with ~1KB local state = ~1.3MB working set. L1 cache is only ~80KB (128KB total - shared memory). Severe eviction pressure.
+
+3. **Branch divergence (13.9/32 active)**: Tag dispatch in normalization functions causes threads to take different paths depending on the tags of their expression nodes. This is inherent to the algorithm.
+
+4. **Tail effect (50% estimated)**: Per-shape launches with 1024 blocks on 128 SMs = 1.33 waves. The partial wave of 256 blocks wastes ~50% of the last wave's GPU capacity.
+
+## Optimization 1: Batched kernel launch
+
+### Approach
+
+Instead of launching one kernel per shape (1430 launches at K=17), pack all shapes' bytecodes contiguously and launch a single kernel covering all shapes × assignments. Each thread computes `shape_idx = global_id / assignments_per_shape` and `assign_id = global_id % assignments_per_shape` to determine which shape and assignment it processes.
+
+### Why it works
+
+- **Eliminates tail effect**: 1430 × 1024 = 1,464,320 blocks in a single launch → 1,907 waves → <0.1% tail waste (was 50%).
+- **Eliminates launch overhead**: 1 kernel launch instead of 1430 (saves ~14ms of host-side overhead).
+- **Better GPU utilization**: The scheduler always has work available, improving eligible warp counts.
+
+### Results (K=17 mul, batched)
+
+| Metric | Baseline | Batched | Change |
+|--------|---------|---------|--------|
+| Total K=17 duration | ~402ms est. | 142ms | **2.8x** |
+| Memory Throughput | 84% | 97% | +15% |
+| Active threads/warp | 13.9 | 20.3 | **+46%** |
+| CPI | 78.1 | 75.0 | -4% |
+| Waves/SM | 1.33 | 1,907 | Fully utilized |
+| Occupancy | 83.9% | 86.3% | +2.4% |
+| Scheduler Est. Speedup | 16.0% | 2.8% | Nearly optimal |
+
+Wall-clock: 2.33s total (all K=1..17), down from ~4.8s baseline.
+
+### Implementation notes
+
+- Bytecodes are packed contiguously: `shape_i` starts at `all_bytecodes[i * num_instrs]`.
+- All shapes for a given K have the same `num_instrs` (= 2*num_leaves - 1), so no per-shape offset table needed.
+- Hit IDs store `global_id` (= shape_idx * assignments_per_shape + assign_id); host decodes shape/assignment.
+- Within a block, all threads process the same shape (since assignments_per_shape >> block_size), preserving intra-warp coherence.
+
+## Optimization 2: Fat IDs (tag-embedded return values)
+
+### Approach
+
+Change all `sym_*` function return types from `uint8_t` (pool index) to `uint16_t` ("fat ID" = tag in high byte, pool index in low byte). Callers extract the tag via bit shift (`fat_tag(x) = x >> 8`) — a free register operation — instead of reading `pool[id].tag` from local memory.
+
+### Why it works
+
+Every `sym_*` function starts with `Tag t = ntag(*s, x)` — a pool read to determine what kind of expression the argument is. With fat IDs, the tag travels with the return value in registers, eliminating these reads entirely.
+
+Children's tags still need pool reads (via `pool_to_fat`), but these happen only in normalization branches (LN→EXP unwinding, MUL→RECIP distribution, etc.), not on the common fast path.
+
+**Savings per EML application:**
+- sym_exp(left): 1 saved ntag read (tag from fat_tag(left))
+- sym_ln(right): 1 saved ntag read
+- sym_sub(exp_result, ln_result): 2 saved ntag reads
+- Total: 4 saved pool reads per EML, plus savings in recursive normalization
+
+### Results (K=17 mul, batched + fat IDs)
+
+| Metric | Batched only | + Fat IDs | Change |
+|--------|-------------|-----------|--------|
+| Duration (K=17, all shapes) | 142ms | 140ms | -1.4% |
+| IPC Active | 0.55 | 0.58 | **+5.5%** |
+| CPI | 75.0 | 70.6 | **-5.9%** |
+| L1 Hit Rate | 70.6% | 73.2% | +3.7% |
+| Registers/thread | 32 | 34 | +2 (from uint16_t temporaries) |
+| Wall-clock (K≤17) | 2.33s | 1.77s | **1.32x** |
+| Wall-clock (K≤21) | 24.87s | 24.48s | 1.02x |
+
+K=21 improvement is smaller because the per-thread compute (more EML ops, deeper normalization) dominates over the saved tag reads.
+
+### Implementation notes
+
+- `FatID = uint16_t`, `fat_tag(x) = Tag(x >> 8)`, `fat_idx(x) = x & 0xFF`
+- Constants: `FAT_UNDEF`, `FAT_RAT_ZERO`, `FAT_RAT_ONE` encode both tag and pool index
+- `pool_to_fat(s, idx)`: reads `pool[idx].tag` and combines with `idx` — used when returning children from normalization branches
+- Intern tables still store `uint8_t` pool indices internally (no memory increase)
+- Equality comparisons (`a == b`, `a == FAT_RAT_ZERO`) use full FatID comparison, which is correct because same pool ID ↔ same tag ↔ same FatID
+- Canonical ordering in `intern_binary` uses pool indices (`fat_idx(c1) < fat_idx(c2)`) to maintain consistency with pool-ID-based dedup
+
+## Approaches considered but not implemented
+
+### Reduced POOL_SIZE/INTERN_CAP (64/16)
+
+Halves the State struct from ~1KB to ~500B. **Problem**: only works for K≤17 (POOL_SIZE=64 overflows at K=19). User requires support for arbitrary K. Could be done as a template parameter with two kernel instantiations, but adds complexity.
+
+NCU results with POOL_SIZE=64 + SoA layout showed 301µs per-kernel (vs 281µs baseline) — slightly *worse* due to SoA splitting tag/c1/c2 across separate cache lines.
+
+### Structure-of-Arrays pool layout
+
+Separate `pool_tag[N]`, `pool_c1[N]`, `pool_c2[N]` arrays instead of `Node pool[N]`. Theory: tag-only accesses touch a dense array instead of striding through 4-byte nodes.
+
+**Problem**: With AoS, accessing `pool[id]` loads tag+c1+c2+pad in one 4-byte cache line. With SoA, accessing tag and c1 requires two separate cache lines. When normalization branches access both tag AND children, SoA is worse. NCU confirmed: 301µs (SoA) vs 281µs (AoS).
+
+### Shared memory for pool
+
+Move the per-thread pool into shared memory to eliminate local memory scatter entirely.
+
+**Problem**: With POOL_SIZE=128 and Node=4B: 128×4 = 512B per thread. With 256 threads: 128KB — exceeds typical shared memory limits. Even with transposed layout (for bank-conflict-free access), the capacity limits occupancy to 1-2 blocks/SM, drastically reducing throughput. The L1 cache thrashing from fewer concurrent blocks might offset the shared memory benefit.
+
+Viable if POOL_SIZE is reduced (e.g., 64 → 24KB per block at 128 threads), but requires K-dependent sizing.
+
+## Remaining bottleneck: local memory access pattern
+
+The local memory utilization (0.4/32 bytes/sector) remains the dominant bottleneck (~48% estimated speedup per NCU). This is fundamentally caused by each thread maintaining its own expression pool with thread-divergent access patterns. Fixing it requires either:
+
+1. **Shared memory pool with K-dependent sizing** — highest potential but complex
+2. **Algorithmic changes to reduce pool accesses** — e.g., caching hot pool entries in registers
+3. **Warp-cooperative evaluation** — threads in a warp evaluate the same shape with the same bytecodes, but different leaf assignments cause different pool contents → different access patterns. Making this cooperative would require shared-memory merge of pools, which changes the algorithm fundamentally.

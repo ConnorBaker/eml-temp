@@ -6,6 +6,10 @@
 //!
 //! The kernel reports pool/intern overflow via a separate counter. The host
 //! checks this after each launch and returns an error if any threads overflowed.
+//!
+//! The batched launch mode processes all shapes for a given K in a single
+//! kernel launch, eliminating per-shape launch overhead and the partial-wave
+//! tail effect that wastes ~50% of GPU time on the last wave.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::Ptx;
@@ -13,7 +17,7 @@ use cudarc::nvrtc::Ptx;
 use crate::bytecode;
 use expr_dag::Base;
 
-/// Maximum hits per shape launch.
+/// Maximum hits per kernel launch.
 const MAX_HITS: usize = 1_048_576;
 
 /// Target IDs matching the kernel's Target enum.
@@ -51,7 +55,7 @@ pub fn gpu_search_rewrite_at_k(
 
     let num_leaves = (k + 1) / 2;
     let n = num_leaves as usize;
-    let num_shapes = catalan[n - 1];
+    let num_shapes = catalan[n - 1] as u32;
     let leaves = if is_binary {
         base.leaves()
     } else {
@@ -59,19 +63,24 @@ pub fn gpu_search_rewrite_at_k(
     };
     let num_types = leaves.len() as u64;
     let kernel_name = if is_binary {
-        "search_kernel_rewrite_binary"
+        "search_kernel_rewrite_binary_batched"
     } else {
-        "search_kernel_rewrite_unary"
+        "search_kernel_rewrite_unary_batched"
     };
-    let num_assignments = num_types.pow(num_leaves);
+    let assignments_per_shape = num_types.pow(num_leaves);
 
     eprintln!(
-        "  GPU-rewrite K={k}: {num_shapes} shapes x {num_assignments} assignments = {} trees",
-        num_shapes.saturating_mul(num_assignments)
+        "  GPU-rewrite K={k}: {num_shapes} shapes x {assignments_per_shape} assignments = {} trees",
+        (num_shapes as u64).saturating_mul(assignments_per_shape)
     );
 
-    // Compile all shapes to bytecode
+    // Compile all shapes to bytecode and pack contiguously
     let all_bytecodes = bytecode::compile_all_shapes(num_leaves, catalan);
+    let num_instrs = all_bytecodes.first().map_or(0, |bc| bc.len()) as u32;
+    let packed_bytecodes: Vec<u8> = all_bytecodes
+        .iter()
+        .flat_map(|bc| bc.iter().copied())
+        .collect();
 
     // Initialize CUDA
     let ctx = CudaContext::new(0).map_err(|e| format!("No CUDA device found: {e}"))?;
@@ -100,6 +109,11 @@ pub fn gpu_search_rewrite_at_k(
         .load_function(kernel_name)
         .map_err(|e| format!("Rewrite kernel function '{kernel_name}' not found: {e}"))?;
 
+    // Upload packed bytecodes
+    let d_bytecodes = stream
+        .memcpy_stod(&packed_bytecodes)
+        .map_err(|e| format!("Failed to upload packed bytecodes: {e}"))?;
+
     // Allocate output buffers
     let mut d_hit_ids: CudaSlice<u64> = stream
         .alloc_zeros(MAX_HITS)
@@ -111,13 +125,14 @@ pub fn gpu_search_rewrite_at_k(
         .alloc_zeros(1)
         .map_err(|e| format!("Failed to allocate overflow counter: {e}"))?;
 
-    // Grid size is constant across all shapes (depends only on num_assignments).
+    // Grid covers all shapes × all assignments in one launch.
     let block_size = 256u32;
-    let grid_size_u64 = (num_assignments + block_size as u64 - 1) / block_size as u64;
+    let total_threads = (num_shapes as u64) * assignments_per_shape;
+    let grid_size_u64 = (total_threads + block_size as u64 - 1) / block_size as u64;
     if grid_size_u64 > u32::MAX as u64 {
         return Err(format!(
             "Grid size {grid_size_u64} exceeds u32::MAX at K={k}. \
-             Too many assignments ({num_assignments}) for a single kernel launch."
+             Too many (shapes × assignments) for a single kernel launch."
         ));
     }
     let grid_size = grid_size_u64 as u32;
@@ -127,88 +142,74 @@ pub fn gpu_search_rewrite_at_k(
         shared_mem_bytes: 0,
     };
 
+    unsafe {
+        stream
+            .launch_builder(&func)
+            .arg(&d_bytecodes)
+            .arg(&num_instrs)
+            .arg(&(num_leaves as u32))
+            .arg(&num_shapes)
+            .arg(&assignments_per_shape)
+            .arg(&target_id)
+            .arg(&mut d_hit_ids)
+            .arg(&mut d_hit_count)
+            .arg(&mut d_overflow_count)
+            .launch(cfg)
+            .map_err(|e| format!("Batched rewrite kernel launch failed at K={k}: {e}"))?;
+    }
+
+    // Read back counters
+    let hit_count_host = stream
+        .memcpy_dtov(&d_hit_count)
+        .map_err(|e| format!("Failed to read hit count: {e}"))?;
+    let overflow_host = stream
+        .memcpy_dtov(&d_overflow_count)
+        .map_err(|e| format!("Failed to read overflow count: {e}"))?;
+
+    let count = hit_count_host[0] as usize;
+    let total_overflows = overflow_host[0] as u64;
+
+    if total_overflows > 0 {
+        eprintln!("  WARNING: {total_overflows} threads overflowed pool/intern tables at K={k}");
+    }
+
     let mut all_hits: Vec<(String, u32)> = Vec::new();
-    let mut total_overflows: u64 = 0;
 
-    for (shape_rank, bc) in all_bytecodes.iter().enumerate() {
-        let d_bytecode = stream
-            .memcpy_stod(bc.as_slice())
-            .map_err(|e| format!("Failed to upload bytecode for shape {shape_rank}: {e}"))?;
+    if count > 0 {
+        let actual_count = count.min(MAX_HITS);
+        let hit_ids_host = stream
+            .memcpy_dtov(&d_hit_ids)
+            .map_err(|e| format!("Failed to read hit IDs: {e}"))?;
 
-        // Reset counters
-        stream
-            .memset_zeros(&mut d_hit_count)
-            .map_err(|e| format!("Failed to reset hit counter: {e}"))?;
-        stream
-            .memset_zeros(&mut d_overflow_count)
-            .map_err(|e| format!("Failed to reset overflow counter: {e}"))?;
+        for &global_id in &hit_ids_host[..actual_count] {
+            let shape_rank = (global_id / assignments_per_shape) as u64;
+            let assign_id = global_id % assignments_per_shape;
 
-        unsafe {
-            stream
-                .launch_builder(&func)
-                .arg(&d_bytecode)
-                .arg(&(bc.len() as u32))
-                .arg(&(num_leaves as u32))
-                .arg(&num_assignments)
-                .arg(&target_id)
-                .arg(&mut d_hit_ids)
-                .arg(&mut d_hit_count)
-                .arg(&mut d_overflow_count)
-                .launch(cfg)
-                .map_err(|e| format!("Rewrite kernel launch failed for shape {shape_rank}: {e}"))?;
-        }
-
-        // Read back counters
-        let hit_count_host = stream
-            .memcpy_dtov(&d_hit_count)
-            .map_err(|e| format!("Failed to read hit count: {e}"))?;
-        let overflow_host = stream
-            .memcpy_dtov(&d_overflow_count)
-            .map_err(|e| format!("Failed to read overflow count: {e}"))?;
-
-        let count = hit_count_host[0] as usize;
-        let overflows = overflow_host[0] as u64;
-        total_overflows += overflows;
-
-        if overflows > 0 {
-            eprintln!(
-                "  WARNING: {overflows} threads overflowed pool/intern tables at shape {shape_rank}"
+            let mut leaf_arr = [0u8; 16];
+            let mut tmp = assign_id;
+            for i in (0..n).rev() {
+                leaf_arr[i] = (tmp % num_types) as u8;
+                tmp /= num_types;
+            }
+            let leaf_arr_vec: Vec<u8> = (0..n).map(|i| leaf_arr[i]).collect();
+            let mut off = 0;
+            let sexp = crate::format_tree_sexp_for_verify(
+                base,
+                &leaves,
+                num_leaves,
+                shape_rank,
+                &leaf_arr_vec,
+                &mut off,
+                catalan,
             );
+            eprintln!("  *** HIT (rewrite): K={k} {sexp}");
+            all_hits.push((sexp, k));
         }
 
-        if count > 0 {
-            let actual_count = count.min(MAX_HITS);
-            let hit_ids_host = stream
-                .memcpy_dtov(&d_hit_ids)
-                .map_err(|e| format!("Failed to read hit IDs: {e}"))?;
-
-            for &assign_id in &hit_ids_host[..actual_count] {
-                let mut leaf_arr = [0u8; 16];
-                let mut tmp = assign_id;
-                for i in (0..n).rev() {
-                    leaf_arr[i] = (tmp % num_types) as u8;
-                    tmp /= num_types;
-                }
-                let leaf_arr_vec: Vec<u8> = (0..n).map(|i| leaf_arr[i]).collect();
-                let mut off = 0;
-                let sexp = crate::format_tree_sexp_for_verify(
-                    base,
-                    &leaves,
-                    num_leaves,
-                    shape_rank as u64,
-                    &leaf_arr_vec,
-                    &mut off,
-                    catalan,
-                );
-                eprintln!("  *** HIT (rewrite): K={k} {sexp}");
-                all_hits.push((sexp, k));
-            }
-
-            if count > MAX_HITS {
-                eprintln!(
-                    "  WARNING: hit buffer overflow at shape {shape_rank}: {count} hits, only {MAX_HITS} recorded"
-                );
-            }
+        if count > MAX_HITS {
+            eprintln!(
+                "  WARNING: hit buffer overflow at K={k}: {count} hits, only {MAX_HITS} recorded"
+            );
         }
     }
 
