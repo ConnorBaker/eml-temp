@@ -25,12 +25,73 @@
  *    Once overflow is set, no intern table is written to (prevents
  *    poisoning cached lookups).
  *
- * 4. Mutual recursion (sym_mul ↔ sym_sub ↔ sym_add ↔ sym_recip)
- *    terminates because each call operates on node IDs allocated before
- *    the current call (children of existing pool nodes). Depth is bounded
- *    by POOL_SIZE.
+ * 4. Convention: State* s is always the first parameter.
  *
- * 5. Convention: State* s is always the first parameter.
+ * TERMINATION AND RECURSION BOUNDS:
+ *
+ * The normalization functions (sym_mul, sym_sub, sym_add, sym_recip) are
+ * mutually recursive. Termination is guaranteed by the following argument:
+ *
+ *   Pool IDs are assigned by alloc() in strictly increasing order. Every
+ *   node's children (stored in c1/c2) have lower IDs than the node itself.
+ *   Every recursive call in the sym_* functions operates on children of
+ *   existing pool nodes — never on newly allocated nodes. Specifically:
+ *
+ *   - sym_recip(MUL(a,b)): recurses on nc1(x), nc2(x) — children of x.
+ *   - sym_mul(RAT(-1), b): calls sym_sub(0, b) — original argument.
+ *   - sym_sub(0, LN(c)): calls sym_recip(nc1(b)) — child of b.
+ *   - sym_sub(SUB, SUB): calls sym_sub(nc2(b), nc2(a)) — children.
+ *   - sym_sub(LN, LN): calls sym_recip(nc1(b)) — child of b.
+ *   - sym_add(LN, LN): calls sym_mul(nc1(a), nc1(b)) — children.
+ *
+ *   The indirect chain sym_recip → sym_mul → sym_sub → sym_recip can
+ *   only reach sym_recip again via sym_sub(0, LN(c)) where c is a child
+ *   of a node returned by a previous sym_recip. The only way sym_recip
+ *   returns a LN node is when its input is RECIP(LN(c)), unwrapping to
+ *   LN(c). The subsequent sym_recip(c) then has pool_id(c) strictly less
+ *   than pool_id(RECIP(LN(c))). Therefore every chain of sym_recip calls
+ *   operates on strictly decreasing pool IDs.
+ *
+ *   Since pool IDs are non-negative integers, the recursion terminates.
+ *
+ * STACK DEPTH BOUND:
+ *
+ *   Between consecutive sym_recip calls in a recursive chain, at most 2
+ *   intermediate frames are added (sym_mul + sym_sub). So the maximum
+ *   stack depth is bounded by:
+ *
+ *     max_stack_frames <= 3 * pool_id_of_initial_arg <= 3 * POOL_SIZE
+ *
+ *   The host sets cudaLimitStackSize accordingly (see launch_rewrite.rs).
+ *   This bound is very conservative — actual recursion depth depends on
+ *   the depth of the expression tree in the pool, not its size.
+ *
+ * CONSTANT SIZING:
+ *
+ *   POOL_SIZE: No closed-form bound from K exists due to interning
+ *     (deduplication makes the number of allocated nodes input-dependent).
+ *     Fixed allocation: 3 (Undef, Rat(0), Rat(1)) + MAX_VARS + 2
+ *     (infinities) = 7 nodes. Per EML application: up to ~6 nodes in the
+ *     worst case (normalization cascade through sym_sub LN/LN case).
+ *     Empirically: POOL_SIZE=64 suffices through K=17, overflows at K=19;
+ *     POOL_SIZE=128 covers K=21 with headroom.
+ *
+ *   INTERN_CAP: Bounded above by POOL_SIZE (can't have more nodes of one
+ *     tag than total pool entries). Distribution across tags is
+ *     input-dependent; no tighter analytical bound exists.
+ *
+ *   NONE: Must satisfy POOL_SIZE < NONE. Used as sentinel for "not yet
+ *     allocated" in var_id, id_neginf, id_posinf.
+ *
+ *   RAT_CAP: Pre-seeded with {0, 1}. New rationals arise from
+ *     rat_arith (int8_t * int8_t, etc.). With only 0/1 as leaf rationals,
+ *     arithmetic produces at most {-1, 0, 1, 2} in practice.
+ *
+ *   MAX_VARS: 2 (x, y). Binary targets use both; unary targets use 1.
+ *
+ *   MAX_LEAVES: Determines array sizes for leaf_types[] and stack[].
+ *     A tree with K nodes has (K+1)/2 leaves. MAX_LEAVES=16 supports
+ *     K up to 2*16-1 = 31.
  */
 
 #include <cstdint>

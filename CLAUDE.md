@@ -10,7 +10,7 @@ environment (cargo, rustc, gcc).
 
 ```
 cargo build --release        # Build all crates
-cargo test                   # Run all tests
+cargo test                   # Run all tests (18 tests, ~15s)
 ```
 
 ## Tools
@@ -19,8 +19,9 @@ cargo test                   # Run all tests
 # Search for K-minimal trees
 cargo run --release -p tree-search -- search <max_k> <target> --base eml
 
-# Reduce a tree via egglog
-echo '<sexp>' | cargo run --release -p rewrite-tools -- reduce <rules.egg>
+# Reduce a tree via egglog (uses phase-separated schedule if arith ruleset present)
+echo '<sexp>' | cargo run --release -p rewrite-tools -- reduce \
+    --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg
 
 # Smoke test (egglog benchmark)
 cargo run --release -p rewrite-tools -- smoke <layer.egg> -t <targets.csv>
@@ -28,7 +29,7 @@ cargo run --release -p rewrite-tools -- smoke <layer.egg> -t <targets.csv>
 # Generate bench_c files and reductions.csv for a base (the full pipeline)
 cargo run --release -p tree-search -- generate \
     --base eml \
-    --rules bases/eml/reduce.egg \
+    --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg \
     --bench-dir bases/eml/bench_c \
     --reductions bases/eml/reductions.csv
 ```
@@ -42,6 +43,135 @@ delete `reductions.csv` first.
 ```
 nix develop --command -- bash survey/cpu/measure.sh          # CPU (writes survey/cpu/results.csv)
 nix develop .#cuda --command -- bash survey/gpu/measure.sh   # GPU (writes survey/gpu/results.csv)
+```
+
+## Profiling and benchmarking
+
+### perf (sampling profiler — what's slow NOW)
+
+```bash
+# Overview: hardware counters
+perf stat -e cycles,instructions,cache-references,cache-misses,branches,branch-misses \
+    cargo run --release -p tree-search -- search 17 mul
+
+# Detailed: sampling profile with call graph
+perf record -g --call-graph dwarf -F 499 -o /tmp/perf.data \
+    cargo run --release -p tree-search -- search 17 mul
+
+# Analysis: self-time by function
+perf report --no-children --stdio -i /tmp/perf.data --percent-limit 0.5
+
+# For source-level annotation, build with debug info:
+CARGO_PROFILE_RELEASE_DEBUG=2 cargo build --release -p tree-search
+```
+
+Key lessons from profiling this codebase:
+- perf stat first: check IPC (>2 = good), cache miss rate, branch misses
+- perf report --no-children: self-time matters more than inclusive time
+- SipHash (Rust default HashMap) was 78% of CPU in the search hot path — switching
+  to FxHash gave 2.5x; replacing HashMap with linear-scan arrays gave another 1.6x
+
+### gungraun (instruction-level analysis — WHERE to optimize)
+
+Requires: `cargo install gungraun-runner` (needs valgrind, provided by nix flake)
+
+```bash
+# Run benchmarks (measures exact instruction counts via callgrind)
+PATH="$HOME/.cargo/bin:$PATH" cargo bench -p tree-search
+
+# Detailed source annotation of a specific benchmark
+callgrind_annotate --auto=yes \
+    target/gungraun/tree-search/search_bench/hot_path/<bench>/callgrind.<bench>.out
+```
+
+gungraun provides deterministic, noise-free instruction counts. Use it to:
+1. **Identify optimization targets**: the annotation shows instruction count per
+   source line and per function, including library code (hashbrown, core::hash).
+2. **Verify optimizations worked**: re-run after changes, gungraun shows exact
+   percentage change per benchmark.
+3. **Detect regressions**: any commit that increases instruction count will show
+   as a regression in the gungraun output.
+
+Benchmarks are in `crates/search/benches/search_bench.rs`. Current baselines:
+- `bench_hot_path_match`: 3,587 instructions (K=17 tree, matching eval)
+- `bench_hot_path_nonmatch`: 2,188 instructions (K=9 tree, non-matching)
+- `bench_intern_8`: 1,875 instructions (8 intern calls)
+
+### ncu (GPU kernel profiling — CUDA bottleneck analysis)
+
+Requires: `nix develop .#cuda` (provides `nsight_compute` / `ncu`)
+
+```bash
+# Build the binary first
+CUDA_ARCH=sm_89 cargo build --release -p tree-search --features gpu
+
+# Profile a specific kernel launch. Use --launch-skip to skip small K
+# launches and capture a large one. For mul K=17, the first K=17 shape
+# starts at launch 626 (sum of shapes for K=1..15: 1+1+2+5+14+42+132+429).
+ncu --target-processes application-only \
+    --kernel-name-base function \
+    --kernel-name search_kernel_rewrite_binary \
+    --launch-skip 626 --launch-count 1 \
+    --set full \
+    -o /tmp/eml_mul_k17 \
+    target/release/tree-search search 17 mul --base eml --gpu
+
+# View summary with optimization recommendations
+ncu --import /tmp/eml_mul_k17.ncu-rep --details-all
+
+# Export raw metrics as CSV for programmatic analysis
+ncu --import /tmp/eml_mul_k17.ncu-rep --csv --page raw --print-fp > metrics.csv
+
+# Export per-section details as CSV
+ncu --import /tmp/eml_mul_k17.ncu-rep --csv --page details > details.csv
+```
+
+Key metrics to check:
+- `gpu__time_duration.sum`: kernel wall time
+- `l1tex__t_sector_hit_rate.pct`: L1 cache hit rate (local memory lives here)
+- `smsp__warps_eligible.avg.per_cycle_active`: warp scheduling efficiency
+- `launch__registers_per_thread`: register pressure
+- `launch__occupancy_limit_*`: what limits occupancy
+- `lmem__sectors_count`: local memory traffic (State struct spills)
+
+Known bottleneck (K=17 mul, sm_89): local memory access patterns. The ~1KB
+State struct spills to local memory; scattered pool[id] accesses cause
+uncoalesced loads (0.4/32 bytes per sector). Warp stalls on L1TEX scoreboard
+dominate (65% of stall time). Branch divergence from tag dispatch reduces
+active threads to ~14/32 per warp.
+
+### When to use which tool
+
+| Question | Tool |
+|----------|------|
+| What's the bottleneck function? | `perf record` + `perf report` |
+| Is this code cache-bound or compute-bound? | `perf stat` (check IPC, cache misses) |
+| How many instructions does this function take? | gungraun (`cargo bench`) |
+| Did this commit make the hot path slower? | gungraun (compare before/after) |
+| Where exactly in this function are cycles spent? | `callgrind_annotate` on gungraun output |
+| Is this optimization worth pursuing? | gungraun (measure instructions, calculate % of hot path) |
+| What's the GPU kernel bottleneck? | `ncu --set full` (check stalls, occupancy, memory) |
+| Is the GPU kernel memory or compute bound? | `ncu` Speed of Light section |
+| How efficient are GPU memory accesses? | `ncu` Memory Workload Analysis (sector utilization) |
+
+### Optimization history (search, mul K≤17)
+
+| Change | Wall clock | Speedup | How identified |
+|--------|-----------|---------|----------------|
+| Original | 24.3s | 1.0x | baseline |
+| + ExprDag reuse + stack leaves | 16.1s | 1.5x | allocation profiling |
+| + Undef early termination | 12.8s | 1.9x | domain knowledge |
+| + Hoisted leaf kinds | 12.4s | 2.0x | code review |
+| + Thread-local DAG (Rayon fold) | 12.0s | 2.0x | allocation profiling |
+| + FxHashMap (replace SipHash) | 4.87s | 5.0x | perf: 78% in SipHash |
+| + Linear-scan intern (replace HashMap) | 3.12s | 7.8x | gungraun: 58% in intern |
+
+### E-graph stats (reduce pipeline)
+
+Set `EGRAPH_STATS=1` to see e-graph size at each phase boundary:
+```bash
+echo '(EML (Var 0) (Var 1))' | EGRAPH_STATS=1 cargo run --release -p rewrite-tools -- reduce \
+    --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg
 ```
 
 ## Egglog reference
@@ -133,7 +263,51 @@ causes exponential growth. Fix: put collapse (Sub→EML) in `lower` and expansio
 **Unguarded `Log(Exp(x)) → x` causes false merges.** This is unsound on ℂ.
 `ln(exp(5i)) = 5i - 2πi ≠ 5i`. The e-graph will derive false equalities
 (e.g., `cos(x) = 1`). ALWAYS guard with `principal-strip` or use push/pop
-with scoped assertions.
+with scoped assertions. Similarly, `exp(ln(x)) = x` needs `(positive x)`.
+
+**`One = Exp($Zero)` causes cascading re-matches.** The rule
+`Exp($Zero) → One` (reduce_common.egg) merges One into an Exp e-class.
+Then `Div(One, Exp(x))` matches `Div(Exp(a), Exp(b))`, producing
+`Exp(Sub($Zero, x)) = Exp(Neg(x))`. Each new Exp node can pair with every
+other via `Mul(Exp,Exp)` → O(n²) matches. Fix: `:subsume` on `Div(Exp(a), Exp(b))`
+prevents re-matching (safe: Div nodes aren't preferred over collapsed Exp(Sub)).
+
+**`:subsume` affects extraction.** Subsumed e-nodes are skipped during cost
+computation. `Div(Exp(a), Exp(b)) :subsume` is safe because `Exp(Sub(a,b))`
+is always cheaper. BUT `Mul(Exp(a), Exp(b)) :subsume` is NOT safe — it hides
+`Mul(x,y)` from extraction when `x = Exp(Log(x))` (via lowering).
+
+**Div distribution cascades through lowering.** `Div(Sub(a,b), c) →
+Sub(Div(a,c), Div(b,c))` creates new Div nodes. Lowering converts each to
+`Exp(Sub(Log(...), Log(...)))`. The new Exp nodes create more Sub/Add nodes
+→ more Div targets → cascade. Fix: phase-separated scheduling.
+
+### Phase-separated scheduling (reduce pipeline)
+
+The reduce pipeline uses a 3-phase schedule (egglog_runner.rs) to prevent
+the arith→lower cascade:
+
+- **Phase 1** (5 iter): `arith` + `simplify` + `explore`. NO lowering.
+  Term-growing rules (Div distribution, 1/(b/a)) run here. NOTE: simplify
+  DOES create Exp/Log from EML expansion and hyp definitions — the key
+  invariant is that without lowering, arith's new Divs stay as Divs.
+
+- **Phase 2** (up to 10 iter, convergence): `lower` + `analysis` + `collapse`.
+  Converts arithmetic to Exp/Log. Runs until no updates.
+
+- **Phase 3** (3 iter): `simplify` + `collapse` + `explore`. NO lowering,
+  NO arith. The 3-iteration limit prevents superlinear e-graph growth
+  (measured: 113→499 at 3 iters vs 113→59K at 10 iters for a complex expr).
+
+**Ruleset assignment**: Rules that create new Div nodes from non-Div patterns
+go in `arith`. Everything else goes in `simplify`. The `collapse` ruleset has
+guarded log collapse (`(positive a)(positive b)`). The `explore` ruleset has
+bounded commutativity/associativity.
+
+**Guard policy**: `exp(ln(x))=x` guarded by `(positive x)`. `ln(exp(x))=x`
+guarded by `(principal-strip x)` in reduce_common.egg only. Log splitting
+(Log(Mul)→Add(Log,Log)) unguarded — sound for positive reals. Log collapse
+(reverse) guarded.
 
 **`im-pi-coeff` does not propagate through `Log` of complex values.** For
 `Log(z)` where `z` is not positive real, `Im(Log(z))/π = arg(z)/π` depends
@@ -159,12 +333,17 @@ github.com/VA00/SymbolicRegressionPackage:
 
 ### Workspace layout
 
-- `crates/dag/` — expr-dag library (ExprDag, normalization)
-- `crates/search/` — eml-search binary (K-minimal tree search)
-- `crates/tools/` — eml-tools binary with subcommands: reduce, smoke
-- `bases/eml/` — EML-specific data (layers/*.egg, search_results/, bench_c/, reduce.egg, targets.csv)
+- `crates/dag/` — expr-dag library (ExprDag normalization, egglog runner, cost models)
+- `crates/search/` — tree-search binary (K-minimal search, generate pipeline)
+  - `benches/search_bench.rs` — gungraun benchmarks for the search hot path
+- `crates/tools/` — rewrite-tools binary with subcommands: reduce, smoke
+- `bases/reduce_common.egg` — infrastructure rules (rulesets, analysis, lowering, guards)
+- `bases/reduce_herbie_safe.egg` — 130 Herbie-derived rewrite rules
+- `bases/eml/rules.egg` — EML-specific lowering (Sub(Exp,Log)↔EML)
+- `bases/eml/layers/` — layer files for smoke testing (NOT used by reduce pipeline)
+- `bases/experimental/` — prototypes (Lift stratification, delayed union) + FINDINGS.md
 - `survey/` — CPU/GPU measurement scripts and data
-- `flake.nix` — Nix dev environment (provides cargo, rustc, gcc)
+- `flake.nix` — Nix dev environment (cargo, rustc, gcc, valgrind, qcachegrind)
 
 ### Layers (in `bases/eml/layers/`)
 
