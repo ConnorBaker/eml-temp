@@ -216,10 +216,21 @@ throughput, 0.72 IPC) to compute-bound (95% throughput at much lower absolute
 bandwidth, 2.23 IPC). The halved State size eliminated enough L1 cache thrashing
 to move the bottleneck from memory to compute.
 
+## Overall progression (mul K=17, sm_89)
+
+| Commit | K=17 kernel | IPC | CPI | Compute% | Wall K≤17 | Wall K≤21 |
+|--------|-------------|-----|-----|----------|-----------|-----------|
+| Baseline | 402ms | 0.51 | 78.1 | 25% | ~4.8s | ~25s |
+| +Batched launch | 142ms | 0.55 | 75.0 | ~30% | 2.33s | 24.87s |
+| +Fat IDs | 140ms | 0.58 | 70.6 | ~32% | 1.77s | 24.48s |
+| +Packed node loads | 115ms | 0.72 | 56.6 | ~40% | 1.73s | 20.49s |
+| +Pool-scan intern | 68.8ms | 2.23 | 17.1 | ~65% | 1.63s | 13.28s |
+| +Pre-alloc inf, shift opt | — | — | — | — | 1.35s | 13.3s |
+| +Overflow fix, stack 1536 | 71.5ms | 2.97 | 13.3 | 74.5% | 1.14s | 14.3s |
+
 ## Remaining bottleneck: local memory access pattern
 
-The local memory utilization (0.4/32 bytes/sector) remains the dominant bottleneck (~48% estimated speedup per NCU). This is fundamentally caused by each thread maintaining its own expression pool with thread-divergent access patterns. Fixing it requires either:
-
-1. **Shared memory pool with K-dependent sizing** — highest potential but complex
-2. **Algorithmic changes to reduce pool accesses** — e.g., caching hot pool entries in registers
-3. **Warp-cooperative evaluation** — threads in a warp evaluate the same shape with the same bytecodes, but different leaf assignments cause different pool contents → different access patterns. Making this cooperative would require shared-memory merge of pools, which changes the algorithm fundamentally.
+The local memory utilization (1.1/32 bytes/sector for loads) is still suboptimal.
+However, with compute throughput at 74.5% and IPC at 2.97, the kernel is now
+**compute-bound** rather than memory-bound. Further memory improvements would
+require reducing compute to match.
