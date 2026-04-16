@@ -127,6 +127,50 @@ Move the per-thread pool into shared memory to eliminate local memory scatter en
 
 Viable if POOL_SIZE is reduced (e.g., 64 → 24KB per block at 128 threads), but requires K-dependent sizing.
 
+## Optimization 3: Packed node loads (uint32_t instead of byte loads)
+
+### Approach
+
+The CUDA compiler generates separate `ld.local.u8` instructions for each field access
+(`nc1`, `nc2`, `nrat`, `ntag`), even when accessing multiple fields of the same pool
+entry. PTX analysis showed 1,074 separate byte loads with NO common subexpression
+elimination — the same address was loaded 4-5 times in some functions.
+
+Replace all field-level byte accessors with a single `load_node()` that reads the
+entire 4-byte Node as a `uint32_t` in one `ld.local.u32` instruction. Fields are
+extracted via register shifts and masks (free). Similarly, `store_node()` writes a
+packed uint32_t instead of 4 separate byte stores.
+
+Helper functions `child1_fat(s, parent_pnode)` and `child2_fat(s, parent_pnode)` combine
+child index extraction (from the pre-loaded parent) with child tag lookup into a single
+pool read, replacing the previous 2-read pattern (nc1 + pool_to_fat).
+
+### Why it works
+
+- **Fewer loads**: 1 `ld.local.u32` instead of 3-4 `ld.local.u8` per node access
+- **Better sector utilization**: each 4-byte load utilizes 4/32 bytes per sector
+  (vs 1/32 for byte loads) — 4x more efficient per transaction
+- **CSE-friendly**: the uint32_t value lives in a register, so the compiler can
+  naturally reuse it across multiple field extractions
+- **Fewer total transactions**: pre-loading the parent node and extracting children
+  from registers eliminates redundant loads across branches
+
+### Results (K=17 mul, batched + fat IDs + packed nodes)
+
+| Metric | Previous | +Packed Nodes | Change |
+|--------|---------|---------------|--------|
+| Duration (K=17, all shapes) | 140ms | 115ms | **-18%** |
+| IPC Active | 0.58 | 0.72 | **+24%** |
+| CPI | 70.6 | 56.6 | **-20%** |
+| Local load utilization | 0.4/32 | 0.5/32 | +25% |
+| Local store utilization | 0.4/32 | 0.7/32 | +75% |
+| Registers/thread | 34 | 40 | +6 (more data in registers) |
+| Wall-clock (K≤17) | 1.77s | 1.73s | -2% |
+| Wall-clock (K≤21) | 24.48s | 20.49s | **-16%** |
+
+K=21 benefits more than K=17 because deeper trees do more normalization
+(more pool reads per thread), amplifying the savings from packed loads.
+
 ## Remaining bottleneck: local memory access pattern
 
 The local memory utilization (0.4/32 bytes/sector) remains the dominant bottleneck (~48% estimated speedup per NCU). This is fundamentally caused by each thread maintaining its own expression pool with thread-divergent access patterns. Fixing it requires either:

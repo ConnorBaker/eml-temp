@@ -180,6 +180,12 @@ static constexpr FatID FAT_RAT_ZERO = (static_cast<uint16_t>(static_cast<uint8_t
 static constexpr FatID FAT_RAT_ONE  = (static_cast<uint16_t>(static_cast<uint8_t>(Tag::RAT)) << 8) | 2;
 
 // --- Node layout ---
+//
+// Node is exactly 4 bytes. All pool reads use load_node() which reads the
+// entire Node as a single uint32_t (ld.local.u32), then extracts fields via
+// shifts and masks. This replaces 3-4 separate byte loads (ld.local.u8) that
+// the compiler generates for individual field accesses, improving local memory
+// sector utilization from 1/32 to 4/32 bytes per transaction.
 
 struct Node {
     Tag     tag;
@@ -187,6 +193,23 @@ struct Node {
     uint8_t c2;
     uint8_t _pad;
 };
+
+static_assert(sizeof(Node) == 4, "Node must be exactly 4 bytes for packed uint32_t loads");
+
+// Packed node: a Node loaded as a single uint32_t register.
+// Layout (little-endian): tag[7:0] | c1[15:8] | c2[23:16] | pad[31:24]
+using PNode = uint32_t;
+
+// Extract fields from a packed node (all register ops, no memory access).
+[[nodiscard]] __attribute__((const)) __device__ Tag     pn_tag(PNode n) { return static_cast<Tag>(n & 0xFF); }
+[[nodiscard]] __attribute__((const)) __device__ uint8_t pn_c1(PNode n)  { return static_cast<uint8_t>((n >> 8) & 0xFF); }
+[[nodiscard]] __attribute__((const)) __device__ uint8_t pn_c2(PNode n)  { return static_cast<uint8_t>((n >> 16) & 0xFF); }
+[[nodiscard]] __attribute__((const)) __device__ int8_t  pn_rat(PNode n) { return static_cast<int8_t>((n >> 8) & 0xFF); }
+
+// Construct a FatID from a packed node (register-only, no memory access).
+[[nodiscard]] __attribute__((const)) __device__ FatID pn_to_fat(PNode n, uint8_t idx) {
+    return make_fat(pn_tag(n), idx);
+}
 
 // --- Intern tables ---
 
@@ -226,24 +249,48 @@ struct State {
     uint8_t n_rat;
 };
 
-// --- Pool accessors (for child lookups — read pool index, construct FatID) ---
+// --- Packed node load/store (requires State, defined after State struct) ---
+
+// Load a pool entry as a single 32-bit word (1 ld.local.u32 instead of 3-4 ld.local.u8).
+[[nodiscard]] __device__ PNode load_node(const State& s, uint8_t idx) {
+    return *reinterpret_cast<const uint32_t*>(&s.pool[idx]);
+}
+
+// Write a pool entry as a single 32-bit word.
+__device__ void store_node(State* s, uint8_t idx, Tag tag, int8_t c1, uint8_t c2) {
+    *reinterpret_cast<uint32_t*>(&s->pool[idx]) =
+        static_cast<uint32_t>(static_cast<uint8_t>(tag)) |
+        (static_cast<uint32_t>(static_cast<uint8_t>(c1)) << 8) |
+        (static_cast<uint32_t>(c2) << 16);
+}
+
+// Load a child node and construct its FatID in one pool read.
+// Replaces the 2-read pattern: nc1(*s,xi) → child_idx, then pool_to_fat(*s, child_idx).
+[[nodiscard]] __device__ FatID child1_fat(const State& s, PNode parent) {
+    uint8_t ci = pn_c1(parent);
+    PNode child = load_node(s, ci);
+    return pn_to_fat(child, ci);
+}
+
+[[nodiscard]] __device__ FatID child2_fat(const State& s, PNode parent) {
+    uint8_t ci = pn_c2(parent);
+    PNode child = load_node(s, ci);
+    return pn_to_fat(child, ci);
+}
+
+// --- Legacy pool accessors ---
 
 [[nodiscard]] __attribute__((pure)) __device__ Tag     ntag(const State& s, uint8_t id) { return s.pool[id].tag; }
 [[nodiscard]] __attribute__((pure)) __device__ uint8_t nc1(const State& s, uint8_t id)  { return static_cast<uint8_t>(s.pool[id].c1); }
 [[nodiscard]] __attribute__((pure)) __device__ uint8_t nc2(const State& s, uint8_t id)  { return s.pool[id].c2; }
 [[nodiscard]] __attribute__((pure)) __device__ int8_t  nrat(const State& s, uint8_t id) { return s.pool[id].c1; }
 
-// Read a child's pool index and construct its FatID (reads tag from pool).
-[[nodiscard]] __device__ FatID pool_to_fat(const State& s, uint8_t idx) {
-    return make_fat(s.pool[idx].tag, idx);
-}
-
 // --- Initialization ---
 
 __device__ void init_state(State* s) {
-    s->pool[0] = {Tag::UNDEF, 0, 0, 0};
-    s->pool[1] = {Tag::RAT,   0, 0, 0};
-    s->pool[2] = {Tag::RAT,   1, 0, 0};
+    store_node(s, 0, Tag::UNDEF, 0, 0);
+    store_node(s, 1, Tag::RAT,   0, 0);
+    store_node(s, 2, Tag::RAT,   1, 0);
     s->pool_size = 3;
     s->overflow = false;
 
@@ -269,7 +316,7 @@ __device__ void init_state(State* s) {
 [[nodiscard]] __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
     if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
     uint8_t id = s->pool_size++;
-    s->pool[id] = {tag, c1, c2, 0};
+    store_node(s, id, tag, c1, c2);
     return id;
 }
 
@@ -392,8 +439,14 @@ template <Tag tag_val, bool canon>
     if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
     if (t == Tag::NEGINF) return FAT_RAT_ZERO;
     if (t == Tag::POSINF) return get_posinf(s);
-    if (t == Tag::LN) return pool_to_fat(*s, nc1(*s, xi));
-    if (t == Tag::RAT && nrat(*s, xi) == 0) return FAT_RAT_ONE;
+    if (t == Tag::LN) {
+        PNode nx = load_node(*s, xi);
+        return child1_fat(*s, nx);
+    }
+    if (t == Tag::RAT) {
+        PNode nx = load_node(*s, xi);
+        if (pn_rat(nx) == 0) return FAT_RAT_ONE;
+    }
     return intern_exp(s, xi);
 }
 
@@ -405,9 +458,13 @@ template <Tag tag_val, bool canon>
     if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
     if (t == Tag::NEGINF) [[unlikely]] return FAT_UNDEF;
     if (t == Tag::POSINF) return get_posinf(s);
-    if (t == Tag::EXP) return pool_to_fat(*s, nc1(*s, xi));
+    if (t == Tag::EXP) {
+        PNode nx = load_node(*s, xi);
+        return child1_fat(*s, nx);
+    }
     if (t == Tag::RAT) {
-        int8_t v = nrat(*s, xi);
+        PNode nx = load_node(*s, xi);
+        int8_t v = pn_rat(nx);
         if (v == 1) return FAT_RAT_ZERO;
         if (v == 0) return get_neginf(s);
         if (v < 0) [[unlikely]] return FAT_UNDEF;
@@ -422,15 +479,20 @@ template <Tag tag_val, bool canon>
     uint8_t xi = fat_idx(x);
     if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
     if (t == Tag::NEGINF || t == Tag::POSINF) return FAT_RAT_ZERO;
-    if (t == Tag::RECIP) return pool_to_fat(*s, nc1(*s, xi));
+    if (t == Tag::RECIP) {
+        PNode nx = load_node(*s, xi);
+        return child1_fat(*s, nx);
+    }
     if (t == Tag::RAT) {
-        int8_t v = nrat(*s, xi);
+        PNode nx = load_node(*s, xi);
+        int8_t v = pn_rat(nx);
         if (v == 1 || v == -1) return x;
         if (v == 0) [[unlikely]] return FAT_UNDEF;
     }
     if (t == Tag::MUL) {
-        FatID ra = sym_recip(s, pool_to_fat(*s, nc1(*s, xi)));
-        FatID rb = sym_recip(s, pool_to_fat(*s, nc2(*s, xi)));
+        PNode nx = load_node(*s, xi);
+        FatID ra = sym_recip(s, child1_fat(*s, nx));
+        FatID rb = sym_recip(s, child2_fat(*s, nx));
         return sym_mul(s, ra, rb);
     }
     return intern_recip(s, xi);
@@ -441,8 +503,6 @@ template <Tag tag_val, bool canon>
 [[nodiscard]] __device__ FatID sym_mul(State* s, FatID a, FatID b) {
     Tag ta = fat_tag(a);
     Tag tb = fat_tag(b);
-    uint8_t ai = fat_idx(a);
-    uint8_t bi = fat_idx(b);
 
     if (is_undef(ta) || is_undef(tb)) [[unlikely]] return FAT_UNDEF;
 
@@ -452,15 +512,22 @@ template <Tag tag_val, bool canon>
         return get_neginf(s);
     }
 
+    // Pre-load both nodes for the finite cases that need children.
+    // Single ld.local.u32 each; fields extracted via register shifts.
+    uint8_t ai = fat_idx(a);
+    uint8_t bi = fat_idx(b);
+    PNode na = load_node(*s, ai);
+    PNode nb = load_node(*s, bi);
+
     if (ta == Tag::RAT && tb == Tag::RAT)
-        return rat_arith(s, static_cast<int>(nrat(*s, ai)) * static_cast<int>(nrat(*s, bi)));
+        return rat_arith(s, static_cast<int>(pn_rat(na)) * static_cast<int>(pn_rat(nb)));
     if (a == FAT_RAT_ONE) return b;
     if (b == FAT_RAT_ONE) return a;
     if (a == FAT_RAT_ZERO || b == FAT_RAT_ZERO) return FAT_RAT_ZERO;
-    if (ta == Tag::RAT && nrat(*s, ai) == -1) return sym_sub(s, FAT_RAT_ZERO, b);
-    if (tb == Tag::RAT && nrat(*s, bi) == -1) return sym_sub(s, FAT_RAT_ZERO, a);
-    if (ta == Tag::RECIP && nc1(*s, ai) == bi) return FAT_RAT_ONE;
-    if (tb == Tag::RECIP && nc1(*s, bi) == ai) return FAT_RAT_ONE;
+    if (ta == Tag::RAT && pn_rat(na) == -1) return sym_sub(s, FAT_RAT_ZERO, b);
+    if (tb == Tag::RAT && pn_rat(nb) == -1) return sym_sub(s, FAT_RAT_ZERO, a);
+    if (ta == Tag::RECIP && pn_c1(na) == bi) return FAT_RAT_ONE;
+    if (tb == Tag::RECIP && pn_c1(nb) == ai) return FAT_RAT_ONE;
     return intern_mul(s, a, b);
 }
 
@@ -469,8 +536,6 @@ template <Tag tag_val, bool canon>
 [[nodiscard]] __device__ FatID sym_sub(State* s, FatID a, FatID b) {
     Tag ta = fat_tag(a);
     Tag tb = fat_tag(b);
-    uint8_t ai = fat_idx(a);
-    uint8_t bi = fat_idx(b);
 
     if (is_undef(ta) || is_undef(tb)) [[unlikely]] return FAT_UNDEF;
 
@@ -484,33 +549,40 @@ template <Tag tag_val, bool canon>
 
     if (a == b) return FAT_RAT_ZERO;
 
+    // Pre-load both nodes. All nc1/nc2/nrat accesses below use register
+    // extractions from na/nb instead of separate byte loads.
+    uint8_t ai = fat_idx(a);
+    uint8_t bi = fat_idx(b);
+    PNode na = load_node(*s, ai);
+    PNode nb = load_node(*s, bi);
+
     if (ta == Tag::RAT && tb == Tag::RAT)
-        return rat_arith(s, static_cast<int>(nrat(*s, ai)) - static_cast<int>(nrat(*s, bi)));
+        return rat_arith(s, static_cast<int>(pn_rat(na)) - static_cast<int>(pn_rat(nb)));
 
     if (b == FAT_RAT_ZERO) return a;
 
     if (a == FAT_RAT_ZERO) {
         if (tb == Tag::LN) {
-            FatID r = sym_recip(s, pool_to_fat(*s, nc1(*s, bi)));
+            FatID r = sym_recip(s, child1_fat(*s, nb));
             return sym_ln(s, r);
         }
-        if (tb == Tag::SUB && nc1(*s, bi) == ID_RAT_ZERO)
-            return pool_to_fat(*s, nc2(*s, bi));
+        if (tb == Tag::SUB && pn_c1(nb) == ID_RAT_ZERO)
+            return child2_fat(*s, nb);
     }
 
-    if (tb == Tag::SUB && nc1(*s, bi) == ID_RAT_ZERO)
-        return sym_add(s, a, pool_to_fat(*s, nc2(*s, bi)));
+    if (tb == Tag::SUB && pn_c1(nb) == ID_RAT_ZERO)
+        return sym_add(s, a, child2_fat(*s, nb));
 
-    if (tb == Tag::SUB && ai == nc1(*s, bi))
-        return pool_to_fat(*s, nc2(*s, bi));
-    if (ta == Tag::SUB && nc1(*s, ai) == bi)
-        return sym_sub(s, FAT_RAT_ZERO, pool_to_fat(*s, nc2(*s, ai)));
-    if (ta == Tag::SUB && tb == Tag::SUB && nc1(*s, ai) == nc1(*s, bi))
-        return sym_sub(s, pool_to_fat(*s, nc2(*s, bi)), pool_to_fat(*s, nc2(*s, ai)));
+    if (tb == Tag::SUB && ai == pn_c1(nb))
+        return child2_fat(*s, nb);
+    if (ta == Tag::SUB && pn_c1(na) == bi)
+        return sym_sub(s, FAT_RAT_ZERO, child2_fat(*s, na));
+    if (ta == Tag::SUB && tb == Tag::SUB && pn_c1(na) == pn_c1(nb))
+        return sym_sub(s, child2_fat(*s, nb), child2_fat(*s, na));
 
     if (ta == Tag::LN && tb == Tag::LN) {
-        FatID r = sym_recip(s, pool_to_fat(*s, nc1(*s, bi)));
-        FatID p = sym_mul(s, pool_to_fat(*s, nc1(*s, ai)), r);
+        FatID r = sym_recip(s, child1_fat(*s, nb));
+        FatID p = sym_mul(s, child1_fat(*s, na), r);
         return sym_ln(s, p);
     }
 
@@ -522,8 +594,6 @@ template <Tag tag_val, bool canon>
 [[nodiscard]] __device__ FatID sym_add(State* s, FatID a, FatID b) {
     Tag ta = fat_tag(a);
     Tag tb = fat_tag(b);
-    uint8_t ai = fat_idx(a);
-    uint8_t bi = fat_idx(b);
 
     if (is_undef(ta) || is_undef(tb)) [[unlikely]] return FAT_UNDEF;
 
@@ -534,13 +604,18 @@ template <Tag tag_val, bool canon>
         return get_neginf(s);
     }
 
+    uint8_t ai = fat_idx(a);
+    uint8_t bi = fat_idx(b);
+    PNode na = load_node(*s, ai);
+    PNode nb = load_node(*s, bi);
+
     if (ta == Tag::RAT && tb == Tag::RAT)
-        return rat_arith(s, static_cast<int>(nrat(*s, ai)) + static_cast<int>(nrat(*s, bi)));
+        return rat_arith(s, static_cast<int>(pn_rat(na)) + static_cast<int>(pn_rat(nb)));
     if (a == FAT_RAT_ZERO) return b;
     if (b == FAT_RAT_ZERO) return a;
 
     if (ta == Tag::LN && tb == Tag::LN) {
-        FatID p = sym_mul(s, pool_to_fat(*s, nc1(*s, ai)), pool_to_fat(*s, nc1(*s, bi)));
+        FatID p = sym_mul(s, child1_fat(*s, na), child1_fat(*s, nb));
         return sym_ln(s, p);
     }
 
