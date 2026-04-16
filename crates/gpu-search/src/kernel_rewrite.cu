@@ -22,7 +22,7 @@
  * 3. Overflow is observable. If any thread exhausts its pool (POOL_SIZE
  *    entries), it sets an overflow flag, stops producing hits, and
  *    increments a global atomic counter. The host reads this and errors.
- *    Once overflow is set, alloc() refuses to write new entries.
+ *    Once overflow is set, intern() refuses to allocate new entries.
  *
  * 4. Convention: State* s is always the first parameter.
  *
@@ -44,7 +44,7 @@
  * The normalization functions (sym_mul, sym_sub, sym_add, sym_recip) are
  * mutually recursive. Termination is guaranteed by the following argument:
  *
- *   Pool IDs are assigned by alloc() in strictly increasing order. Every
+ *   Pool IDs are assigned by intern() in strictly increasing order. Every
  *   node's children (stored in c1/c2) have lower IDs than the node itself.
  *   Every recursive call in the sym_* functions operates on children of
  *   existing pool nodes — never on newly allocated nodes. Specifically:
@@ -260,25 +260,15 @@ __forceinline__ __device__ void init_state(State* s) {
 // a single uint32_t comparison per entry.
 // This replaces 6 separate intern table structs (486B), halving State size.
 
-[[nodiscard]] __forceinline__ __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
-    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return UNDEF.idx(); }
-    uint8_t id = s->pool_size++;
-    s->pool[id] = {tag, c1, c2};
-    return id;
-}
-
 // Core intern: scan pool for exact match, allocate if not found.
 // Enforces both per-tag (INTERN_CAP) and global (POOL_SIZE) limits.
-// The per-tag count is computed on-the-fly during the scan (free — the
-// tag byte is already loaded as part of the uint32_t comparison).
 [[nodiscard]] __forceinline__ __device__ FatID intern(State* s, Tag tag, int8_t c1, uint8_t c2) {
     Node target{tag, c1, c2};
-    uint8_t tag_byte = static_cast<uint8_t>(tag);
-    int tag_count = 0;
-    for (int i = 0; i < s->pool_size; i++) {
+    uint8_t tag_count = 0;
+    for (uint8_t i = 0; i < s->pool_size; i++) {
         Node n = s->pool[i];
-        if (n == target) return n.to_fat(static_cast<uint8_t>(i));
-        if (static_cast<uint8_t>(n.tag()) == tag_byte) tag_count++;
+        if (n == target) return n.to_fat(i);
+        if (n.tag() == tag) tag_count++;
     }
     if (tag_count >= INTERN_CAP || s->pool_size >= POOL_SIZE) [[unlikely]] {
         s->overflow = true;
