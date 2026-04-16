@@ -403,13 +403,13 @@ struct Decision {
     FatID saved;        // CALL: captured variable in the continuation.
 };
 
-[[nodiscard]] __forceinline__ __device__ Decision done(FatID v) {
+[[nodiscard]] __forceinline__ constexpr Decision done(FatID v) {
     return {Decision::DONE, v, {}, {}, 0, {}};
 }
-[[nodiscard]] __forceinline__ __device__ Decision tail(Alg a, FatID x, FatID y = {}) {
+[[nodiscard]] __forceinline__ constexpr Decision tail(Alg a, FatID x, FatID y = {}) {
     return {Decision::TAIL, x, y, a, 0, {}};
 }
-[[nodiscard]] __forceinline__ __device__ Decision call(Alg a, FatID x, uint8_t k, FatID saved, FatID y = {}) {
+[[nodiscard]] __forceinline__ constexpr Decision call(Alg a, FatID x, uint8_t k, FatID saved, FatID y = {}) {
     return {Decision::CALL, x, y, a, k, saved};
 }
 
