@@ -155,14 +155,19 @@ enum class Tag : uint8_t {
 // The uint16_t backing guarantees a single compare in ALL contexts.
 
 struct FatID {
-    uint16_t bits;
+    // Union gives us both named field access (idx, tag) and a packed
+    // word (bits) for single-instruction comparison. The uint16_t
+    // backing is required because nvcc does not optimize separate-field
+    // operator== into a single compare in complex control flow.
+    union {
+        struct { uint8_t idx; uint8_t _tag; };  // little-endian: idx at low byte
+        uint16_t bits;
+    };
 
     FatID() = default;
-    constexpr FatID(Tag t, uint8_t i)
-        : bits(static_cast<uint16_t>(static_cast<uint8_t>(t)) << 8 | i) {}
+    constexpr FatID(Tag t, uint8_t i) : idx(i), _tag(static_cast<uint8_t>(t)) {}
 
-    constexpr Tag     tag() const { return static_cast<Tag>(bits >> 8); }
-    constexpr uint8_t idx() const { return static_cast<uint8_t>(bits); }
+    constexpr Tag tag() const { return static_cast<Tag>(_tag); }
 
     constexpr bool operator==(FatID o) const { return bits == o.bits; }
     constexpr bool operator!=(FatID o) const { return bits != o.bits; }
@@ -248,7 +253,7 @@ __forceinline__ __device__ void init_state(State* s) {
 // This replaces 6 separate intern table structs (486B), halving State size.
 
 [[nodiscard]] __forceinline__ __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
-    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return UNDEF.idx(); }
+    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return UNDEF.idx; }
     uint8_t id = s->pool_size++;
     s->pool[id] = {tag, c1, c2};
     return id;
@@ -298,17 +303,17 @@ __forceinline__ __device__ void init_state(State* s) {
     return intern(s, Tag::RECIP, static_cast<int8_t>(child_idx), 0);
 }
 [[nodiscard]] __forceinline__ __device__ FatID intern_sub(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx(), c2i = c2.idx();
+    uint8_t c1i = c1.idx, c2i = c2.idx;
     return intern(s, Tag::SUB, static_cast<int8_t>(c1i), c2i);
 }
 [[nodiscard]] __forceinline__ __device__ FatID intern_add(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx(), c2i = c2.idx();
+    uint8_t c1i = c1.idx, c2i = c2.idx;
     uint8_t lo = (c1i < c2i) ? c1i : c2i;
     uint8_t hi = (c1i < c2i) ? c2i : c1i;
     return intern(s, Tag::ADD, static_cast<int8_t>(lo), hi);
 }
 [[nodiscard]] __forceinline__ __device__ FatID intern_mul(State* s, FatID c1, FatID c2) {
-    uint8_t c1i = c1.idx(), c2i = c2.idx();
+    uint8_t c1i = c1.idx, c2i = c2.idx;
     uint8_t lo = (c1i < c2i) ? c1i : c2i;
     uint8_t hi = (c1i < c2i) ? c2i : c1i;
     return intern(s, Tag::MUL, static_cast<int8_t>(lo), hi);
@@ -414,7 +419,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx();
+    uint8_t xi = x.idx;
     if (is_undef(t)) [[unlikely]] return UNDEF;
     if (t == Tag::NEGINF) [[unlikely]] return UNDEF;
     if (t == Tag::POSINF) return POSINF;
@@ -434,7 +439,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx();
+    uint8_t xi = x.idx;
     if (is_undef(t)) [[unlikely]] return UNDEF;
     if (t == Tag::NEGINF) return RAT_ZERO;
     if (t == Tag::POSINF) return POSINF;
@@ -457,7 +462,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ Decision recip_alg(State* s, FatID x) {
     Tag t = x.tag();
-    uint8_t xi = x.idx();
+    uint8_t xi = x.idx;
     if (is_undef(t)) [[unlikely]] return done(UNDEF);
     if (t == Tag::NEGINF || t == Tag::POSINF) return done(RAT_ZERO);
     if (t == Tag::RECIP) {
@@ -488,7 +493,7 @@ struct Frame { uint8_t k; FatID saved; };
         if (ta == Tag::POSINF || tb == Tag::POSINF) return done(POSINF);
         return done(NEGINF);
     }
-    uint8_t ai = a.idx(), bi = b.idx();
+    uint8_t ai = a.idx, bi = b.idx;
     Node na = s->pool[ai], nb = s->pool[bi];
     if (ta == Tag::RAT && tb == Tag::RAT)
         return done(rat_arith(s, static_cast<int>(na.rat()) * static_cast<int>(nb.rat())));
@@ -513,7 +518,7 @@ struct Frame { uint8_t k; FatID saved; };
         return done(NEGINF);
     }
     if (a == b) return done(RAT_ZERO);
-    uint8_t ai = a.idx(), bi = b.idx();
+    uint8_t ai = a.idx, bi = b.idx;
     Node na = s->pool[ai], nb = s->pool[bi];
     if (ta == Tag::RAT && tb == Tag::RAT)
         return done(rat_arith(s, static_cast<int>(na.rat()) - static_cast<int>(nb.rat())));
@@ -523,10 +528,10 @@ struct Frame { uint8_t k; FatID saved; };
             // sub(0, ln(c)) → ln(recip(c))
             return call(Alg::RECIP, child1_fat(*s, nb), K_LN, {});
         }
-        if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx())
+        if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx)
             return done(child2_fat(*s, nb));
     }
-    if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx())
+    if (tb == Tag::SUB && nb.c1()== RAT_ZERO.idx)
         return tail(Alg::ADD, a, child2_fat(*s, nb));
     if (tb == Tag::SUB && ai == nb.c1())
         return done(child2_fat(*s, nb));
@@ -552,7 +557,7 @@ struct Frame { uint8_t k; FatID saved; };
         if (ta == Tag::POSINF || tb == Tag::POSINF) return done(POSINF);
         return done(NEGINF);
     }
-    uint8_t ai = a.idx(), bi = b.idx();
+    uint8_t ai = a.idx, bi = b.idx;
     Node na = s->pool[ai], nb = s->pool[bi];
     if (ta == Tag::RAT && tb == Tag::RAT)
         return done(rat_arith(s, static_cast<int>(na.rat()) + static_cast<int>(nb.rat())));
