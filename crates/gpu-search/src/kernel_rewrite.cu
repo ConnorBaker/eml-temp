@@ -361,7 +361,10 @@ __device__ void init_state(State* s) {
 
 // --- sym_exp ---
 
-[[nodiscard]] __device__ FatID sym_exp(State* s, FatID x) {
+// sym_exp and sym_ln are not part of the mutual recursion cycle
+// (sym_mul ↔ sym_sub ↔ sym_recip ↔ sym_add). Force-inlining them
+// eliminates 2 function calls per EML application in the hot loop.
+[[nodiscard]] __forceinline__ __device__ FatID sym_exp(State* s, FatID x) {
     Tag t = fat_tag(x);
     uint8_t xi = fat_idx(x);
     if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
@@ -380,7 +383,7 @@ __device__ void init_state(State* s) {
 
 // --- sym_ln ---
 
-[[nodiscard]] __device__ FatID sym_ln(State* s, FatID x) {
+[[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
     Tag t = fat_tag(x);
     uint8_t xi = fat_idx(x);
     if (is_undef(t)) [[unlikely]] return FAT_UNDEF;
