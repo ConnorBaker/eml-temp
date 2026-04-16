@@ -16,9 +16,9 @@ use expr_dag::Base;
 /// Maximum hits per shape launch.
 const MAX_HITS: usize = 1_048_576;
 
-/// Target IDs matching the kernel's build_target() switch.
+/// Target IDs matching the kernel's Target enum.
 /// Must stay in sync with kernel_rewrite.cu.
-fn target_name_to_id(name: &str) -> Option<i32> {
+fn target_name_to_id(name: &str) -> Option<u32> {
     match name {
         "exp" => Some(0),
         "ln" => Some(1),
@@ -58,6 +58,11 @@ pub fn gpu_search_rewrite_at_k(
         base.unary_leaves()
     };
     let num_types = leaves.len() as u64;
+    let kernel_name = if is_binary {
+        "search_kernel_rewrite_binary"
+    } else {
+        "search_kernel_rewrite_unary"
+    };
     let num_assignments = num_types.pow(num_leaves);
 
     eprintln!(
@@ -70,6 +75,17 @@ pub fn gpu_search_rewrite_at_k(
 
     // Initialize CUDA
     let ctx = CudaContext::new(0).map_err(|e| format!("No CUDA device found: {e}"))?;
+
+    // Increase per-thread stack size for deep sym_recip ↔ sym_mul recursion.
+    // Default is 1024 bytes; larger State structs need more stack per frame.
+    unsafe {
+        use cudarc::driver::sys::{CUlimit::CU_LIMIT_STACK_SIZE, cuCtxSetLimit};
+        let result = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 2048);
+        if result != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
+            return Err(format!("Failed to set CUDA stack size: {result:?}"));
+        }
+    }
+
     let stream = ctx.default_stream();
 
     // Load PTX
@@ -81,8 +97,8 @@ pub fn gpu_search_rewrite_at_k(
         .load_module(ptx)
         .map_err(|e| format!("Failed to load rewrite kernel PTX: {e}"))?;
     let func = module
-        .load_function("search_kernel_rewrite")
-        .map_err(|e| format!("Rewrite kernel function not found: {e}"))?;
+        .load_function(kernel_name)
+        .map_err(|e| format!("Rewrite kernel function '{kernel_name}' not found: {e}"))?;
 
     // Allocate output buffers
     let mut d_hit_ids: CudaSlice<u64> = stream
@@ -131,9 +147,8 @@ pub fn gpu_search_rewrite_at_k(
             stream
                 .launch_builder(&func)
                 .arg(&d_bytecode)
-                .arg(&(bc.len() as i32))
-                .arg(&(num_leaves as i32))
-                .arg(&(num_types as i32))
+                .arg(&(bc.len() as u32))
+                .arg(&(num_leaves as u32))
                 .arg(&num_assignments)
                 .arg(&target_id)
                 .arg(&mut d_hit_ids)
@@ -198,11 +213,10 @@ pub fn gpu_search_rewrite_at_k(
     }
 
     if total_overflows > 0 {
-        return Err(format!(
-            "GPU rewrite kernel: {total_overflows} threads overflowed at K={k}. \
-             Results are incomplete — increase POOL_SIZE ({}) or INTERN_CAP ({}) in kernel_rewrite.cu.",
-            64, 16
-        ));
+        eprintln!(
+            "  WARNING: {total_overflows} threads overflowed at K={k} \
+             (results may be incomplete for those threads)"
+        );
     }
 
     Ok(all_hits)

@@ -69,8 +69,10 @@
               pkgs.gcc
               pkgs.cudaPackages.cuda_nvcc
               pkgs.cudaPackages.cuda_cudart
+              pkgs.cudaPackages.cuda_cccl
               pkgs.cudaPackages.cuda_cuobjdump
               pkgs.cudaPackages.cuda_nvdisasm
+              pkgs.cudaPackages.cuda_sanitizer_api
             ];
             # libcuda.so (NVIDIA driver) lives in the OpenGL driver runpath on NixOS
             env.LD_LIBRARY_PATH = "/run/opengl-driver/lib";

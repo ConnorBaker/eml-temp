@@ -37,38 +37,64 @@
 
 // --- Constants ---
 
-#define MAX_HITS   1048576
-#define POOL_SIZE  64
-#define INTERN_CAP 16
-#define NONE       0xFF
+// Max hit IDs returned to host per kernel launch.
+static constexpr int     MAX_HITS   = 1048576;
+// Per-thread node pool capacity (all interned nodes live here).
+static constexpr int     POOL_SIZE  = 128;
+// Per-tag intern table capacity (deduplication cache for each node kind).
+static constexpr int     INTERN_CAP = 32;
+// Max distinct variables (x, y). Binary targets use 2, unary use 1.
+static constexpr int     MAX_VARS   = 2;
+// Max distinct rational constants per thread (0 and 1 are pre-seeded).
+static constexpr int     RAT_CAP    = 8;
+// Sentinel for "not yet allocated" in intern tables.
+static constexpr uint8_t NONE       = 0xFF;
 
 static_assert(POOL_SIZE < NONE, "POOL_SIZE must be < NONE (0xFF sentinel)");
 
 // --- Node tags ---
 
-#define TAG_VAR    0
-#define TAG_RAT    1
-#define TAG_EXP    2
-#define TAG_LN     3
-#define TAG_SUB    4
-#define TAG_ADD    5
-#define TAG_MUL    6
-#define TAG_RECIP  7
-#define TAG_NEGINF 8
-#define TAG_POSINF 9
-#define TAG_UNDEF  10
+enum class Tag : uint8_t {
+    VAR,
+    RAT,
+    EXP,
+    LN,
+    SUB,
+    ADD,
+    MUL,
+    RECIP,
+    NEGINF,
+    POSINF,
+    UNDEF,
+};
 
-// Kind classification.
-__device__ bool is_finite(uint8_t tag) { return tag <= TAG_RECIP; }
-__device__ bool is_undef(uint8_t tag)  { return tag == TAG_UNDEF; }
+[[nodiscard]] __attribute__((const)) __device__ bool is_finite(Tag tag) {
+    return tag != Tag::NEGINF && tag != Tag::POSINF && tag != Tag::UNDEF;
+}
+[[nodiscard]] __attribute__((const)) __device__ bool is_undef(Tag tag) { return tag == Tag::UNDEF; }
 
 // --- Node layout ---
 
 struct Node {
-    uint8_t tag;
+    Tag     tag;
     int8_t  c1;
     uint8_t c2;
     uint8_t _pad;
+};
+
+// --- Intern tables ---
+
+struct UnaryIntern {
+    uint8_t child[INTERN_CAP];
+    uint8_t id[INTERN_CAP];
+    uint8_t count;
+};
+
+struct BinaryIntern {
+    uint8_t c1[INTERN_CAP];
+    uint8_t c2[INTERN_CAP];
+    uint8_t id[INTERN_CAP];
+    uint8_t count;
 };
 
 // --- Per-thread state ---
@@ -78,45 +104,49 @@ struct State {
     uint8_t pool_size;
     bool    overflow;
 
-    uint8_t exp_child[INTERN_CAP]; uint8_t exp_id[INTERN_CAP]; uint8_t n_exp;
-    uint8_t ln_child[INTERN_CAP];  uint8_t ln_id[INTERN_CAP];  uint8_t n_ln;
-    uint8_t rec_child[INTERN_CAP]; uint8_t rec_id[INTERN_CAP]; uint8_t n_rec;
-    uint8_t sub_c1[INTERN_CAP]; uint8_t sub_c2[INTERN_CAP]; uint8_t sub_id[INTERN_CAP]; uint8_t n_sub;
-    uint8_t add_c1[INTERN_CAP]; uint8_t add_c2[INTERN_CAP]; uint8_t add_id[INTERN_CAP]; uint8_t n_add;
-    uint8_t mul_c1[INTERN_CAP]; uint8_t mul_c2[INTERN_CAP]; uint8_t mul_id[INTERN_CAP]; uint8_t n_mul;
+    UnaryIntern  exp_tab;
+    UnaryIntern  ln_tab;
+    UnaryIntern  rec_tab;
+    BinaryIntern sub_tab;
+    BinaryIntern add_tab;
+    BinaryIntern mul_tab;
 
     uint8_t id_neginf;
     uint8_t id_posinf;
 
-    uint8_t var_id[2];
-    int8_t  rat_vals[8];
-    uint8_t rat_ids[8];
+    uint8_t var_id[MAX_VARS];
+    int8_t  rat_vals[RAT_CAP];
+    uint8_t rat_ids[RAT_CAP];
     uint8_t n_rat;
 };
 
 // Fixed IDs. Slot 0 = Undef, slot 1 = Rat(0), slot 2 = Rat(1).
-#define ID_UNDEF    0
-#define ID_RAT_ZERO 1
-#define ID_RAT_ONE  2
+static constexpr uint8_t ID_UNDEF    = 0;
+static constexpr uint8_t ID_RAT_ZERO = 1;
+static constexpr uint8_t ID_RAT_ONE  = 2;
 
 // --- Accessors ---
 
-__device__ uint8_t ntag(State* s, uint8_t id)  { return s->pool[id].tag; }
-__device__ uint8_t nc1(State* s, uint8_t id)   { return (uint8_t)s->pool[id].c1; }
-__device__ uint8_t nc2(State* s, uint8_t id)   { return s->pool[id].c2; }
-__device__ int8_t  nrat(State* s, uint8_t id)  { return s->pool[id].c1; }
+[[nodiscard]] __attribute__((pure)) __device__ Tag     ntag(const State& s, uint8_t id) { return s.pool[id].tag; }
+[[nodiscard]] __attribute__((pure)) __device__ uint8_t nc1(const State& s, uint8_t id)  { return static_cast<uint8_t>(s.pool[id].c1); }
+[[nodiscard]] __attribute__((pure)) __device__ uint8_t nc2(const State& s, uint8_t id)  { return s.pool[id].c2; }
+[[nodiscard]] __attribute__((pure)) __device__ int8_t  nrat(const State& s, uint8_t id) { return s.pool[id].c1; }
 
 // --- Initialization ---
 
 __device__ void init_state(State* s) {
-    s->pool[0] = {TAG_UNDEF, 0, 0, 0};
-    s->pool[1] = {TAG_RAT,   0, 0, 0};
-    s->pool[2] = {TAG_RAT,   1, 0, 0};
+    s->pool[0] = {Tag::UNDEF, 0, 0, 0};
+    s->pool[1] = {Tag::RAT,   0, 0, 0};
+    s->pool[2] = {Tag::RAT,   1, 0, 0};
     s->pool_size = 3;
     s->overflow = false;
 
-    s->n_exp = 0; s->n_ln = 0; s->n_rec = 0;
-    s->n_sub = 0; s->n_add = 0; s->n_mul = 0;
+    s->exp_tab.count = 0;
+    s->ln_tab.count  = 0;
+    s->rec_tab.count = 0;
+    s->sub_tab.count = 0;
+    s->add_tab.count = 0;
+    s->mul_tab.count = 0;
 
     s->rat_vals[0] = 0; s->rat_ids[0] = 1;
     s->rat_vals[1] = 1; s->rat_ids[1] = 2;
@@ -130,93 +160,103 @@ __device__ void init_state(State* s) {
 
 // --- Allocation + interning ---
 
-__device__ uint8_t alloc(State* s, uint8_t tag, int8_t c1, uint8_t c2) {
-    if (s->pool_size >= POOL_SIZE) { s->overflow = true; return ID_UNDEF; }
+[[nodiscard]] __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
+    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
     uint8_t id = s->pool_size++;
     s->pool[id] = {tag, c1, c2, 0};
     return id;
 }
 
-__device__ uint8_t intern_var(State* s, uint8_t idx) {
-    if (idx >= 2) { s->overflow = true; return ID_UNDEF; }
+[[nodiscard]] __device__ uint8_t intern_var(State* s, uint8_t idx) {
+    if (idx >= MAX_VARS) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
     if (s->var_id[idx] != NONE) return s->var_id[idx];
-    uint8_t id = alloc(s, TAG_VAR, (int8_t)idx, 0);
-    if (s->overflow) return ID_UNDEF;
+    uint8_t id = alloc(s, Tag::VAR, static_cast<int8_t>(idx), 0);
+    if (s->overflow) [[unlikely]] return ID_UNDEF;
     s->var_id[idx] = id;
     return id;
 }
 
-__device__ uint8_t intern_rat(State* s, int8_t val) {
+[[nodiscard]] __device__ uint8_t intern_rat(State* s, int8_t val) {
     for (int i = 0; i < s->n_rat; i++)
         if (s->rat_vals[i] == val) return s->rat_ids[i];
-    if (s->n_rat >= 8) { s->overflow = true; return ID_UNDEF; }
-    uint8_t id = alloc(s, TAG_RAT, val, 0);
-    if (s->overflow) return ID_UNDEF;
+    if (s->n_rat >= RAT_CAP) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
+    uint8_t id = alloc(s, Tag::RAT, val, 0);
+    if (s->overflow) [[unlikely]] return ID_UNDEF;
     s->rat_vals[s->n_rat] = val;
     s->rat_ids[s->n_rat] = id;
     s->n_rat++;
     return id;
 }
 
-__device__ uint8_t get_neginf(State* s) {
+[[nodiscard]] __device__ uint8_t get_neginf(State* s) {
     if (s->id_neginf != NONE) return s->id_neginf;
-    uint8_t id = alloc(s, TAG_NEGINF, 0, 0);
-    if (s->overflow) return ID_UNDEF;
+    uint8_t id = alloc(s, Tag::NEGINF, 0, 0);
+    if (s->overflow) [[unlikely]] return ID_UNDEF;
     s->id_neginf = id;
     return id;
 }
 
-__device__ uint8_t get_posinf(State* s) {
+[[nodiscard]] __device__ uint8_t get_posinf(State* s) {
     if (s->id_posinf != NONE) return s->id_posinf;
-    uint8_t id = alloc(s, TAG_POSINF, 0, 0);
-    if (s->overflow) return ID_UNDEF;
+    uint8_t id = alloc(s, Tag::POSINF, 0, 0);
+    if (s->overflow) [[unlikely]] return ID_UNDEF;
     s->id_posinf = id;
     return id;
 }
 
-#define DEF_INTERN_UNARY(name, arr, tag_val)                          \
-__device__ uint8_t intern_##name(State* s, uint8_t child) {           \
-    for (int i = 0; i < s->n_##arr; i++)                              \
-        if (s->arr##_child[i] == child) return s->arr##_id[i];        \
-    if (s->n_##arr >= INTERN_CAP) { s->overflow = true; return ID_UNDEF; } \
-    uint8_t id = alloc(s, tag_val, (int8_t)child, 0);                \
-    if (s->overflow) return ID_UNDEF;                                 \
-    s->arr##_child[s->n_##arr] = child;                               \
-    s->arr##_id[s->n_##arr] = id;                                     \
-    s->n_##arr++;                                                     \
-    return id;                                                        \
+template <Tag tag_val>
+[[nodiscard]] __device__ uint8_t intern_unary(State* s, UnaryIntern& tbl, uint8_t child) {
+    for (int i = 0; i < tbl.count; i++)
+        if (tbl.child[i] == child) return tbl.id[i];
+    if (tbl.count >= INTERN_CAP) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
+    uint8_t id = alloc(s, tag_val, static_cast<int8_t>(child), 0);
+    if (s->overflow) [[unlikely]] return ID_UNDEF;
+    tbl.child[tbl.count] = child;
+    tbl.id[tbl.count] = id;
+    tbl.count++;
+    return id;
 }
 
-DEF_INTERN_UNARY(exp,   exp, TAG_EXP)
-DEF_INTERN_UNARY(ln,    ln,  TAG_LN)
-DEF_INTERN_UNARY(recip, rec, TAG_RECIP)
-
-#define DEF_INTERN_BINARY(name, arr, tag_val, canon)                  \
-__device__ uint8_t intern_##name(State* s, uint8_t c1, uint8_t c2) {  \
-    uint8_t lo = canon ? ((c1 < c2) ? c1 : c2) : c1;                \
-    uint8_t hi = canon ? ((c1 < c2) ? c2 : c1) : c2;                \
-    for (int i = 0; i < s->n_##arr; i++)                              \
-        if (s->arr##_c1[i] == lo && s->arr##_c2[i] == hi)            \
-            return s->arr##_id[i];                                    \
-    if (s->n_##arr >= INTERN_CAP) { s->overflow = true; return ID_UNDEF; } \
-    uint8_t id = alloc(s, tag_val, (int8_t)lo, hi);                  \
-    if (s->overflow) return ID_UNDEF;                                 \
-    s->arr##_c1[s->n_##arr] = lo;                                     \
-    s->arr##_c2[s->n_##arr] = hi;                                     \
-    s->arr##_id[s->n_##arr] = id;                                     \
-    s->n_##arr++;                                                     \
-    return id;                                                        \
+template <Tag tag_val, bool canon>
+[[nodiscard]] __device__ uint8_t intern_binary(State* s, BinaryIntern& tbl, uint8_t c1, uint8_t c2) {
+    uint8_t lo = canon ? ((c1 < c2) ? c1 : c2) : c1;
+    uint8_t hi = canon ? ((c1 < c2) ? c2 : c1) : c2;
+    for (int i = 0; i < tbl.count; i++)
+        if (tbl.c1[i] == lo && tbl.c2[i] == hi) return tbl.id[i];
+    if (tbl.count >= INTERN_CAP) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
+    uint8_t id = alloc(s, tag_val, static_cast<int8_t>(lo), hi);
+    if (s->overflow) [[unlikely]] return ID_UNDEF;
+    tbl.c1[tbl.count] = lo;
+    tbl.c2[tbl.count] = hi;
+    tbl.id[tbl.count] = id;
+    tbl.count++;
+    return id;
 }
 
-DEF_INTERN_BINARY(sub, sub, TAG_SUB, 0)
-DEF_INTERN_BINARY(add, add, TAG_ADD, 1)
-DEF_INTERN_BINARY(mul, mul, TAG_MUL, 1)
+[[nodiscard]] __device__ uint8_t intern_exp(State* s, uint8_t child) {
+    return intern_unary<Tag::EXP>(s, s->exp_tab, child);
+}
+[[nodiscard]] __device__ uint8_t intern_ln(State* s, uint8_t child) {
+    return intern_unary<Tag::LN>(s, s->ln_tab, child);
+}
+[[nodiscard]] __device__ uint8_t intern_recip(State* s, uint8_t child) {
+    return intern_unary<Tag::RECIP>(s, s->rec_tab, child);
+}
+[[nodiscard]] __device__ uint8_t intern_sub(State* s, uint8_t c1, uint8_t c2) {
+    return intern_binary<Tag::SUB, false>(s, s->sub_tab, c1, c2);
+}
+[[nodiscard]] __device__ uint8_t intern_add(State* s, uint8_t c1, uint8_t c2) {
+    return intern_binary<Tag::ADD, true>(s, s->add_tab, c1, c2);
+}
+[[nodiscard]] __device__ uint8_t intern_mul(State* s, uint8_t c1, uint8_t c2) {
+    return intern_binary<Tag::MUL, true>(s, s->mul_tab, c1, c2);
+}
 
 // --- Safe rat arithmetic ---
 
-__device__ uint8_t rat_arith(State* s, int v) {
-    if (v < -128 || v > 127) { s->overflow = true; return ID_UNDEF; }
-    return intern_rat(s, (int8_t)v);
+[[nodiscard]] __device__ uint8_t rat_arith(State* s, int v) {
+    if (v < -128 || v > 127) [[unlikely]] { s->overflow = true; return ID_UNDEF; }
+    return intern_rat(s, static_cast<int8_t>(v));
 }
 
 // =====================================================================
@@ -228,54 +268,54 @@ __device__ uint8_t rat_arith(State* s, int v) {
 //   3. Handle finite case (tag-specific simplification or intern)
 // =====================================================================
 
-__device__ uint8_t sym_mul(State* s, uint8_t a, uint8_t b);
-__device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b);
-__device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b);
+[[nodiscard]] __device__ uint8_t sym_mul(State* s, uint8_t a, uint8_t b);
+[[nodiscard]] __device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b);
+[[nodiscard]] __device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b);
 
 // --- sym_exp ---
 
-__device__ uint8_t sym_exp(State* s, uint8_t x) {
-    uint8_t t = ntag(s, x);
-    if (is_undef(t)) return ID_UNDEF;
-    if (t == TAG_NEGINF) return ID_RAT_ZERO;
-    if (t == TAG_POSINF) return get_posinf(s);
-    if (t == TAG_LN) return nc1(s, x);
-    if (t == TAG_RAT && nrat(s, x) == 0) return ID_RAT_ONE;
+[[nodiscard]] __device__ uint8_t sym_exp(State* s, uint8_t x) {
+    Tag t = ntag(*s, x);
+    if (is_undef(t)) [[unlikely]] return ID_UNDEF;
+    if (t == Tag::NEGINF) return ID_RAT_ZERO;
+    if (t == Tag::POSINF) return get_posinf(s);
+    if (t == Tag::LN) return nc1(*s, x);
+    if (t == Tag::RAT && nrat(*s, x) == 0) return ID_RAT_ONE;
     return intern_exp(s, x);
 }
 
 // --- sym_ln ---
 
-__device__ uint8_t sym_ln(State* s, uint8_t x) {
-    uint8_t t = ntag(s, x);
-    if (is_undef(t)) return ID_UNDEF;
-    if (t == TAG_NEGINF) return ID_UNDEF;
-    if (t == TAG_POSINF) return get_posinf(s);
-    if (t == TAG_EXP) return nc1(s, x);
-    if (t == TAG_RAT) {
-        int8_t v = nrat(s, x);
+[[nodiscard]] __device__ uint8_t sym_ln(State* s, uint8_t x) {
+    Tag t = ntag(*s, x);
+    if (is_undef(t)) [[unlikely]] return ID_UNDEF;
+    if (t == Tag::NEGINF) [[unlikely]] return ID_UNDEF;
+    if (t == Tag::POSINF) return get_posinf(s);
+    if (t == Tag::EXP) return nc1(*s, x);
+    if (t == Tag::RAT) {
+        int8_t v = nrat(*s, x);
         if (v == 1) return ID_RAT_ZERO;
         if (v == 0) return get_neginf(s);
-        if (v < 0)  return ID_UNDEF;
+        if (v < 0) [[unlikely]] return ID_UNDEF;
     }
     return intern_ln(s, x);
 }
 
 // --- sym_recip ---
 
-__device__ uint8_t sym_recip(State* s, uint8_t x) {
-    uint8_t t = ntag(s, x);
-    if (is_undef(t)) return ID_UNDEF;
-    if (t == TAG_NEGINF || t == TAG_POSINF) return ID_RAT_ZERO;
-    if (t == TAG_RECIP) return nc1(s, x);
-    if (t == TAG_RAT) {
-        int8_t v = nrat(s, x);
+[[nodiscard]] __device__ uint8_t sym_recip(State* s, uint8_t x) {
+    Tag t = ntag(*s, x);
+    if (is_undef(t)) [[unlikely]] return ID_UNDEF;
+    if (t == Tag::NEGINF || t == Tag::POSINF) return ID_RAT_ZERO;
+    if (t == Tag::RECIP) return nc1(*s, x);
+    if (t == Tag::RAT) {
+        int8_t v = nrat(*s, x);
         if (v == 1 || v == -1) return x;
-        if (v == 0) return ID_UNDEF;
+        if (v == 0) [[unlikely]] return ID_UNDEF;
     }
-    if (t == TAG_MUL) {
-        uint8_t ra = sym_recip(s, nc1(s, x));
-        uint8_t rb = sym_recip(s, nc2(s, x));
+    if (t == Tag::MUL) {
+        uint8_t ra = sym_recip(s, nc1(*s, x));
+        uint8_t rb = sym_recip(s, nc2(*s, x));
         return sym_mul(s, ra, rb);
     }
     return intern_recip(s, x);
@@ -283,75 +323,75 @@ __device__ uint8_t sym_recip(State* s, uint8_t x) {
 
 // --- sym_mul ---
 
-__device__ uint8_t sym_mul(State* s, uint8_t a, uint8_t b) {
-    uint8_t ta = ntag(s, a);
-    uint8_t tb = ntag(s, b);
+[[nodiscard]] __device__ uint8_t sym_mul(State* s, uint8_t a, uint8_t b) {
+    Tag ta = ntag(*s, a);
+    Tag tb = ntag(*s, b);
 
-    if (is_undef(ta) || is_undef(tb)) return ID_UNDEF;
+    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return ID_UNDEF;
 
-    if (!is_finite(ta) || !is_finite(tb)) {
+    if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if (a == ID_RAT_ZERO || b == ID_RAT_ZERO) return ID_UNDEF;
-        if (ta == TAG_POSINF || tb == TAG_POSINF) return get_posinf(s);
+        if (ta == Tag::POSINF || tb == Tag::POSINF) return get_posinf(s);
         return get_neginf(s);
     }
 
-    if (ta == TAG_RAT && tb == TAG_RAT)
-        return rat_arith(s, (int)nrat(s, a) * (int)nrat(s, b));
+    if (ta == Tag::RAT && tb == Tag::RAT)
+        return rat_arith(s, static_cast<int>(nrat(*s, a)) * static_cast<int>(nrat(*s, b)));
     if (a == ID_RAT_ONE) return b;
     if (b == ID_RAT_ONE) return a;
     if (a == ID_RAT_ZERO || b == ID_RAT_ZERO) return ID_RAT_ZERO;
-    if (ta == TAG_RAT && nrat(s, a) == -1) return sym_sub(s, ID_RAT_ZERO, b);
-    if (tb == TAG_RAT && nrat(s, b) == -1) return sym_sub(s, ID_RAT_ZERO, a);
-    if (ta == TAG_RECIP && nc1(s, a) == b) return ID_RAT_ONE;
-    if (tb == TAG_RECIP && nc1(s, b) == a) return ID_RAT_ONE;
+    if (ta == Tag::RAT && nrat(*s, a) == -1) return sym_sub(s, ID_RAT_ZERO, b);
+    if (tb == Tag::RAT && nrat(*s, b) == -1) return sym_sub(s, ID_RAT_ZERO, a);
+    if (ta == Tag::RECIP && nc1(*s, a) == b) return ID_RAT_ONE;
+    if (tb == Tag::RECIP && nc1(*s, b) == a) return ID_RAT_ONE;
     return intern_mul(s, a, b);
 }
 
 // --- sym_sub ---
 
-__device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b) {
-    uint8_t ta = ntag(s, a);
-    uint8_t tb = ntag(s, b);
+[[nodiscard]] __device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b) {
+    Tag ta = ntag(*s, a);
+    Tag tb = ntag(*s, b);
 
-    if (is_undef(ta) || is_undef(tb)) return ID_UNDEF;
+    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return ID_UNDEF;
 
-    if (!is_finite(ta) || !is_finite(tb)) {
+    if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
         if (ta == tb) return ID_UNDEF;
-        if (tb == TAG_NEGINF) return get_posinf(s);
-        if (tb == TAG_POSINF) return get_neginf(s);
-        if (ta == TAG_POSINF) return get_posinf(s);
+        if (tb == Tag::NEGINF) return get_posinf(s);
+        if (tb == Tag::POSINF) return get_neginf(s);
+        if (ta == Tag::POSINF) return get_posinf(s);
         return get_neginf(s);
     }
 
     if (a == b) return ID_RAT_ZERO;
 
-    if (ta == TAG_RAT && tb == TAG_RAT)
-        return rat_arith(s, (int)nrat(s, a) - (int)nrat(s, b));
+    if (ta == Tag::RAT && tb == Tag::RAT)
+        return rat_arith(s, static_cast<int>(nrat(*s, a)) - static_cast<int>(nrat(*s, b)));
 
     if (b == ID_RAT_ZERO) return a;
 
     if (a == ID_RAT_ZERO) {
-        if (tb == TAG_LN) {
-            uint8_t r = sym_recip(s, nc1(s, b));
+        if (tb == Tag::LN) {
+            uint8_t r = sym_recip(s, nc1(*s, b));
             return sym_ln(s, r);
         }
-        if (tb == TAG_SUB && nc1(s, b) == ID_RAT_ZERO)
-            return nc2(s, b);
+        if (tb == Tag::SUB && nc1(*s, b) == ID_RAT_ZERO)
+            return nc2(*s, b);
     }
 
-    if (tb == TAG_SUB && nc1(s, b) == ID_RAT_ZERO)
-        return sym_add(s, a, nc2(s, b));
+    if (tb == Tag::SUB && nc1(*s, b) == ID_RAT_ZERO)
+        return sym_add(s, a, nc2(*s, b));
 
-    if (tb == TAG_SUB && a == nc1(s, b))
-        return nc2(s, b);
-    if (ta == TAG_SUB && nc1(s, a) == b)
-        return sym_sub(s, ID_RAT_ZERO, nc2(s, a));
-    if (ta == TAG_SUB && tb == TAG_SUB && nc1(s, a) == nc1(s, b))
-        return sym_sub(s, nc2(s, b), nc2(s, a));
+    if (tb == Tag::SUB && a == nc1(*s, b))
+        return nc2(*s, b);
+    if (ta == Tag::SUB && nc1(*s, a) == b)
+        return sym_sub(s, ID_RAT_ZERO, nc2(*s, a));
+    if (ta == Tag::SUB && tb == Tag::SUB && nc1(*s, a) == nc1(*s, b))
+        return sym_sub(s, nc2(*s, b), nc2(*s, a));
 
-    if (ta == TAG_LN && tb == TAG_LN) {
-        uint8_t r = sym_recip(s, nc1(s, b));
-        uint8_t p = sym_mul(s, nc1(s, a), r);
+    if (ta == Tag::LN && tb == Tag::LN) {
+        uint8_t r = sym_recip(s, nc1(*s, b));
+        uint8_t p = sym_mul(s, nc1(*s, a), r);
         return sym_ln(s, p);
     }
 
@@ -360,26 +400,26 @@ __device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b) {
 
 // --- sym_add ---
 
-__device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b) {
-    uint8_t ta = ntag(s, a);
-    uint8_t tb = ntag(s, b);
+[[nodiscard]] __device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b) {
+    Tag ta = ntag(*s, a);
+    Tag tb = ntag(*s, b);
 
-    if (is_undef(ta) || is_undef(tb)) return ID_UNDEF;
+    if (is_undef(ta) || is_undef(tb)) [[unlikely]] return ID_UNDEF;
 
-    if (!is_finite(ta) || !is_finite(tb)) {
-        if ((ta == TAG_POSINF && tb == TAG_NEGINF) ||
-            (ta == TAG_NEGINF && tb == TAG_POSINF)) return ID_UNDEF;
-        if (ta == TAG_POSINF || tb == TAG_POSINF) return get_posinf(s);
+    if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
+        if ((ta == Tag::POSINF && tb == Tag::NEGINF) ||
+            (ta == Tag::NEGINF && tb == Tag::POSINF)) return ID_UNDEF;
+        if (ta == Tag::POSINF || tb == Tag::POSINF) return get_posinf(s);
         return get_neginf(s);
     }
 
-    if (ta == TAG_RAT && tb == TAG_RAT)
-        return rat_arith(s, (int)nrat(s, a) + (int)nrat(s, b));
+    if (ta == Tag::RAT && tb == Tag::RAT)
+        return rat_arith(s, static_cast<int>(nrat(*s, a)) + static_cast<int>(nrat(*s, b)));
     if (a == ID_RAT_ZERO) return b;
     if (b == ID_RAT_ZERO) return a;
 
-    if (ta == TAG_LN && tb == TAG_LN) {
-        uint8_t p = sym_mul(s, nc1(s, a), nc1(s, b));
+    if (ta == Tag::LN && tb == Tag::LN) {
+        uint8_t p = sym_mul(s, nc1(*s, a), nc1(*s, b));
         return sym_ln(s, p);
     }
 
@@ -390,77 +430,109 @@ __device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b) {
 // TARGET, LEAF, AND KERNEL
 // =====================================================================
 
-__device__ uint8_t build_target(State* s, int id) {
+enum class Target : uint32_t {
+    EXP,
+    LN,
+    NEG,
+    RECIP,
+    SUB,
+    ADD,
+    MUL,
+    DIV,
+    SQR,
+};
+
+[[nodiscard]] __device__ uint8_t build_target(State* s, Target target) {
     uint8_t v0 = intern_var(s, 0);
     uint8_t v1;
-    switch (id) {
-        case 0: return sym_exp(s, v0);
-        case 1: return sym_ln(s, v0);
-        case 2: return sym_sub(s, ID_RAT_ZERO, v0);
-        case 3: return sym_recip(s, v0);
-        case 4: v1 = intern_var(s, 1); return sym_sub(s, v0, v1);
-        case 5: v1 = intern_var(s, 1); return sym_add(s, v0, v1);
-        case 6: v1 = intern_var(s, 1); return sym_mul(s, v0, v1);
-        case 7: v1 = intern_var(s, 1); return sym_mul(s, v0, sym_recip(s, v1));
-        case 8: return sym_mul(s, v0, v0);
-        default: return NONE;
+    switch (target) {
+        case Target::EXP:   return sym_exp(s, v0);
+        case Target::LN:    return sym_ln(s, v0);
+        case Target::NEG:   return sym_sub(s, ID_RAT_ZERO, v0);
+        case Target::RECIP: return sym_recip(s, v0);
+        case Target::SUB:   v1 = intern_var(s, 1); return sym_sub(s, v0, v1);
+        case Target::ADD:   v1 = intern_var(s, 1); return sym_add(s, v0, v1);
+        case Target::MUL:   v1 = intern_var(s, 1); return sym_mul(s, v0, v1);
+        case Target::DIV:   v1 = intern_var(s, 1); return sym_mul(s, v0, sym_recip(s, v1));
+        case Target::SQR:   return sym_mul(s, v0, v0);
     }
+    __builtin_unreachable();
 }
 
-__device__ uint8_t leaf_to_node(State* s, uint8_t leaf_type, int num_types) {
-    if (num_types == 4) {
-        switch (leaf_type) {
-            case 0: return ID_RAT_ONE;
-            case 1: return intern_var(s, 0);
-            case 2: return intern_var(s, 1);
-            case 3: return get_neginf(s);
-        }
-    } else {
-        switch (leaf_type) {
-            case 0: return ID_RAT_ONE;
-            case 1: return intern_var(s, 0);
-            case 2: return get_neginf(s);
-        }
+enum class Leaf : uint8_t {
+    ONE,
+    VAR0,
+    VAR1,
+    NEGINF,
+    NUM_LEAVES_,  // count sentinel — not a valid leaf
+};
+
+[[nodiscard]] __device__ uint8_t leaf_to_node(State* s, Leaf leaf) {
+    switch (leaf) {
+        case Leaf::ONE:        return ID_RAT_ONE;
+        case Leaf::VAR0:       return intern_var(s, 0);
+        case Leaf::VAR1:       return intern_var(s, 1);
+        case Leaf::NEGINF:     return get_neginf(s);
+        case Leaf::NUM_LEAVES_: break;
     }
-    s->overflow = true;
-    return ID_UNDEF;
+    __builtin_unreachable();
 }
 
-extern "C" __global__ void search_kernel_rewrite(
+__device__ static constexpr Leaf UNARY_LEAVES[]  = { Leaf::ONE, Leaf::VAR0, Leaf::NEGINF };
+__device__ static constexpr Leaf BINARY_LEAVES[] = { Leaf::ONE, Leaf::VAR0, Leaf::VAR1, Leaf::NEGINF };
+
+// A full binary tree with MAX_LEAVES leaves has (2*MAX_LEAVES - 1) nodes,
+// so max K = 2*MAX_LEAVES - 1. The stack depth equals the leaf count.
+static constexpr uint32_t MAX_LEAVES = 16;
+
+enum class Arity { UNARY, BINARY };
+
+template <Arity ARITY>
+__device__ void search_kernel_impl(
     const uint8_t* __restrict__ bytecode,
-    int            num_instrs,
-    int            num_leaves,
-    int            num_types,
+    uint32_t       num_instrs,
+    uint32_t       num_leaves,
     uint64_t       num_assignments,
-    int            target_id,
+    uint32_t       target_id,
     uint64_t*      hit_assign_ids,
     uint32_t*      hit_count,
     uint32_t*      overflow_count
 ) {
-    uint64_t assign_id = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    constexpr const Leaf* LEAF_MAP = [] {
+        if constexpr (ARITY == Arity::UNARY)  return UNARY_LEAVES;
+        if constexpr (ARITY == Arity::BINARY) return BINARY_LEAVES;
+    }();
+    constexpr uint32_t NUM_TYPES = [] {
+        if constexpr (ARITY == Arity::UNARY)  return sizeof(UNARY_LEAVES)  / sizeof(Leaf);
+        if constexpr (ARITY == Arity::BINARY) return sizeof(BINARY_LEAVES) / sizeof(Leaf);
+    }();
+
+    uint64_t assign_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (assign_id >= num_assignments) return;
+
+    if (target_id > static_cast<uint32_t>(Target::SQR)) [[unlikely]] return;
+    Target target = static_cast<Target>(target_id);
 
     State state;
     init_state(&state);
 
-    uint8_t target_root = build_target(&state, target_id);
-    if (target_root == NONE) return;
+    uint8_t target_root = build_target(&state, target);
 
-    uint8_t leaf_types[16];
+    uint8_t leaf_types[MAX_LEAVES];
     uint64_t tmp = assign_id;
-    for (int i = num_leaves - 1; i >= 0; i--) {
-        leaf_types[i] = tmp % num_types;
-        tmp /= num_types;
+    for (uint32_t i = num_leaves; i-- > 0; ) {
+        leaf_types[i] = tmp % NUM_TYPES;
+        tmp /= NUM_TYPES;
     }
 
-    uint8_t type_nodes[4];
-    for (int t = 0; t < num_types; t++)
-        type_nodes[t] = leaf_to_node(&state, t, num_types);
+    uint8_t type_nodes[NUM_TYPES];
+    for (uint32_t t = 0; t < NUM_TYPES; t++)
+        type_nodes[t] = leaf_to_node(&state, LEAF_MAP[t]);
 
-    uint8_t stack[16];
+    uint8_t stack[MAX_LEAVES];
     int sp = 0;
 
-    for (int i = 0; i < num_instrs; i++) {
+    for (uint32_t i = 0; i < num_instrs; i++) {
         uint8_t op = __ldg(&bytecode[i]);
         if (op < 128) {
             stack[sp++] = type_nodes[leaf_types[op]];
@@ -470,13 +542,43 @@ extern "C" __global__ void search_kernel_rewrite(
             uint8_t result = sym_sub(&state, sym_exp(&state, left),
                                              sym_ln(&state, right));
             stack[sp++] = result;
-            if (result == ID_UNDEF) { stack[0] = ID_UNDEF; break; }
+            if (result == ID_UNDEF) [[unlikely]] { stack[0] = ID_UNDEF; break; }
         }
     }
 
-    if (state.overflow) { atomicAdd(overflow_count, 1); return; }
-    if (stack[0] == target_root) {
+    if (state.overflow) [[unlikely]] { atomicAdd(overflow_count, 1); return; }
+    if (stack[0] == target_root) [[unlikely]] {
         uint32_t idx = atomicAdd(hit_count, 1);
         if (idx < MAX_HITS) hit_assign_ids[idx] = assign_id;
     }
+}
+
+extern "C" __global__ void search_kernel_rewrite_unary(
+    const uint8_t* __restrict__ bytecode,
+    uint32_t       num_instrs,
+    uint32_t       num_leaves,
+    uint64_t       num_assignments,
+    uint32_t       target_id,
+    uint64_t*      hit_assign_ids,
+    uint32_t*      hit_count,
+    uint32_t*      overflow_count
+) {
+    search_kernel_impl<Arity::UNARY>(
+        bytecode, num_instrs, num_leaves, num_assignments,
+        target_id, hit_assign_ids, hit_count, overflow_count);
+}
+
+extern "C" __global__ void search_kernel_rewrite_binary(
+    const uint8_t* __restrict__ bytecode,
+    uint32_t       num_instrs,
+    uint32_t       num_leaves,
+    uint64_t       num_assignments,
+    uint32_t       target_id,
+    uint64_t*      hit_assign_ids,
+    uint32_t*      hit_count,
+    uint32_t*      overflow_count
+) {
+    search_kernel_impl<Arity::BINARY>(
+        bytecode, num_instrs, num_leaves, num_assignments,
+        target_id, hit_assign_ids, hit_count, overflow_count);
 }

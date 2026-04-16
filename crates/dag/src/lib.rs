@@ -12,8 +12,6 @@
 pub mod cost;
 pub mod egglog_runner;
 
-use rustc_hash::FxHashMap as HashMap;
-
 /// A Sheffer-complete base operation: a binary function f(a, b) composed
 /// of elementary functions. Different bases produce different K-minimal trees.
 pub trait Base: Send + Sync {

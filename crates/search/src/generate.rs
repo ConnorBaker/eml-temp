@@ -132,37 +132,6 @@ fn search_at_k(
 
 // reduce and assemble_preamble are in expr_dag::egglog_runner
 
-/// Convert a tree-search TargetDef to a gpu-search TargetDef.
-#[cfg(feature = "gpu")]
-fn to_gpu_target(target: &targets::TargetDef) -> gpu_search::TargetDef {
-    let gpu_targets = target
-        .targets
-        .iter()
-        .map(|t| match t {
-            TargetMatch::Rat(p, q) => gpu_search::TargetMatch::Rat(*p, *q),
-            TargetMatch::Dag(_) => {
-                // Dag targets (exp, ln) can't be cloned across crate boundaries.
-                // The GPU filter uses f32 matching via compute_target_f64(desc, ...)
-                // which doesn't need these closures.
-                // For CPU verification of GPU hits, we reconstruct the closures
-                // from the target description.
-                match target.desc {
-                    "exp(x)" => gpu_search::TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
-                    "ln(x)" => gpu_search::TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
-                    _ => gpu_search::TargetMatch::Rat(0, 1), // should not happen
-                }
-            }
-        })
-        .collect();
-
-    gpu_search::TargetDef {
-        desc: target.desc,
-        eval_points: target.eval_points.clone(),
-        targets: gpu_targets,
-        binary: target.binary,
-    }
-}
-
 /// The `search` subcommand.
 pub fn cmd_search(
     base: &dyn Base,
@@ -183,18 +152,29 @@ pub fn cmd_search(
     let start = Instant::now();
     let mut hits = Vec::new();
     for k in (1..=max_k).step_by(2) {
-        #[cfg(feature = "gpu")]
         if use_gpu {
-            let gpu_target = to_gpu_target(target);
-            match gpu_search::gpu_search_at_k(k, base, &gpu_target, &catalan) {
-                Ok(gpu_hits) => {
-                    hits.extend(gpu_hits);
-                    continue;
-                }
-                Err(e) => eprintln!("  GPU search failed ({e}), falling back to CPU"),
+            #[cfg(feature = "gpu")]
+            {
+                let gpu_hits = gpu_search::gpu_search_rewrite_at_k(
+                    k,
+                    base,
+                    target_name,
+                    target.binary,
+                    &catalan,
+                )
+                .unwrap_or_else(|e| {
+                    eprintln!("GPU search failed: {e}");
+                    std::process::exit(1);
+                });
+                hits.extend(gpu_hits);
+                continue;
+            }
+            #[cfg(not(feature = "gpu"))]
+            {
+                eprintln!("GPU search requires --features gpu");
+                std::process::exit(1);
             }
         }
-        let _ = use_gpu; // suppress unused warning when gpu feature disabled
         hits.extend(search_at_k(k, base, target, &catalan));
     }
     eprintln!("Time: {:.2?}, Hits: {}", start.elapsed(), hits.len());
@@ -316,22 +296,27 @@ pub fn cmd_generate(
         eprintln!("=== {name}: searching K<={max_k} ===");
         let mut hits = Vec::new();
         for k in (1..=max_k).step_by(2) {
-            #[cfg(feature = "gpu")]
             if use_gpu {
-                let gpu_target = to_gpu_target(&target);
-                match gpu_search::gpu_search_at_k(k, base, &gpu_target, &catalan) {
-                    Ok(gpu_hits) => {
-                        hits.extend(gpu_hits);
-                        if !hits.is_empty() {
-                            break;
-                        }
-                        continue;
+                #[cfg(feature = "gpu")]
+                {
+                    let gpu_hits =
+                        gpu_search::gpu_search_rewrite_at_k(k, base, name, target.binary, &catalan)
+                            .unwrap_or_else(|e| {
+                                eprintln!("GPU search failed: {e}");
+                                std::process::exit(1);
+                            });
+                    hits.extend(gpu_hits);
+                    if !hits.is_empty() {
+                        break;
                     }
-                    Err(e) => eprintln!("  GPU search failed ({e}), falling back to CPU"),
+                    continue;
+                }
+                #[cfg(not(feature = "gpu"))]
+                {
+                    eprintln!("GPU search requires --features gpu");
+                    std::process::exit(1);
                 }
             }
-            #[cfg(not(feature = "gpu"))]
-            let _ = use_gpu;
             hits.extend(search_at_k(k, base, &target, &catalan));
             if !hits.is_empty() {
                 break;
