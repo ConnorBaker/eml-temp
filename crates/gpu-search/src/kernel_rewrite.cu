@@ -116,6 +116,10 @@
 
 static constexpr int     MAX_HITS   = 1048576;
 static constexpr int     POOL_SIZE  = 128;
+// Per-tag intern limit. No single tag may exceed this many pool entries.
+// Prevents one tag from hogging the pool and exhausting space for others.
+static constexpr int     INTERN_CAP = 32;
+
 // --- Node tags ---
 
 enum class Tag : uint8_t {
@@ -272,13 +276,22 @@ __device__ void init_state(State* s) {
 }
 
 // Core intern: scan pool for exact match, allocate if not found.
+// Enforces both per-tag (INTERN_CAP) and global (POOL_SIZE) limits.
+// The per-tag count is computed on-the-fly during the scan (free — the
+// tag byte is already loaded as part of the uint32_t comparison).
 [[nodiscard]] __device__ FatID intern(State* s, Tag tag, int8_t c1, uint8_t c2) {
     PNode target = pack_node(tag, c1, c2);
+    uint8_t tag_byte = static_cast<uint8_t>(tag);
+    int tag_count = 0;
     for (int i = 0; i < s->pool_size; i++) {
         PNode n = load_node(*s, i);
         if (n == target) return pn_to_fat(n, static_cast<uint8_t>(i));
+        if ((n & 0xFF) == tag_byte) tag_count++;
     }
-    if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return FAT_UNDEF; }
+    if (tag_count >= INTERN_CAP || s->pool_size >= POOL_SIZE) [[unlikely]] {
+        s->overflow = true;
+        return FAT_UNDEF;
+    }
     uint8_t id = s->pool_size++;
     *reinterpret_cast<uint32_t*>(&s->pool[id]) = target;
     return make_fat(tag, id);

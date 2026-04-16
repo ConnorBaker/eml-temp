@@ -55,7 +55,14 @@ pub fn gpu_search_rewrite_at_k(
 
     let num_leaves = (k + 1) / 2;
     let n = num_leaves as usize;
-    let num_shapes = catalan[n - 1] as u32;
+    let num_shapes_u64 = catalan[n - 1];
+    if num_shapes_u64 > u32::MAX as u64 {
+        return Err(format!(
+            "Number of shapes ({num_shapes_u64}) exceeds u32::MAX at K={k}. \
+             Catalan number too large for GPU kernel parameter."
+        ));
+    }
+    let num_shapes = num_shapes_u64 as u32;
     let leaves = if is_binary {
         base.leaves()
     } else {
@@ -85,11 +92,14 @@ pub fn gpu_search_rewrite_at_k(
     // Initialize CUDA
     let ctx = CudaContext::new(0).map_err(|e| format!("No CUDA device found: {e}"))?;
 
-    // Increase per-thread stack size for deep sym_recip ↔ sym_mul recursion.
-    // Default is 1024 bytes; larger State structs need more stack per frame.
+    // Per-thread stack size for sym_recip ↔ sym_mul recursion.
+    // State struct is ~514B (pool + scalars). Stack frames for the mutually
+    // recursive sym_* functions need additional space for locals + return
+    // addresses. 1536 bytes suffices for the bounded recursion depth
+    // (max 3 * POOL_SIZE = 384 frames, but actual depth is much less).
     unsafe {
         use cudarc::driver::sys::{CUlimit::CU_LIMIT_STACK_SIZE, cuCtxSetLimit};
-        let result = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 2048);
+        let result = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 1536);
         if result != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
             return Err(format!("Failed to set CUDA stack size: {result:?}"));
         }
