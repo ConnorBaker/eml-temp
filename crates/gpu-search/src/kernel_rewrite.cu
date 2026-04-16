@@ -282,15 +282,9 @@ __forceinline__ __device__ void init_state(State* s) {
 [[nodiscard]] __forceinline__ __device__ FatID intern_var(State* s, uint8_t idx) {
     return intern(s, Tag::VAR, static_cast<int8_t>(idx), 0);
 }
-
 [[nodiscard]] __forceinline__ __device__ FatID intern_rat(State* s, int8_t val) {
     return intern(s, Tag::RAT, val, 0);
 }
-
-// NEGINF/POSINF are pre-allocated at fixed pool indices — no scan needed.
-[[nodiscard]] __forceinline__ constexpr FatID get_neginf(State*) { return NEGINF; }
-[[nodiscard]] __forceinline__ constexpr FatID get_posinf(State*) { return POSINF; }
-
 [[nodiscard]] __forceinline__ __device__ FatID intern_exp(State* s, uint8_t child_idx) {
     return intern(s, Tag::EXP, static_cast<int8_t>(child_idx), 0);
 }
@@ -693,7 +687,7 @@ enum class Leaf : uint8_t {
         case Leaf::ONE:        return RAT_ONE;
         case Leaf::VAR0:       return intern_var(s, 0);
         case Leaf::VAR1:       return intern_var(s, 1);
-        case Leaf::NEGINF:     return get_neginf(s);
+        case Leaf::NEGINF:     return NEGINF;
         case Leaf::NUM_LEAVES_: break;
     }
     __builtin_unreachable();
