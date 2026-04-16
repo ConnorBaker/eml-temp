@@ -116,9 +116,11 @@
 
 static constexpr int     MAX_HITS   = 1048576;
 static constexpr int     POOL_SIZE  = 128;
+static_assert(POOL_SIZE <= UINT8_MAX, "POOL_SIZE must fit in uint8_t (pool_size counter and FatID::idx)");
 // Per-tag intern limit. No single tag may exceed this many pool entries.
 // Prevents one tag from hogging the pool and exhausting space for others.
 static constexpr int     INTERN_CAP = 32;
+static_assert(INTERN_CAP <= POOL_SIZE, "INTERN_CAP cannot exceed POOL_SIZE");
 
 // --- Node tags ---
 
