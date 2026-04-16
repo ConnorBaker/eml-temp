@@ -19,11 +19,10 @@
  *    is created through an intern function that deduplicates. Two
  *    expressions with the same structure always get the same pool ID.
  *
- * 3. Overflow is observable. If any thread exhausts its pool or intern
- *    tables, it sets an overflow flag, stops producing hits, and
+ * 3. Overflow is observable. If any thread exhausts its pool (POOL_SIZE
+ *    entries), it sets an overflow flag, stops producing hits, and
  *    increments a global atomic counter. The host reads this and errors.
- *    Once overflow is set, no intern table is written to (prevents
- *    poisoning cached lookups).
+ *    Once overflow is set, alloc() refuses to write new entries.
  *
  * 4. Convention: State* s is always the first parameter.
  *
@@ -83,24 +82,15 @@
  *
  *   POOL_SIZE: No closed-form bound from K exists due to interning
  *     (deduplication makes the number of allocated nodes input-dependent).
- *     Fixed allocation: 3 (Undef, Rat(0), Rat(1)) + MAX_VARS + 2
- *     (infinities) = 7 nodes. Per EML application: up to ~6 nodes in the
+ *     Fixed allocation: 5 (Undef, Rat(0), Rat(1), NegInf, PosInf) + up
+ *     to 2 variables = 7 nodes. Per EML application: up to ~6 nodes in the
  *     worst case (normalization cascade through sym_sub LN/LN case).
  *     Empirically: POOL_SIZE=64 suffices through K=17, overflows at K=19;
  *     POOL_SIZE=128 covers K=21 with headroom.
  *
- *   INTERN_CAP: Bounded above by POOL_SIZE (can't have more nodes of one
- *     tag than total pool entries). Distribution across tags is
- *     input-dependent; no tighter analytical bound exists.
- *
- *   NONE: Must satisfy POOL_SIZE < NONE. Used as sentinel for "not yet
- *     allocated" in var_id, id_neginf, id_posinf.
- *
- *   RAT_CAP: Pre-seeded with {0, 1}. New rationals arise from
- *     rat_arith (int8_t * int8_t, etc.). With only 0/1 as leaf rationals,
- *     arithmetic produces at most {-1, 0, 1, 2} in practice.
- *
- *   MAX_VARS: 2 (x, y). Binary targets use both; unary targets use 1.
+ *   Interning uses a linear scan of the pool itself (no separate intern
+ *   tables). Each scan compares a packed uint32_t target against pool
+ *   entries. The POOL_SIZE=128 limit applies globally across all tags.
  *
  *   MAX_LEAVES: Determines array sizes for leaf_types[] and stack[].
  *     A tree with K nodes has (K+1)/2 leaves. MAX_LEAVES=16 supports
@@ -126,8 +116,6 @@
 
 static constexpr int     MAX_HITS   = 1048576;
 static constexpr int     POOL_SIZE  = 128;
-static constexpr int     MAX_VARS   = 2;
-
 // --- Node tags ---
 
 enum class Tag : uint8_t {
@@ -166,13 +154,18 @@ using FatID = uint16_t;
     return static_cast<uint8_t>(x & 0xFF);
 }
 
+// Fixed pool indices. Pre-allocated in init_state at known positions.
 static constexpr uint8_t ID_UNDEF    = 0;
 static constexpr uint8_t ID_RAT_ZERO = 1;
 static constexpr uint8_t ID_RAT_ONE  = 2;
+static constexpr uint8_t ID_NEGINF   = 3;
+static constexpr uint8_t ID_POSINF   = 4;
 
 static constexpr FatID FAT_UNDEF    = (static_cast<uint16_t>(static_cast<uint8_t>(Tag::UNDEF)) << 8) | 0;
 static constexpr FatID FAT_RAT_ZERO = (static_cast<uint16_t>(static_cast<uint8_t>(Tag::RAT)) << 8) | 1;
 static constexpr FatID FAT_RAT_ONE  = (static_cast<uint16_t>(static_cast<uint8_t>(Tag::RAT)) << 8) | 2;
+static constexpr FatID FAT_NEGINF   = (static_cast<uint16_t>(static_cast<uint8_t>(Tag::NEGINF)) << 8) | 3;
+static constexpr FatID FAT_POSINF   = (static_cast<uint16_t>(static_cast<uint8_t>(Tag::POSINF)) << 8) | 4;
 
 // --- Node layout ---
 //
@@ -252,20 +245,16 @@ __device__ void store_node(State* s, uint8_t idx, Tag tag, int8_t c1, uint8_t c2
     return pn_to_fat(child, ci);
 }
 
-// --- Legacy pool accessors ---
-
-[[nodiscard]] __attribute__((pure)) __device__ Tag     ntag(const State& s, uint8_t id) { return s.pool[id].tag; }
-[[nodiscard]] __attribute__((pure)) __device__ uint8_t nc1(const State& s, uint8_t id)  { return static_cast<uint8_t>(s.pool[id].c1); }
-[[nodiscard]] __attribute__((pure)) __device__ uint8_t nc2(const State& s, uint8_t id)  { return s.pool[id].c2; }
-[[nodiscard]] __attribute__((pure)) __device__ int8_t  nrat(const State& s, uint8_t id) { return s.pool[id].c1; }
 
 // --- Initialization ---
 
 __device__ void init_state(State* s) {
-    store_node(s, 0, Tag::UNDEF, 0, 0);
-    store_node(s, 1, Tag::RAT,   0, 0);
-    store_node(s, 2, Tag::RAT,   1, 0);
-    s->pool_size = 3;
+    store_node(s, 0, Tag::UNDEF,  0, 0);
+    store_node(s, 1, Tag::RAT,    0, 0);
+    store_node(s, 2, Tag::RAT,    1, 0);
+    store_node(s, 3, Tag::NEGINF, 0, 0);
+    store_node(s, 4, Tag::POSINF, 0, 0);
+    s->pool_size = 5;
     s->overflow = false;
 }
 
@@ -303,13 +292,9 @@ __device__ void init_state(State* s) {
     return intern(s, Tag::RAT, val, 0);
 }
 
-[[nodiscard]] __device__ FatID get_neginf(State* s) {
-    return intern(s, Tag::NEGINF, 0, 0);
-}
-
-[[nodiscard]] __device__ FatID get_posinf(State* s) {
-    return intern(s, Tag::POSINF, 0, 0);
-}
+// NEGINF/POSINF are pre-allocated at fixed pool indices — no scan needed.
+[[nodiscard]] __attribute__((const)) __device__ FatID get_neginf(State*) { return FAT_NEGINF; }
+[[nodiscard]] __attribute__((const)) __device__ FatID get_posinf(State*) { return FAT_POSINF; }
 
 [[nodiscard]] __device__ FatID intern_exp(State* s, uint8_t child_idx) {
     return intern(s, Tag::EXP, static_cast<int8_t>(child_idx), 0);
@@ -612,106 +597,6 @@ static constexpr uint32_t MAX_LEAVES = 16;
 enum class Arity { UNARY, BINARY };
 
 // =====================================================================
-// PER-SHAPE KERNEL (original — one kernel launch per shape)
-// =====================================================================
-
-template <Arity ARITY>
-__device__ void search_kernel_impl(
-    const uint8_t* __restrict__ bytecode,
-    uint32_t       num_instrs,
-    uint32_t       num_leaves,
-    uint64_t       num_assignments,
-    uint32_t       target_id,
-    uint64_t*      hit_assign_ids,
-    uint32_t*      hit_count,
-    uint32_t*      overflow_count
-) {
-    constexpr const Leaf* LEAF_MAP = [] {
-        if constexpr (ARITY == Arity::UNARY)  return UNARY_LEAVES;
-        if constexpr (ARITY == Arity::BINARY) return BINARY_LEAVES;
-    }();
-    constexpr uint32_t NUM_TYPES = [] {
-        if constexpr (ARITY == Arity::UNARY)  return sizeof(UNARY_LEAVES)  / sizeof(Leaf);
-        if constexpr (ARITY == Arity::BINARY) return sizeof(BINARY_LEAVES) / sizeof(Leaf);
-    }();
-
-    uint64_t assign_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (assign_id >= num_assignments) return;
-
-    if (target_id > static_cast<uint32_t>(Target::SQR)) [[unlikely]] return;
-    Target target = static_cast<Target>(target_id);
-
-    State state;
-    init_state(&state);
-
-    FatID target_root = build_target(&state, target);
-
-    uint8_t leaf_types[MAX_LEAVES];
-    uint64_t tmp = assign_id;
-    for (uint32_t i = num_leaves; i-- > 0; ) {
-        leaf_types[i] = tmp % NUM_TYPES;
-        tmp /= NUM_TYPES;
-    }
-
-    FatID type_nodes[NUM_TYPES];
-    for (uint32_t t = 0; t < NUM_TYPES; t++)
-        type_nodes[t] = leaf_to_node(&state, LEAF_MAP[t]);
-
-    FatID stack[MAX_LEAVES];
-    int sp = 0;
-
-    for (uint32_t i = 0; i < num_instrs; i++) {
-        uint8_t op = __ldg(&bytecode[i]);
-        if (op < 128) {
-            stack[sp++] = type_nodes[leaf_types[op]];
-        } else {
-            FatID right = stack[--sp];
-            FatID left  = stack[--sp];
-            FatID result = sym_sub(&state, sym_exp(&state, left),
-                                           sym_ln(&state, right));
-            stack[sp++] = result;
-            if (result == FAT_UNDEF) [[unlikely]] { stack[0] = FAT_UNDEF; break; }
-        }
-    }
-
-    if (state.overflow) [[unlikely]] { atomicAdd(overflow_count, 1); return; }
-    if (stack[0] == target_root) [[unlikely]] {
-        uint32_t idx = atomicAdd(hit_count, 1);
-        if (idx < MAX_HITS) hit_assign_ids[idx] = assign_id;
-    }
-}
-
-extern "C" __global__ void search_kernel_rewrite_unary(
-    const uint8_t* __restrict__ bytecode,
-    uint32_t       num_instrs,
-    uint32_t       num_leaves,
-    uint64_t       num_assignments,
-    uint32_t       target_id,
-    uint64_t*      hit_assign_ids,
-    uint32_t*      hit_count,
-    uint32_t*      overflow_count
-) {
-    search_kernel_impl<Arity::UNARY>(
-        bytecode, num_instrs, num_leaves, num_assignments,
-        target_id, hit_assign_ids, hit_count, overflow_count);
-}
-
-extern "C" __global__ void search_kernel_rewrite_binary(
-    const uint8_t* __restrict__ bytecode,
-    uint32_t       num_instrs,
-    uint32_t       num_leaves,
-    uint64_t       num_assignments,
-    uint32_t       target_id,
-    uint64_t*      hit_assign_ids,
-    uint32_t*      hit_count,
-    uint32_t*      overflow_count
-) {
-    search_kernel_impl<Arity::BINARY>(
-        bytecode, num_instrs, num_leaves, num_assignments,
-        target_id, hit_assign_ids, hit_count, overflow_count);
-}
-
-// =====================================================================
 // BATCHED KERNEL — all shapes in a single launch
 // =====================================================================
 
@@ -737,8 +622,18 @@ __device__ void search_kernel_batched_impl(
     }();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-    uint64_t shape_idx = global_id / assignments_per_shape;
-    uint64_t assign_id = global_id % assignments_per_shape;
+
+    // For binary targets, assignments_per_shape = 4^num_leaves = 2^(2*num_leaves),
+    // so division/modulo can use shift/mask. For unary (3^n), falls back to division.
+    uint64_t shape_idx, assign_id;
+    if constexpr (ARITY == Arity::BINARY) {
+        uint32_t shift = 2 * num_leaves;  // log2(4^num_leaves)
+        shape_idx = global_id >> shift;
+        assign_id = global_id & ((uint64_t{1} << shift) - 1);
+    } else {
+        shape_idx = global_id / assignments_per_shape;
+        assign_id = global_id % assignments_per_shape;
+    }
 
     if (shape_idx >= num_shapes) return;
 
