@@ -29,6 +29,8 @@
  *    terminates because each call operates on node IDs allocated before
  *    the current call (children of existing pool nodes). Depth is bounded
  *    by POOL_SIZE.
+ *
+ * 5. Convention: State* s is always the first parameter.
  */
 
 #include <cstdint>
@@ -43,7 +45,6 @@
 static_assert(POOL_SIZE < NONE, "POOL_SIZE must be < NONE (0xFF sentinel)");
 
 // --- Node tags ---
-// The tag determines the node's kind and structure.
 
 #define TAG_VAR    0
 #define TAG_RAT    1
@@ -57,8 +58,7 @@ static_assert(POOL_SIZE < NONE, "POOL_SIZE must be < NONE (0xFF sentinel)");
 #define TAG_POSINF 9
 #define TAG_UNDEF  10
 
-// Kind classification. This is the core invariant:
-// every operation checks kind before doing anything else.
+// Kind classification.
 __device__ bool is_finite(uint8_t tag) { return tag <= TAG_RECIP; }
 __device__ bool is_undef(uint8_t tag)  { return tag == TAG_UNDEF; }
 
@@ -66,8 +66,8 @@ __device__ bool is_undef(uint8_t tag)  { return tag == TAG_UNDEF; }
 
 struct Node {
     uint8_t tag;
-    int8_t  c1;    // child1 / var_index / rat_value
-    uint8_t c2;    // child2 (binary nodes only)
+    int8_t  c1;
+    uint8_t c2;
     uint8_t _pad;
 };
 
@@ -110,8 +110,8 @@ __device__ int8_t  nrat(State* s, uint8_t id)  { return s->pool[id].c1; }
 
 __device__ void init_state(State* s) {
     s->pool[0] = {TAG_UNDEF, 0, 0, 0};
-    s->pool[1] = {TAG_RAT,   0, 0, 0};  // Rat(0)
-    s->pool[2] = {TAG_RAT,   1, 0, 0};  // Rat(1)
+    s->pool[1] = {TAG_RAT,   0, 0, 0};
+    s->pool[2] = {TAG_RAT,   1, 0, 0};
     s->pool_size = 3;
     s->overflow = false;
 
@@ -137,10 +137,7 @@ __device__ uint8_t alloc(State* s, uint8_t tag, int8_t c1, uint8_t c2) {
     return id;
 }
 
-// Every intern function: scan → capacity check → alloc → overflow check → store.
-// If overflow occurs at any step, return ID_UNDEF without writing the table.
-
-__device__ uint8_t intern_var(uint8_t idx, State* s) {
+__device__ uint8_t intern_var(State* s, uint8_t idx) {
     if (idx >= 2) { s->overflow = true; return ID_UNDEF; }
     if (s->var_id[idx] != NONE) return s->var_id[idx];
     uint8_t id = alloc(s, TAG_VAR, (int8_t)idx, 0);
@@ -149,7 +146,7 @@ __device__ uint8_t intern_var(uint8_t idx, State* s) {
     return id;
 }
 
-__device__ uint8_t intern_rat(int8_t val, State* s) {
+__device__ uint8_t intern_rat(State* s, int8_t val) {
     for (int i = 0; i < s->n_rat; i++)
         if (s->rat_vals[i] == val) return s->rat_ids[i];
     if (s->n_rat >= 8) { s->overflow = true; return ID_UNDEF; }
@@ -177,9 +174,8 @@ __device__ uint8_t get_posinf(State* s) {
     return id;
 }
 
-// Macro: define an intern function for a unary node type.
 #define DEF_INTERN_UNARY(name, arr, tag_val)                          \
-__device__ uint8_t intern_##name(uint8_t child, State* s) {           \
+__device__ uint8_t intern_##name(State* s, uint8_t child) {           \
     for (int i = 0; i < s->n_##arr; i++)                              \
         if (s->arr##_child[i] == child) return s->arr##_id[i];        \
     if (s->n_##arr >= INTERN_CAP) { s->overflow = true; return ID_UNDEF; } \
@@ -195,10 +191,8 @@ DEF_INTERN_UNARY(exp,   exp, TAG_EXP)
 DEF_INTERN_UNARY(ln,    ln,  TAG_LN)
 DEF_INTERN_UNARY(recip, rec, TAG_RECIP)
 
-// Macro: define an intern function for a binary node type.
-// `canon` = 1 for commutative ops (Add, Mul), 0 for non-commutative (Sub).
 #define DEF_INTERN_BINARY(name, arr, tag_val, canon)                  \
-__device__ uint8_t intern_##name(uint8_t c1, uint8_t c2, State* s) {  \
+__device__ uint8_t intern_##name(State* s, uint8_t c1, uint8_t c2) {  \
     uint8_t lo = canon ? ((c1 < c2) ? c1 : c2) : c1;                \
     uint8_t hi = canon ? ((c1 < c2) ? c2 : c1) : c2;                \
     for (int i = 0; i < s->n_##arr; i++)                              \
@@ -220,9 +214,9 @@ DEF_INTERN_BINARY(mul, mul, TAG_MUL, 1)
 
 // --- Safe rat arithmetic ---
 
-__device__ uint8_t rat_arith(int v, State* s) {
+__device__ uint8_t rat_arith(State* s, int v) {
     if (v < -128 || v > 127) { s->overflow = true; return ID_UNDEF; }
-    return intern_rat((int8_t)v, s);
+    return intern_rat(s, (int8_t)v);
 }
 
 // =====================================================================
@@ -232,242 +226,199 @@ __device__ uint8_t rat_arith(int v, State* s) {
 //   1. Handle UNDEF (return UNDEF)
 //   2. Handle infinities (small, exhaustive enumeration)
 //   3. Handle finite case (tag-specific simplification or intern)
-//
-// This structure makes it impossible to forget Undef or infinity handling.
 // =====================================================================
 
-__device__ uint8_t sym_mul(uint8_t a, uint8_t b, State* s);
-__device__ uint8_t sym_add(uint8_t a, uint8_t b, State* s);
-__device__ uint8_t sym_sub(uint8_t a, uint8_t b, State* s);
+__device__ uint8_t sym_mul(State* s, uint8_t a, uint8_t b);
+__device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b);
+__device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b);
 
-// --- sym_exp: exp(x) ---
+// --- sym_exp ---
 
-__device__ uint8_t sym_exp(uint8_t x, State* s) {
+__device__ uint8_t sym_exp(State* s, uint8_t x) {
     uint8_t t = ntag(s, x);
-
-    // 1. Undef
     if (is_undef(t)) return ID_UNDEF;
-
-    // 2. Infinities
-    if (t == TAG_NEGINF) return ID_RAT_ZERO;   // exp(-∞) = 0
-    if (t == TAG_POSINF) return get_posinf(s);  // exp(+∞) = +∞
-
-    // 3. Finite: cancellation and constant folding
-    if (t == TAG_LN) return nc1(s, x);                         // exp(ln(a)) = a
-    if (t == TAG_RAT && nrat(s, x) == 0) return ID_RAT_ONE;   // exp(0) = 1
-    return intern_exp(x, s);
+    if (t == TAG_NEGINF) return ID_RAT_ZERO;
+    if (t == TAG_POSINF) return get_posinf(s);
+    if (t == TAG_LN) return nc1(s, x);
+    if (t == TAG_RAT && nrat(s, x) == 0) return ID_RAT_ONE;
+    return intern_exp(s, x);
 }
 
-// --- sym_ln: ln(x) ---
+// --- sym_ln ---
 
-__device__ uint8_t sym_ln(uint8_t x, State* s) {
+__device__ uint8_t sym_ln(State* s, uint8_t x) {
     uint8_t t = ntag(s, x);
-
-    // 1. Undef
     if (is_undef(t)) return ID_UNDEF;
-
-    // 2. Infinities
-    if (t == TAG_NEGINF) return ID_UNDEF;       // ln(-∞) = ⊥
-    if (t == TAG_POSINF) return get_posinf(s);  // ln(+∞) = +∞
-
-    // 3. Finite
-    if (t == TAG_EXP) return nc1(s, x);                    // ln(exp(a)) = a
+    if (t == TAG_NEGINF) return ID_UNDEF;
+    if (t == TAG_POSINF) return get_posinf(s);
+    if (t == TAG_EXP) return nc1(s, x);
     if (t == TAG_RAT) {
         int8_t v = nrat(s, x);
-        if (v == 1) return ID_RAT_ZERO;                    // ln(1) = 0
-        if (v == 0) return get_neginf(s);                  // ln(0) = -∞
-        if (v < 0)  return ID_UNDEF;                       // ln(negative) = ⊥
+        if (v == 1) return ID_RAT_ZERO;
+        if (v == 0) return get_neginf(s);
+        if (v < 0)  return ID_UNDEF;
     }
-    return intern_ln(x, s);
+    return intern_ln(s, x);
 }
 
-// --- sym_recip: 1/x ---
+// --- sym_recip ---
 
-__device__ uint8_t sym_recip(uint8_t x, State* s) {
+__device__ uint8_t sym_recip(State* s, uint8_t x) {
     uint8_t t = ntag(s, x);
-
-    // 1. Undef
     if (is_undef(t)) return ID_UNDEF;
-
-    // 2. Infinities
-    if (t == TAG_NEGINF || t == TAG_POSINF) return ID_RAT_ZERO;  // 1/±∞ = 0
-
-    // 3. Finite
-    if (t == TAG_RECIP) return nc1(s, x);       // 1/(1/a) = a
+    if (t == TAG_NEGINF || t == TAG_POSINF) return ID_RAT_ZERO;
+    if (t == TAG_RECIP) return nc1(s, x);
     if (t == TAG_RAT) {
         int8_t v = nrat(s, x);
-        if (v == 1 || v == -1) return x;        // 1/±1 = ±1
-        if (v == 0) return ID_UNDEF;            // 1/0 = ⊥
+        if (v == 1 || v == -1) return x;
+        if (v == 0) return ID_UNDEF;
     }
-    if (t == TAG_MUL) {                          // 1/(a*b) = (1/a)*(1/b)
-        uint8_t ra = sym_recip(nc1(s, x), s);
-        uint8_t rb = sym_recip(nc2(s, x), s);
-        return sym_mul(ra, rb, s);
+    if (t == TAG_MUL) {
+        uint8_t ra = sym_recip(s, nc1(s, x));
+        uint8_t rb = sym_recip(s, nc2(s, x));
+        return sym_mul(s, ra, rb);
     }
-    return intern_recip(x, s);
+    return intern_recip(s, x);
 }
 
-// --- sym_mul: a * b ---
+// --- sym_mul ---
 
-__device__ uint8_t sym_mul(uint8_t a, uint8_t b, State* s) {
+__device__ uint8_t sym_mul(State* s, uint8_t a, uint8_t b) {
     uint8_t ta = ntag(s, a);
     uint8_t tb = ntag(s, b);
 
-    // 1. Undef
     if (is_undef(ta) || is_undef(tb)) return ID_UNDEF;
 
-    // 2. Infinities (at least one infinite, neither undef)
     if (!is_finite(ta) || !is_finite(tb)) {
-        // 0 * ±∞ = ⊥ (indeterminate)
         if (a == ID_RAT_ZERO || b == ID_RAT_ZERO) return ID_UNDEF;
-        // ±∞ * finite_nonzero or ±∞ * ±∞: result is ±∞ based on signs.
-        // We don't track sign of finite expressions, so just propagate infinity.
-        // This is conservative: the result won't match any finite target.
         if (ta == TAG_POSINF || tb == TAG_POSINF) return get_posinf(s);
         return get_neginf(s);
     }
 
-    // 3. Finite × Finite
     if (ta == TAG_RAT && tb == TAG_RAT)
-        return rat_arith((int)nrat(s, a) * (int)nrat(s, b), s);
+        return rat_arith(s, (int)nrat(s, a) * (int)nrat(s, b));
     if (a == ID_RAT_ONE) return b;
     if (b == ID_RAT_ONE) return a;
     if (a == ID_RAT_ZERO || b == ID_RAT_ZERO) return ID_RAT_ZERO;
-    if (ta == TAG_RAT && nrat(s, a) == -1) return sym_sub(ID_RAT_ZERO, b, s);
-    if (tb == TAG_RAT && nrat(s, b) == -1) return sym_sub(ID_RAT_ZERO, a, s);
+    if (ta == TAG_RAT && nrat(s, a) == -1) return sym_sub(s, ID_RAT_ZERO, b);
+    if (tb == TAG_RAT && nrat(s, b) == -1) return sym_sub(s, ID_RAT_ZERO, a);
     if (ta == TAG_RECIP && nc1(s, a) == b) return ID_RAT_ONE;
     if (tb == TAG_RECIP && nc1(s, b) == a) return ID_RAT_ONE;
-    return intern_mul(a, b, s);
+    return intern_mul(s, a, b);
 }
 
-// --- sym_sub: a - b ---
+// --- sym_sub ---
 
-__device__ uint8_t sym_sub(uint8_t a, uint8_t b, State* s) {
+__device__ uint8_t sym_sub(State* s, uint8_t a, uint8_t b) {
     uint8_t ta = ntag(s, a);
     uint8_t tb = ntag(s, b);
 
-    // 1. Undef
     if (is_undef(ta) || is_undef(tb)) return ID_UNDEF;
 
-    // 2. Infinities (at least one infinite, neither undef)
     if (!is_finite(ta) || !is_finite(tb)) {
-        // Same-sign infinity: indeterminate
-        if (ta == tb) return ID_UNDEF;  // -∞ - (-∞), +∞ - (+∞)
-        // a - (-∞) = +∞, a - (+∞) = -∞
+        if (ta == tb) return ID_UNDEF;
         if (tb == TAG_NEGINF) return get_posinf(s);
         if (tb == TAG_POSINF) return get_neginf(s);
-        // (+∞) - b = +∞, (-∞) - b = -∞
         if (ta == TAG_POSINF) return get_posinf(s);
-        return get_neginf(s);  // ta == TAG_NEGINF
+        return get_neginf(s);
     }
 
-    // 3. Finite - Finite
-    if (a == b) return ID_RAT_ZERO;                          // a - a = 0
+    if (a == b) return ID_RAT_ZERO;
 
     if (ta == TAG_RAT && tb == TAG_RAT)
-        return rat_arith((int)nrat(s, a) - (int)nrat(s, b), s);
+        return rat_arith(s, (int)nrat(s, a) - (int)nrat(s, b));
 
-    if (b == ID_RAT_ZERO) return a;                          // a - 0 = a
+    if (b == ID_RAT_ZERO) return a;
 
-    // Negation rules (a = 0)
     if (a == ID_RAT_ZERO) {
-        if (tb == TAG_LN) {                                  // 0 - ln(x) = ln(1/x)
-            uint8_t r = sym_recip(nc1(s, b), s);
-            return sym_ln(r, s);
+        if (tb == TAG_LN) {
+            uint8_t r = sym_recip(s, nc1(s, b));
+            return sym_ln(s, r);
         }
-        if (tb == TAG_SUB && nc1(s, b) == ID_RAT_ZERO)      // 0 - (0 - x) = x
+        if (tb == TAG_SUB && nc1(s, b) == ID_RAT_ZERO)
             return nc2(s, b);
     }
 
-    // a - (-b) = a + b
     if (tb == TAG_SUB && nc1(s, b) == ID_RAT_ZERO)
-        return sym_add(a, nc2(s, b), s);
+        return sym_add(s, a, nc2(s, b));
 
-    // Sub identity rules (interned IDs make these O(1) comparisons)
-    if (tb == TAG_SUB && a == nc1(s, b))                     // a - (a - b') = b'
+    if (tb == TAG_SUB && a == nc1(s, b))
         return nc2(s, b);
-    if (ta == TAG_SUB && nc1(s, a) == b)                     // (a' - b') - a' = -(b')
-        return sym_sub(ID_RAT_ZERO, nc2(s, a), s);
-    if (ta == TAG_SUB && tb == TAG_SUB && nc1(s, a) == nc1(s, b))  // (a'-b')-(a'-c') = c'-b'
-        return sym_sub(nc2(s, b), nc2(s, a), s);
+    if (ta == TAG_SUB && nc1(s, a) == b)
+        return sym_sub(s, ID_RAT_ZERO, nc2(s, a));
+    if (ta == TAG_SUB && tb == TAG_SUB && nc1(s, a) == nc1(s, b))
+        return sym_sub(s, nc2(s, b), nc2(s, a));
 
-    // Ln combination
-    if (ta == TAG_LN && tb == TAG_LN) {                      // ln(a) - ln(b) = ln(a/b)
-        uint8_t r = sym_recip(nc1(s, b), s);
-        uint8_t p = sym_mul(nc1(s, a), r, s);
-        return sym_ln(p, s);
+    if (ta == TAG_LN && tb == TAG_LN) {
+        uint8_t r = sym_recip(s, nc1(s, b));
+        uint8_t p = sym_mul(s, nc1(s, a), r);
+        return sym_ln(s, p);
     }
 
-    return intern_sub(a, b, s);
+    return intern_sub(s, a, b);
 }
 
-// --- sym_add: a + b ---
+// --- sym_add ---
 
-__device__ uint8_t sym_add(uint8_t a, uint8_t b, State* s) {
+__device__ uint8_t sym_add(State* s, uint8_t a, uint8_t b) {
     uint8_t ta = ntag(s, a);
     uint8_t tb = ntag(s, b);
 
-    // 1. Undef
     if (is_undef(ta) || is_undef(tb)) return ID_UNDEF;
 
-    // 2. Infinities (at least one infinite, neither undef)
     if (!is_finite(ta) || !is_finite(tb)) {
-        // Opposite-sign infinity: indeterminate
         if ((ta == TAG_POSINF && tb == TAG_NEGINF) ||
             (ta == TAG_NEGINF && tb == TAG_POSINF)) return ID_UNDEF;
         if (ta == TAG_POSINF || tb == TAG_POSINF) return get_posinf(s);
         return get_neginf(s);
     }
 
-    // 3. Finite + Finite
     if (ta == TAG_RAT && tb == TAG_RAT)
-        return rat_arith((int)nrat(s, a) + (int)nrat(s, b), s);
+        return rat_arith(s, (int)nrat(s, a) + (int)nrat(s, b));
     if (a == ID_RAT_ZERO) return b;
     if (b == ID_RAT_ZERO) return a;
 
-    // Ln combination
-    if (ta == TAG_LN && tb == TAG_LN) {                      // ln(a) + ln(b) = ln(a*b)
-        uint8_t p = sym_mul(nc1(s, a), nc1(s, b), s);
-        return sym_ln(p, s);
+    if (ta == TAG_LN && tb == TAG_LN) {
+        uint8_t p = sym_mul(s, nc1(s, a), nc1(s, b));
+        return sym_ln(s, p);
     }
 
-    return intern_add(a, b, s);
+    return intern_add(s, a, b);
 }
 
 // =====================================================================
 // TARGET, LEAF, AND KERNEL
 // =====================================================================
 
-__device__ uint8_t build_target(int id, State* s) {
-    uint8_t v0 = intern_var(0, s);
+__device__ uint8_t build_target(State* s, int id) {
+    uint8_t v0 = intern_var(s, 0);
     uint8_t v1;
     switch (id) {
-        case 0: return sym_exp(v0, s);                              // exp(x)
-        case 1: return sym_ln(v0, s);                               // ln(x)
-        case 2: return sym_sub(ID_RAT_ZERO, v0, s);                // -x
-        case 3: return sym_recip(v0, s);                            // 1/x
-        case 4: v1 = intern_var(1, s); return sym_sub(v0, v1, s);  // x - y
-        case 5: v1 = intern_var(1, s); return sym_add(v0, v1, s);  // x + y
-        case 6: v1 = intern_var(1, s); return sym_mul(v0, v1, s);  // x * y
-        case 7: v1 = intern_var(1, s);                              // x / y
-               return sym_mul(v0, sym_recip(v1, s), s);
-        case 8: return sym_mul(v0, v0, s);                          // x²
+        case 0: return sym_exp(s, v0);
+        case 1: return sym_ln(s, v0);
+        case 2: return sym_sub(s, ID_RAT_ZERO, v0);
+        case 3: return sym_recip(s, v0);
+        case 4: v1 = intern_var(s, 1); return sym_sub(s, v0, v1);
+        case 5: v1 = intern_var(s, 1); return sym_add(s, v0, v1);
+        case 6: v1 = intern_var(s, 1); return sym_mul(s, v0, v1);
+        case 7: v1 = intern_var(s, 1); return sym_mul(s, v0, sym_recip(s, v1));
+        case 8: return sym_mul(s, v0, v0);
         default: return NONE;
     }
 }
 
-__device__ uint8_t leaf_to_node(uint8_t leaf_type, int num_types, State* s) {
+__device__ uint8_t leaf_to_node(State* s, uint8_t leaf_type, int num_types) {
     if (num_types == 4) {
         switch (leaf_type) {
             case 0: return ID_RAT_ONE;
-            case 1: return intern_var(0, s);
-            case 2: return intern_var(1, s);
+            case 1: return intern_var(s, 0);
+            case 2: return intern_var(s, 1);
             case 3: return get_neginf(s);
         }
     } else {
         switch (leaf_type) {
             case 0: return ID_RAT_ONE;
-            case 1: return intern_var(0, s);
+            case 1: return intern_var(s, 0);
             case 2: return get_neginf(s);
         }
     }
@@ -492,10 +443,9 @@ extern "C" __global__ void search_kernel_rewrite(
     State state;
     init_state(&state);
 
-    uint8_t target_root = build_target(target_id, &state);
+    uint8_t target_root = build_target(&state, target_id);
     if (target_root == NONE) return;
 
-    // Decode leaf assignment
     uint8_t leaf_types[16];
     uint64_t tmp = assign_id;
     for (int i = num_leaves - 1; i >= 0; i--) {
@@ -505,9 +455,8 @@ extern "C" __global__ void search_kernel_rewrite(
 
     uint8_t type_nodes[4];
     for (int t = 0; t < num_types; t++)
-        type_nodes[t] = leaf_to_node(t, num_types, &state);
+        type_nodes[t] = leaf_to_node(&state, t, num_types);
 
-    // Evaluate
     uint8_t stack[16];
     int sp = 0;
 
@@ -518,8 +467,8 @@ extern "C" __global__ void search_kernel_rewrite(
         } else {
             uint8_t right = stack[--sp];
             uint8_t left  = stack[--sp];
-            uint8_t result = sym_sub(sym_exp(left, &state),
-                                     sym_ln(right, &state), &state);
+            uint8_t result = sym_sub(&state, sym_exp(&state, left),
+                                             sym_ln(&state, right));
             stack[sp++] = result;
             if (result == ID_UNDEF) { stack[0] = ID_UNDEF; break; }
         }
