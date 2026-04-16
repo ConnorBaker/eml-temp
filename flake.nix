@@ -43,6 +43,11 @@
               cudaSupport = true;
               cudaCapabilities = [ "8.9" ];
             };
+            overlays = [
+              (final: _prev: {
+                cudaPackages = final.cudaPackages_13_2;
+              })
+            ];
           };
 
           legacyPackages = pkgs;
@@ -74,9 +79,15 @@
               pkgs.cudaPackages.cuda_nvdisasm
               pkgs.cudaPackages.cuda_sanitizer_api
               pkgs.cudaPackages.nsight_compute
+              pkgs.cudaPackages.libcurand
+              pkgs.llvmPackages_latest.clang
             ];
             # libcuda.so (NVIDIA driver) lives in the OpenGL driver runpath on NixOS
             env.LD_LIBRARY_PATH = "/run/opengl-driver/lib";
+            # CUDA_PATH for clang's --cuda-path (needs bin/ptxas and include/)
+            shellHook = ''
+              export CUDA_PATH="${pkgs.cudaPackages.cuda_nvcc}"
+            '';
           };
 
           pre-commit.settings.hooks = {

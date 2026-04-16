@@ -136,10 +136,10 @@ enum class Tag : uint8_t {
     UNDEF,
 };
 
-[[nodiscard]] __attribute__((const)) __device__ bool is_finite(Tag tag) {
+[[nodiscard]] __attribute__((const)) __forceinline__ __device__ bool is_finite(Tag tag) {
     return tag != Tag::NEGINF && tag != Tag::POSINF && tag != Tag::UNDEF;
 }
-[[nodiscard]] __attribute__((const)) __device__ bool is_undef(Tag tag) { return tag == Tag::UNDEF; }
+[[nodiscard]] __attribute__((const)) __forceinline__ __device__ bool is_undef(Tag tag) { return tag == Tag::UNDEF; }
 
 // --- FatID: tag + pool index in a single 16-bit word ---
 //
@@ -219,19 +219,19 @@ struct State {
 // --- Pool helpers ---
 
 // Load a child's FatID from a parent node (one pool read).
-[[nodiscard]] __device__ FatID child1_fat(const State& s, Node parent) {
+[[nodiscard]] __forceinline__ __device__ FatID child1_fat(const State& s, Node parent) {
     uint8_t ci = parent.c1();
     return s.pool[ci].to_fat(ci);
 }
 
-[[nodiscard]] __device__ FatID child2_fat(const State& s, Node parent) {
+[[nodiscard]] __forceinline__ __device__ FatID child2_fat(const State& s, Node parent) {
     uint8_t ci = parent.c2();
     return s.pool[ci].to_fat(ci);
 }
 
 // --- Initialization ---
 
-__device__ void init_state(State* s) {
+__forceinline__ __device__ void init_state(State* s) {
     s->pool[0] = {Tag::UNDEF,  0, 0};
     s->pool[1] = {Tag::RAT,    0, 0};
     s->pool[2] = {Tag::RAT,    1, 0};
@@ -247,7 +247,7 @@ __device__ void init_state(State* s) {
 // a single uint32_t comparison per entry.
 // This replaces 6 separate intern table structs (486B), halving State size.
 
-[[nodiscard]] __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
+[[nodiscard]] __forceinline__ __device__ uint8_t alloc(State* s, Tag tag, int8_t c1, uint8_t c2) {
     if (s->pool_size >= POOL_SIZE) [[unlikely]] { s->overflow = true; return UNDEF.idx(); }
     uint8_t id = s->pool_size++;
     s->pool[id] = {tag, c1, c2};
@@ -258,7 +258,7 @@ __device__ void init_state(State* s) {
 // Enforces both per-tag (INTERN_CAP) and global (POOL_SIZE) limits.
 // The per-tag count is computed on-the-fly during the scan (free — the
 // tag byte is already loaded as part of the uint32_t comparison).
-[[nodiscard]] __device__ FatID intern(State* s, Tag tag, int8_t c1, uint8_t c2) {
+[[nodiscard]] __forceinline__ __device__ FatID intern(State* s, Tag tag, int8_t c1, uint8_t c2) {
     Node target{tag, c1, c2};
     uint8_t tag_byte = static_cast<uint8_t>(tag);
     int tag_count = 0;
@@ -276,38 +276,38 @@ __device__ void init_state(State* s) {
     return FatID{tag, id};
 }
 
-[[nodiscard]] __device__ FatID intern_var(State* s, uint8_t idx) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_var(State* s, uint8_t idx) {
     return intern(s, Tag::VAR, static_cast<int8_t>(idx), 0);
 }
 
-[[nodiscard]] __device__ FatID intern_rat(State* s, int8_t val) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_rat(State* s, int8_t val) {
     return intern(s, Tag::RAT, val, 0);
 }
 
 // NEGINF/POSINF are pre-allocated at fixed pool indices — no scan needed.
-[[nodiscard]] __attribute__((const)) __device__ FatID get_neginf(State*) { return NEGINF; }
-[[nodiscard]] __attribute__((const)) __device__ FatID get_posinf(State*) { return POSINF; }
+[[nodiscard]] __attribute__((const)) __forceinline__ __device__ FatID get_neginf(State*) { return NEGINF; }
+[[nodiscard]] __attribute__((const)) __forceinline__ __device__ FatID get_posinf(State*) { return POSINF; }
 
-[[nodiscard]] __device__ FatID intern_exp(State* s, uint8_t child_idx) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_exp(State* s, uint8_t child_idx) {
     return intern(s, Tag::EXP, static_cast<int8_t>(child_idx), 0);
 }
-[[nodiscard]] __device__ FatID intern_ln(State* s, uint8_t child_idx) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_ln(State* s, uint8_t child_idx) {
     return intern(s, Tag::LN, static_cast<int8_t>(child_idx), 0);
 }
-[[nodiscard]] __device__ FatID intern_recip(State* s, uint8_t child_idx) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_recip(State* s, uint8_t child_idx) {
     return intern(s, Tag::RECIP, static_cast<int8_t>(child_idx), 0);
 }
-[[nodiscard]] __device__ FatID intern_sub(State* s, FatID c1, FatID c2) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_sub(State* s, FatID c1, FatID c2) {
     uint8_t c1i = c1.idx(), c2i = c2.idx();
     return intern(s, Tag::SUB, static_cast<int8_t>(c1i), c2i);
 }
-[[nodiscard]] __device__ FatID intern_add(State* s, FatID c1, FatID c2) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_add(State* s, FatID c1, FatID c2) {
     uint8_t c1i = c1.idx(), c2i = c2.idx();
     uint8_t lo = (c1i < c2i) ? c1i : c2i;
     uint8_t hi = (c1i < c2i) ? c2i : c1i;
     return intern(s, Tag::ADD, static_cast<int8_t>(lo), hi);
 }
-[[nodiscard]] __device__ FatID intern_mul(State* s, FatID c1, FatID c2) {
+[[nodiscard]] __forceinline__ __device__ FatID intern_mul(State* s, FatID c1, FatID c2) {
     uint8_t c1i = c1.idx(), c2i = c2.idx();
     uint8_t lo = (c1i < c2i) ? c1i : c2i;
     uint8_t hi = (c1i < c2i) ? c2i : c1i;
@@ -316,7 +316,7 @@ __device__ void init_state(State* s) {
 
 // --- Safe rat arithmetic ---
 
-[[nodiscard]] __device__ FatID rat_arith(State* s, int v) {
+[[nodiscard]] __forceinline__ __device__ FatID rat_arith(State* s, int v) {
     if (v < -128 || v > 127) [[unlikely]] { s->overflow = true; return UNDEF; }
     return intern_rat(s, static_cast<int8_t>(v));
 }
@@ -365,13 +365,13 @@ struct Decision {
     FatID saved;        // CALL: captured variable in the continuation.
 };
 
-__device__ Decision done(FatID v) {
+[[nodiscard]] __forceinline__ __device__ Decision done(FatID v) {
     return {Decision::DONE, v, {}, {}, 0, {}};
 }
-__device__ Decision tail(Alg a, FatID x, FatID y = {}) {
+[[nodiscard]] __forceinline__ __device__ Decision tail(Alg a, FatID x, FatID y = {}) {
     return {Decision::TAIL, x, y, a, 0, {}};
 }
-__device__ Decision call(Alg a, FatID x, uint8_t k, FatID saved, FatID y = {}) {
+[[nodiscard]] __forceinline__ __device__ Decision call(Alg a, FatID x, uint8_t k, FatID saved, FatID y = {}) {
     return {Decision::CALL, x, y, a, k, saved};
 }
 
@@ -455,7 +455,7 @@ struct Frame { uint8_t k; FatID saved; };
 // via packed node loads) and returns a Decision. No function calls to
 // other sym_* functions — only Decisions requesting further evaluation.
 
-__device__ Decision recip_alg(State* s, FatID x) {
+[[nodiscard]] __forceinline__ __device__ Decision recip_alg(State* s, FatID x) {
     Tag t = x.tag();
     uint8_t xi = x.idx();
     if (is_undef(t)) [[unlikely]] return done(UNDEF);
@@ -480,7 +480,7 @@ __device__ Decision recip_alg(State* s, FatID x) {
     return done(intern_recip(s, xi));
 }
 
-__device__ Decision mul_alg(State* s, FatID a, FatID b) {
+[[nodiscard]] __forceinline__ __device__ Decision mul_alg(State* s, FatID a, FatID b) {
     Tag ta = a.tag(), tb = b.tag();
     if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
@@ -502,7 +502,7 @@ __device__ Decision mul_alg(State* s, FatID a, FatID b) {
     return done(intern_mul(s, a, b));
 }
 
-__device__ Decision sub_alg(State* s, FatID a, FatID b) {
+[[nodiscard]] __forceinline__ __device__ Decision sub_alg(State* s, FatID a, FatID b) {
     Tag ta = a.tag(), tb = b.tag();
     if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
@@ -543,7 +543,7 @@ __device__ Decision sub_alg(State* s, FatID a, FatID b) {
     return done(intern_sub(s, a, b));
 }
 
-__device__ Decision add_alg(State* s, FatID a, FatID b) {
+[[nodiscard]] __forceinline__ __device__ Decision add_alg(State* s, FatID a, FatID b) {
     Tag ta = a.tag(), tb = b.tag();
     if (is_undef(ta) || is_undef(tb)) [[unlikely]] return done(UNDEF);
     if (!is_finite(ta) || !is_finite(tb)) [[unlikely]] {
@@ -635,13 +635,13 @@ FatID hylo(State* s, Alg alg, FatID a, FatID b = {}) {
 // --- Public API: thin wrappers over hylo ---
 
 // Thin wrappers: the compiler will inline these into a direct call to hylo.
-[[nodiscard]] __device__
+[[nodiscard]] __forceinline__ __device__
 FatID sym_recip(State* s, FatID x)          { return hylo(s, Alg::RECIP, x); }
-[[nodiscard]] __device__
+[[nodiscard]] __forceinline__ __device__
 FatID sym_mul(State* s, FatID a, FatID b)   { return hylo(s, Alg::MUL, a, b); }
-[[nodiscard]] __device__
+[[nodiscard]] __forceinline__ __device__
 FatID sym_sub(State* s, FatID a, FatID b)   { return hylo(s, Alg::SUB, a, b); }
-[[nodiscard]] __device__
+[[nodiscard]] __forceinline__ __device__
 FatID sym_add(State* s, FatID a, FatID b)   { return hylo(s, Alg::ADD, a, b); }
 
 // =====================================================================
@@ -660,7 +660,7 @@ enum class Target : uint32_t {
     SQR,
 };
 
-[[nodiscard]] __device__ FatID build_target(State* s, Target target) {
+[[nodiscard]] __forceinline__ __device__ FatID build_target(State* s, Target target) {
     FatID v0 = intern_var(s, 0);
     FatID v1;
     switch (target) {
@@ -685,7 +685,7 @@ enum class Leaf : uint8_t {
     NUM_LEAVES_,
 };
 
-[[nodiscard]] __device__ FatID leaf_to_node(State* s, Leaf leaf) {
+[[nodiscard]] __forceinline__ __device__ FatID leaf_to_node(State* s, Leaf leaf) {
     switch (leaf) {
         case Leaf::ONE:        return RAT_ONE;
         case Leaf::VAR0:       return intern_var(s, 0);
