@@ -443,8 +443,7 @@ struct Frame { uint8_t k; FatID saved; };
 
 [[nodiscard]] __forceinline__ __device__ FatID sym_ln(State* s, FatID x) {
     Tag t = x.tag();
-    if (t == Tag::UNDEF) [[unlikely]] return UNDEF;
-    if (t == Tag::NEGINF) [[unlikely]] return UNDEF;
+    if (t == Tag::UNDEF || t == Tag::NEGINF) [[unlikely]] return UNDEF;
     if (t == Tag::POSINF) return POSINF;
     uint8_t xi = x.idx();
     Node nx = s->pool[xi];
