@@ -31,7 +31,9 @@ impl CostModel {
     /// Uniform cost model: every constructor costs 1.
     /// Use for mathematical simplification (fewest nodes).
     pub fn uniform() -> Self {
-        Self::new(1)
+        let mut m = Self::new(1);
+        m.set("Lift", 0); // Lift is transparent coercion
+        m
     }
 
     /// CPU instruction cost model from survey data (survey/cpu/results.csv).
@@ -83,6 +85,7 @@ impl CostModel {
         m.set("Fmax", 23);
         m.set("Copysign", 2);
         m.set("Remainder", 25);
+        m.set("Lift", 0);
         m
     }
 
@@ -127,6 +130,7 @@ impl CostModel {
         m.set("Erfc", 147);
         m.set("Fmin", 5);
         m.set("Fmax", 5);
+        m.set("Lift", 0);
         m
     }
 
@@ -149,6 +153,7 @@ impl CostModel {
         m.set("Cos", 4);
         m.set("Tan", 6);
         m.set("Pow", 7);
+        m.set("Lift", 0);
         m
     }
 
@@ -208,6 +213,8 @@ impl CostModel {
             ("Copysign", " Expr Expr"),
             ("Remainder", " Expr Expr"),
             ("Fma", " Expr Expr Expr"),
+            // Transparent coercion wrapping Exp/Log results
+            ("Lift", " Expr"),
         ] {
             out.push_str(&format!("  ({name}{args} :cost {})\n", self.cost(name)));
         }

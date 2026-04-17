@@ -1,4 +1,11 @@
 target,k,sexp,reduction
 exp,3,(EML (Var 0) (One)),(Exp (Var 0))
+ln,7,(EML (One) (EML (EML (One) (Var 0)) (One))),(Log (Var 0))
+neg,5,(EML (NegInf) (EML (Var 0) (One))),(Sub (Log (One)) (Var 0))
+recip,5,(EML (EML (NegInf) (Var 0)) (One)),(Exp (Sub (Log (One)) (Log (Var 0))))
 sub,11,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (Var 1) (One))),(Sub (Var 0) (Var 1))
 add,15,(EML (EML (One) (EML (EML (One) (Var 0)) (One))) (EML (EML (NegInf) (EML (Var 1) (One))) (One))),(Sub (Var 0) (Sub (Log (One)) (Var 1)))
+mul,17,(EML (EML (NegInf) (EML (EML (EML (One) (EML (EML (One) (EML (NegInf) (Var 0))) (One))) (Var 1)) (One))) (One)),(Exp (Sub (Log (One)) (Log (Exp (EML (Log (Sub (Log (One)) (Log (Var 0)))) (Var 1))))))
+div,17,(EML (EML (EML (One) (EML (EML (One) (EML (One) (Var 1))) (One))) (EML (EML (One) (Var 0)) (One))) (One)),(Exp (EML (Log (EML (One) (Var 1))) (Exp (EML (One) (Var 0)))))
+sqr,17,(EML (EML (NegInf) (EML (EML (EML (One) (EML (EML (One) (EML (NegInf) (Var 0))) (One))) (Var 0)) (One))) (One)),(Exp (Sub (Log (One)) (Log (Exp (EML (Log (Sub (Log (One)) (Log (Var 0)))) (Var 0))))))
+half,19,(EML (EML (NegInf) (EML (EML (NegInf) (Var 0)) (EML (EML (NegInf) (EML (EML (EML (NegInf) (Var 0)) (One)) (One))) (One)))) (One)),(Exp (EML (Log (Log (One))) (EML (Sub (Log (One)) (Log (Var 0))) (Exp (Sub (Log (One)) (Log (Exp (Exp (Sub (Log (One)) (Log (Var 0)))))))))))

@@ -26,38 +26,58 @@ Expr rat_arith(State* s, int v) {
     return intern_rat(s, static_cast<int8_t>(v));
 }
 
-enum class Alg : uint8_t { RECIP, MUL, SUB, ADD };
+// ------------ Alg / Kont type lists ------------
+// Forward-declared so the Decision factories can compute indices. Full
+// definitions appear after the case classes and visitors they delegate to.
 
+struct AlgRecip;
+struct AlgMul;
+struct AlgSub;
+struct AlgAdd;
+
+using Algs = std::tuple<AlgRecip, AlgMul, AlgSub, AlgAdd>;
+using Alg  = uint8_t;  // runtime index into Algs
+
+struct KontLn;
+struct KontMul;
+struct KontRecipMul;
+struct KontMulLn;
+struct KontNeg;
+
+using Konts = std::tuple<KontLn, KontMul, KontRecipMul, KontMulLn, KontNeg>;
+using Kont  = uint8_t;  // runtime index into Konts
+
+// Unified Decision record for both alg and kont dispatch.
+// Alg context:  TAIL = restart alg;  CALL = push cont & restart alg;
+//               DONE = start unwinding with d.val.
+// Kont context: TAIL / CALL identical;
+//               DONE = continue unwinding with d.val as new result.
 struct Decision {
     enum Kind : uint8_t { DONE, TAIL, CALL } kind;
-    Expr    val;
-    Expr    arg2;
-    Alg     alg;
-    uint8_t cont;
-    Expr    saved;
+    Expr val;    // DONE: result; TAIL/CALL: first alg arg
+    Expr arg2;   // TAIL/CALL: second alg arg
+    Alg  alg;    // TAIL/CALL
+    Kont cont;   // CALL
+    Expr saved;  // CALL: saved value for the pushed frame
 };
 
 [[nodiscard]] __forceinline__ constexpr Decision done(Expr v) {
-    return {Decision::DONE, v, {}, {}, 0, {}};
+    return {Decision::DONE, v, {}, 0, 0, {}};
 }
 
-[[nodiscard]] __forceinline__ constexpr Decision tail(Alg a, Expr x, Expr y = {}) {
-    return {Decision::TAIL, x, y, a, 0, {}};
+template <class A>
+[[nodiscard]] __forceinline__ constexpr Decision tail(Expr x, Expr y = {}) {
+    return {Decision::TAIL, x, y, index_of_v<A, Algs>, 0, {}};
 }
 
-[[nodiscard]] __forceinline__ constexpr Decision call(Alg a, Expr x, uint8_t k, Expr saved, Expr y = {}) {
-    return {Decision::CALL, x, y, a, k, saved};
+template <class A, class K>
+[[nodiscard]] __forceinline__ constexpr Decision call(Expr x, Expr saved, Expr y = {}) {
+    return {Decision::CALL, x, y, index_of_v<A, Algs>, index_of_v<K, Konts>, saved};
 }
 
-enum Kont : uint8_t {
-    K_LN,
-    K_MUL,
-    K_RECIP_MUL,
-    K_MUL_LN,
-    K_NEG,
-};
+struct Frame { Kont k; Expr saved; };
 
-struct Frame { uint8_t k; Expr saved; };
+// ------------ Case classes ------------
 
 template <class Result>
 struct HandledCase {
@@ -235,8 +255,8 @@ struct RecipCase<Mul> : HandledCase<Decision> {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(State* s, Id<Mul> x) {
         ChildPair p = binary_children(*s, x);
-        return call(Alg::RECIP, pool_to_expr(*s, p.lhs),
-                    K_RECIP_MUL, pool_to_expr(*s, p.rhs));
+        return call<AlgRecip, KontRecipMul>(pool_to_expr(*s, p.lhs),
+                                            pool_to_expr(*s, p.rhs));
     }
 };
 
@@ -290,10 +310,10 @@ struct MulCase<A, B> : HandledCase<Decision> {
         if (ae == EXPR_RAT_ZERO || be == EXPR_RAT_ZERO) return done(EXPR_RAT_ZERO);
 
         if constexpr (std::same_as<A, Rat>) {
-            if (rat_value(*s, a) == -1) return tail(Alg::SUB, EXPR_RAT_ZERO, be);
+            if (rat_value(*s, a) == -1) return tail<AlgSub>(EXPR_RAT_ZERO, be);
         }
         if constexpr (std::same_as<B, Rat>) {
-            if (rat_value(*s, b) == -1) return tail(Alg::SUB, EXPR_RAT_ZERO, ae);
+            if (rat_value(*s, b) == -1) return tail<AlgSub>(EXPR_RAT_ZERO, ae);
         }
         if constexpr (std::same_as<A, Recip>) {
             if (unary_child(*s, a) == be) return done(EXPR_RAT_ONE);
@@ -343,7 +363,7 @@ struct SubCase<A, B> : HandledCase<Decision> {
         if (be == EXPR_RAT_ZERO) return done(ae);
         if (ae == EXPR_RAT_ZERO) {
             if constexpr (std::same_as<B, Ln>) {
-                return call(Alg::RECIP, unary_child(*s, b), K_LN, {});
+                return call<AlgRecip, KontLn>(unary_child(*s, b), {});
             }
             if constexpr (std::same_as<B, Sub>) {
                 ChildPair p = binary_children(*s, b);
@@ -354,25 +374,25 @@ struct SubCase<A, B> : HandledCase<Decision> {
         if constexpr (std::same_as<B, Sub>) {
             ChildPair pb = binary_children(*s, b);
             if (pool_to_expr(*s, pb.lhs) == EXPR_RAT_ZERO)
-                return tail(Alg::ADD, ae, pool_to_expr(*s, pb.rhs));
+                return tail<AlgAdd>(ae, pool_to_expr(*s, pb.rhs));
             if (ae == pool_to_expr(*s, pb.lhs))
                 return done(pool_to_expr(*s, pb.rhs));
         }
         if constexpr (std::same_as<A, Sub>) {
             ChildPair pa = binary_children(*s, a);
             if (pool_to_expr(*s, pa.lhs) == be)
-                return tail(Alg::SUB, EXPR_RAT_ZERO, pool_to_expr(*s, pa.rhs));
+                return tail<AlgSub>(EXPR_RAT_ZERO, pool_to_expr(*s, pa.rhs));
             if (pool_to_expr(*s, pa.lhs) == EXPR_RAT_ZERO)
-                return call(Alg::ADD, pool_to_expr(*s, pa.rhs), K_NEG, {}, be);
+                return call<AlgAdd, KontNeg>(pool_to_expr(*s, pa.rhs), {}, be);
         }
         if constexpr (std::same_as<A, Sub> && std::same_as<B, Sub>) {
             ChildPair pa = binary_children(*s, a);
             ChildPair pb = binary_children(*s, b);
             if (pa.lhs == pb.lhs)
-                return tail(Alg::SUB, pool_to_expr(*s, pb.rhs), pool_to_expr(*s, pa.rhs));
+                return tail<AlgSub>(pool_to_expr(*s, pb.rhs), pool_to_expr(*s, pa.rhs));
         }
         if constexpr (std::same_as<A, Ln> && std::same_as<B, Ln>) {
-            return call(Alg::RECIP, unary_child(*s, b), K_MUL_LN, unary_child(*s, a));
+            return call<AlgRecip, KontMulLn>(unary_child(*s, b), unary_child(*s, a));
         }
         return done(intern_binary<Sub>(s, ae, be));
     }
@@ -416,17 +436,17 @@ struct AddCase<A, B> : HandledCase<Decision> {
         if constexpr (std::same_as<A, Sub>) {
             ChildPair pa = binary_children(*s, a);
             if (pool_to_expr(*s, pa.lhs) == EXPR_RAT_ZERO)
-                return tail(Alg::SUB, be, pool_to_expr(*s, pa.rhs));
+                return tail<AlgSub>(be, pool_to_expr(*s, pa.rhs));
         }
         if constexpr (std::same_as<B, Sub>) {
             ChildPair pb = binary_children(*s, b);
             if (pool_to_expr(*s, pb.lhs) == EXPR_RAT_ZERO)
-                return tail(Alg::SUB, ae, pool_to_expr(*s, pb.rhs));
+                return tail<AlgSub>(ae, pool_to_expr(*s, pb.rhs));
         }
         if constexpr (std::same_as<A, Ln> && std::same_as<B, Ln>) {
-            return call(Alg::MUL, unary_child(*s, a), K_LN, {}, unary_child(*s, b));
+            return call<AlgMul, KontLn>(unary_child(*s, a), {}, unary_child(*s, b));
         }
-        if (ae == be) return tail(Alg::MUL, intern_rat(s, 2), ae);
+        if (ae == be) return tail<AlgMul>(intern_rat(s, 2), ae);
         return done(intern_binary<Add>(s, ae, be));
     }
 };
@@ -437,6 +457,8 @@ static_assert(UnaryCaseAudit<RecipCase, Decision, Kinds>::value, "RecipCase must
 static_assert(BinaryCaseAudit<MulCase, Decision, Kinds>::value, "MulCase must cover every pair");
 static_assert(BinaryCaseAudit<SubCase, Decision, Kinds>::value, "SubCase must cover every pair");
 static_assert(BinaryCaseAudit<AddCase, Decision, Kinds>::value, "AddCase must cover every pair");
+
+// ------------ Visitors ------------
 
 template <template <class> class Case>
 struct UnaryVisitor {
@@ -477,89 +499,165 @@ Expr sym_exp(State* s, Expr x) {
     return visit_expr(x, UnaryVisitor<ExpCase>{s});
 }
 
+// ------------ Alg handlers (full definitions) ------------
+
+struct AlgRecip {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* s, Expr a, Expr /*b*/) {
+        return visit_expr(a, UnaryVisitor<RecipCase>{s});
+    }
+};
+
+struct AlgMul {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* s, Expr a, Expr b) {
+        return visit_expr(a, BinaryLeftVisitor<MulCase>{s, b});
+    }
+};
+
+struct AlgSub {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* s, Expr a, Expr b) {
+        return visit_expr(a, BinaryLeftVisitor<SubCase>{s, b});
+    }
+};
+
+struct AlgAdd {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* s, Expr a, Expr b) {
+        return visit_expr(a, BinaryLeftVisitor<AddCase>{s, b});
+    }
+};
+
+template <class A>
+concept AlgC = requires (State* s, Expr x, Expr y) {
+    { A::apply(s, x, y) } -> std::same_as<Decision>;
+};
+
+template <class... As>
+constexpr bool all_algs_valid(std::tuple<As...>) { return (AlgC<As> && ...); }
+static_assert(all_algs_valid(Algs{}),
+              "every Alg must implement apply(State*, Expr, Expr) -> Decision");
+
+template <class Head, class... Tail>
 [[nodiscard]] __forceinline__ __device__
-Decision recip_alg(State* s, Expr x) {
-    return visit_expr(x, UnaryVisitor<RecipCase>{s});
+Decision alg_dispatch_impl(State* s, Alg a, Expr x, Expr y, std::tuple<Head, Tail...>) {
+    if (a == index_of_v<Head, Algs>) return Head::apply(s, x, y);
+    if constexpr (sizeof...(Tail) > 0)
+        return alg_dispatch_impl(s, a, x, y, std::tuple<Tail...>{});
+    __builtin_unreachable();
 }
 
 [[nodiscard]] __forceinline__ __device__
-Decision mul_alg(State* s, Expr a, Expr b) {
-    return visit_expr(a, BinaryLeftVisitor<MulCase>{s, b});
+Decision alg_dispatch(State* s, Alg a, Expr x, Expr y) {
+    return alg_dispatch_impl(s, a, x, y, Algs{});
+}
+
+// ------------ Kont handlers (full definitions) ------------
+// apply() returns a Decision interpreted in unwinding context:
+//   DONE  : continue unwinding with d.val as the new result
+//   TAIL  : exit unwinding, restart alg with (d.alg, d.val, d.arg2)
+//   CALL  : push {d.cont, d.saved}, exit unwinding, restart alg
+
+struct KontLn {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* s, Expr result, Expr /*saved*/) {
+        return done(sym_ln(s, result));
+    }
+};
+
+struct KontMul {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* /*s*/, Expr result, Expr saved) {
+        return tail<AlgMul>(saved, result);
+    }
+};
+
+struct KontRecipMul {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* /*s*/, Expr result, Expr saved) {
+        // push {KontMul, result}, then start RECIP(saved)
+        return call<AlgRecip, KontMul>(saved, result);
+    }
+};
+
+struct KontMulLn {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* /*s*/, Expr result, Expr saved) {
+        // push {KontLn, {}}, then start MUL(saved, result)
+        return call<AlgMul, KontLn>(saved, {}, result);
+    }
+};
+
+struct KontNeg {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(State* /*s*/, Expr result, Expr /*saved*/) {
+        return tail<AlgSub>(EXPR_RAT_ZERO, result);
+    }
+};
+
+template <class K>
+concept KontC = requires (State* s, Expr r, Expr sv) {
+    { K::apply(s, r, sv) } -> std::same_as<Decision>;
+};
+
+template <class... Ks>
+constexpr bool all_konts_valid(std::tuple<Ks...>) { return (KontC<Ks> && ...); }
+static_assert(all_konts_valid(Konts{}),
+              "every Kont must implement apply(State*, Expr, Expr) -> Decision");
+
+template <class Head, class... Tail>
+[[nodiscard]] __forceinline__ __device__
+Decision kont_dispatch_impl(State* s, Kont k, Expr result, Expr saved, std::tuple<Head, Tail...>) {
+    if (k == index_of_v<Head, Konts>) return Head::apply(s, result, saved);
+    if constexpr (sizeof...(Tail) > 0)
+        return kont_dispatch_impl(s, k, result, saved, std::tuple<Tail...>{});
+    __builtin_unreachable();
 }
 
 [[nodiscard]] __forceinline__ __device__
-Decision sub_alg(State* s, Expr a, Expr b) {
-    return visit_expr(a, BinaryLeftVisitor<SubCase>{s, b});
+Decision kont_dispatch(State* s, Kont k, Expr result, Expr saved) {
+    return kont_dispatch_impl(s, k, result, saved, Konts{});
 }
 
-[[nodiscard]] __forceinline__ __device__
-Decision add_alg(State* s, Expr a, Expr b) {
-    return visit_expr(a, BinaryLeftVisitor<AddCase>{s, b});
-}
+// ------------ Trampoline ------------
 
 [[nodiscard]] __noinline__ __device__
-Expr hylo(State* s, Alg alg, Expr a, Expr b = {}) {
+Expr hylo(State* s, Alg initial_alg, Expr a, Expr b = {}) {
     Frame conts[HYLO_STACK_SIZE];
     int sp = 0;
 
+    Decision d = alg_dispatch(s, initial_alg, a, b);
+
     for (;;) {
-        Decision d;
-        switch (alg) {
-            case Alg::RECIP: d = recip_alg(s, a);    break;
-            case Alg::MUL:   d = mul_alg(s, a, b);   break;
-            case Alg::SUB:   d = sub_alg(s, a, b);   break;
-            case Alg::ADD:   d = add_alg(s, a, b);   break;
-        }
-
-        if (d.kind == Decision::TAIL) {
-            alg = d.alg; a = d.val; b = d.arg2;
-            continue;
-        }
-        if (d.kind == Decision::CALL) {
-            if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return EXPR_UNDEF; }
-            conts[sp++] = {d.cont, d.saved};
-            alg = d.alg; a = d.val; b = d.arg2;
-            continue;
-        }
-
-        Expr result = d.val;
-        while (sp > 0) {
-            Frame f = conts[--sp];
-            switch (f.k) {
-            case K_LN:
-                result = sym_ln(s, result);
-                continue;
-            case K_MUL:
-                alg = Alg::MUL; a = f.saved; b = result;
-                goto step;
-            case K_RECIP_MUL:
+        switch (d.kind) {
+            case Decision::TAIL:
+                d = alg_dispatch(s, d.alg, d.val, d.arg2);
+                break;
+            case Decision::CALL: {
                 if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return EXPR_UNDEF; }
-                conts[sp++] = {K_MUL, result};
-                alg = Alg::RECIP; a = f.saved; b = {};
-                goto step;
-            case K_MUL_LN:
-                if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return EXPR_UNDEF; }
-                conts[sp++] = {K_LN, {}};
-                alg = Alg::MUL; a = f.saved; b = result;
-                goto step;
-            case K_NEG:
-                alg = Alg::SUB; a = EXPR_RAT_ZERO; b = result;
-                goto step;
+                conts[sp++] = {d.cont, d.saved};
+                d = alg_dispatch(s, d.alg, d.val, d.arg2);
+                break;
+            }
+            case Decision::DONE: {
+                if (sp == 0) return d.val;
+                Frame f = conts[--sp];
+                d = kont_dispatch(s, f.k, d.val, f.saved);
+                break;
             }
         }
-        return result;
-    step: continue;
     }
 }
 
 [[nodiscard]] __forceinline__ __device__
-Expr sym_recip(State* s, Expr x)        { return hylo(s, Alg::RECIP, x); }
+Expr sym_recip(State* s, Expr x)        { return hylo(s, index_of_v<AlgRecip, Algs>, x); }
 [[nodiscard]] __forceinline__ __device__
-Expr sym_mul(State* s, Expr a, Expr b)  { return hylo(s, Alg::MUL, a, b); }
+Expr sym_mul(State* s, Expr a, Expr b)  { return hylo(s, index_of_v<AlgMul, Algs>, a, b); }
 [[nodiscard]] __forceinline__ __device__
-Expr sym_sub(State* s, Expr a, Expr b)  { return hylo(s, Alg::SUB, a, b); }
+Expr sym_sub(State* s, Expr a, Expr b)  { return hylo(s, index_of_v<AlgSub, Algs>, a, b); }
 [[nodiscard]] __forceinline__ __device__
-Expr sym_add(State* s, Expr a, Expr b)  { return hylo(s, Alg::ADD, a, b); }
+Expr sym_add(State* s, Expr a, Expr b)  { return hylo(s, index_of_v<AlgAdd, Algs>, a, b); }
 
 struct EmlRewriteTheory {
     using state_type = State;

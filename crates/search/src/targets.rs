@@ -15,6 +15,9 @@ pub struct TargetDef {
     pub c_expr: &'static str,
     pub eval_points: Vec<(i64, u64, i64, u64)>,
     pub targets: Vec<TargetMatch>,
+    /// True for binary targets (x+y, x*y, etc.) that use both Var0 and Var1.
+    /// False for unary targets (exp, neg, sqrt, etc.) — search uses 3 leaf types.
+    pub binary: bool,
 }
 
 pub fn get_target(name: &str) -> Result<TargetDef, String> {
@@ -28,6 +31,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(8, 1),
                 TargetMatch::Rat(12, 1),
             ],
+            binary: true,
         }),
         "sub" => Ok(TargetDef {
             desc: "x - y",
@@ -38,6 +42,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(5, 1),
                 TargetMatch::Rat(7, 1),
             ],
+            binary: true,
         }),
         "mul" => Ok(TargetDef {
             desc: "x * y",
@@ -48,6 +53,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(15, 1),
                 TargetMatch::Rat(35, 1),
             ],
+            binary: true,
         }),
         "div" => Ok(TargetDef {
             desc: "x / y",
@@ -58,6 +64,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(3, 1),
                 TargetMatch::Rat(5, 1),
             ],
+            binary: true,
         }),
         "neg" => Ok(TargetDef {
             desc: "-x",
@@ -68,6 +75,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(-3, 1),
                 TargetMatch::Rat(-5, 1),
             ],
+            binary: false,
         }),
         "recip" => Ok(TargetDef {
             desc: "1/x",
@@ -78,6 +86,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(1, 3),
                 TargetMatch::Rat(1, 5),
             ],
+            binary: false,
         }),
         "sqr" => Ok(TargetDef {
             desc: "x^2",
@@ -88,6 +97,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(9, 1),
                 TargetMatch::Rat(25, 1),
             ],
+            binary: false,
         }),
         "half" => Ok(TargetDef {
             desc: "x/2",
@@ -98,6 +108,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(3, 1),
                 TargetMatch::Rat(5, 1),
             ],
+            binary: false,
         }),
         "sqrt" => Ok(TargetDef {
             desc: "sqrt(x)",
@@ -108,6 +119,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Rat(3, 1),
                 TargetMatch::Rat(5, 1),
             ],
+            binary: false,
         }),
         "exp" => Ok(TargetDef {
             desc: "exp(x)",
@@ -118,6 +130,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
                 TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
             ],
+            binary: false,
         }),
         "ln" => Ok(TargetDef {
             desc: "ln(x)",
@@ -128,6 +141,7 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
                 TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
                 TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
             ],
+            binary: false,
         }),
         _ => Err(format!("Unknown target: {name}")),
     }

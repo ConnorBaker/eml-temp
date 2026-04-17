@@ -1,20 +1,20 @@
 ; reduce_common.egg — Infrastructure and guarded rules not covered by Herbie.
 ;
-; RULES ONLY — no datatype declaration. Loaded before reduce_herbie.egg
-; and base-specific rules.
+; Uses phase-separated scheduling to prevent e-graph explosion:
+; - Phase 1: arith + simplify + explore (no lowering)
+; - Phase 2: lower + analysis + collapse
+; - Phase 3: simplify + collapse + explore (no lowering, no arith)
 ;
-; Contains: rulesets, zero class, extended-real semantics, analysis
-; relations (positive, principal-strip), guarded exp/log rules,
-; arithmetic lowering into exp/log, log collapse with guards.
-;
-; Herbie's rules (reduce_herbie.egg) provide the bulk of simplification
-; rules. This file provides the structural infrastructure they need.
+; The `arith` ruleset contains term-growing rules (Div distribution,
+; fraction inversion) that are safe in Phase 1 (no Exp/Log exist yet)
+; but would cascade if interleaved with lowering.
 
 (ruleset analysis)
 (ruleset lower)
 (ruleset simplify)
 (ruleset collapse)
-(ruleset explore)  ; divergent rules (commutativity, associativity) — bounded only
+(ruleset explore)
+(ruleset arith)  ; term-growing rules separated from lowering
 
 ; ── Zero class ───────────────────────────────────────────────────────────────
 
@@ -36,16 +36,17 @@
 (rule ((= e (One))) ((positive e)) :ruleset analysis)
 (rule ((= e (Exp x)) (positive x)) ((positive e)) :ruleset analysis)
 (rule ((= e (Mul a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
+(rule ((= e (Div a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
 (rule ((= e (Add a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
 (rule ((positive e)) ((principal-strip e)) :ruleset analysis)
 (rule ((= e (Log z))) ((principal-strip e)) :ruleset analysis)
 
-; ── Guarded Exp / Log rules (Herbie doesn't have these guards) ──────────────
+; ── Guarded Exp / Log rules ─────────────────────────────────────────────────
 
 (rewrite (Log (Exp x)) x :when ((principal-strip x)) :ruleset simplify)
 (rewrite (Exp $Zero) (One) :ruleset simplify)
 
-; ── Arithmetic lowering (into Exp/Log, guarded) ─────────────────────────────
+; ── Arithmetic lowering (into Exp/Log, guarded) ────────────────────────────
 
 (rewrite (Neg x) (Sub $Zero x) :ruleset lower)
 (rewrite (Add a b) (Sub a (Neg b)) :ruleset lower)

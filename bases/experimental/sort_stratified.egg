@@ -1,0 +1,204 @@
+; sort_stratified.egg — Prototype: Lift-based stratification within Expr sort
+;
+; Instead of two separate sorts (which conflicts with the existing cost model),
+; we use an unextractable Lift constructor within Expr to create a boundary
+; between arithmetic and transcendental domains.
+;
+; Lift(Exp(x)) is structurally different from Exp(x), so rules that match
+; Div(Exp(a), Exp(b)) won't match Div(One, Lift(Exp(x))).
+;
+; This file replaces reduce_common.egg AND reduce_herbie_safe.egg.
+
+(ruleset analysis)
+(ruleset lower)
+(ruleset simplify)
+(ruleset collapse)
+(ruleset explore)
+
+; The key: a transparent wrapper that separates transcendental results
+; from plain arithmetic. Cost 0 means extraction sees through it.
+; NOT unextractable — we need it in extracted terms.
+; The cost model declares Exp/Log at cost 10000, Lift at cost 0.
+; Since Lift wraps Exp/Log, the total cost is Lift(0) + Exp(10000) = 10000.
+; Without Lift, naked Exp costs 10000. Same total, so extraction is neutral.
+;
+; We can't declare Lift here because the cost model already generates the
+; datatype. We need to add it via the cost model's extra constructors.
+; For now, let's test with a constructor declaration.
+(constructor Lift (Expr) Expr :cost 0)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Zero class
+; ═══════════════════════════════════════════════════════════════════════════
+
+(let $Zero (Sub (One) (One)))
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Core identity: exp(0) = 1, but via Lift
+; ═══════════════════════════════════════════════════════════════════════════
+
+; Lift(Exp($Zero)) = One. This does NOT merge Exp($Zero) with One!
+; One stays pure arithmetic. Exp($Zero) stays transcendental.
+; Lift is the bridge.
+(rewrite (Lift (Exp $Zero)) (One) :ruleset simplify)
+
+; exp(ln(x)) = x, through Lift
+(rewrite (Lift (Exp (Lift (Log x)))) x :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Analysis (positive, principal-strip)
+; ═══════════════════════════════════════════════════════════════════════════
+
+(relation positive (Expr))
+(relation principal-strip (Expr))
+(rule ((= e (One))) ((positive e)) :ruleset analysis)
+(rule ((= e (Lift (Exp x))) (positive x)) ((positive e)) :ruleset analysis)
+(rule ((= e (Mul a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
+(rule ((= e (Add a b)) (positive a) (positive b)) ((positive e)) :ruleset analysis)
+(rule ((positive e)) ((principal-strip e)) :ruleset analysis)
+(rule ((= e (Lift (Log z)))) ((principal-strip e)) :ruleset analysis)
+
+; ln(exp(x)) = x, guarded
+(rewrite (Lift (Log (Lift (Exp x)))) x
+  :when ((principal-strip x)) :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; EML rules
+; ═══════════════════════════════════════════════════════════════════════════
+
+; Sub(Lift(Exp(a)), Lift(Log(b))) → EML(a, b)
+(rewrite (Sub (Lift (Exp a)) (Lift (Log b))) (EML a b) :ruleset lower)
+(rewrite (EML a b) (Sub (Lift (Exp a)) (Lift (Log b))) :ruleset simplify)
+
+; Witnesses
+(rewrite (Lift (Exp x)) (EML x (One)) :ruleset lower)
+(rewrite (Lift (Log x)) (EML (One) (EML (EML (One) x) (One))) :ruleset lower)
+
+; Sub lowering via EML
+(rewrite (Sub a b) (EML (Lift (Log a)) (Lift (Exp b)))
+  :when ((principal-strip b)) :ruleset lower)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Exp/Log collapse — SAFE: Lift prevents One from matching Exp(a)
+; ═══════════════════════════════════════════════════════════════════════════
+
+; These ONLY match when both children are Lift(Exp(...)), NEVER when
+; one child is One, because One doesn't have a Lift(Exp(...)) e-node.
+(rewrite (Mul (Lift (Exp a)) (Lift (Exp b))) (Lift (Exp (Add a b))) :ruleset simplify)
+(rewrite (Div (Lift (Exp a)) (Lift (Exp b))) (Lift (Exp (Sub a b))) :ruleset simplify)
+
+; Exp(Neg(a)) = 1/Exp(a)
+(rewrite (Lift (Exp (Neg a))) (Div (One) (Lift (Exp a))) :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Log rules
+; ═══════════════════════════════════════════════════════════════════════════
+
+(rewrite (Lift (Log (Div a b))) (Sub (Lift (Log a)) (Lift (Log b))) :ruleset simplify)
+(rewrite (Lift (Log (Mul a b))) (Add (Lift (Log a)) (Lift (Log b))) :ruleset simplify)
+(rewrite (Lift (Log (Lift (Exp a)))) a :ruleset simplify)
+(rewrite (Add (Lift (Log a)) (Lift (Log b))) (Lift (Log (Mul a b))) :ruleset simplify)
+(rewrite (Sub (Lift (Log a)) (Lift (Log b))) (Lift (Log (Div a b))) :ruleset simplify)
+(rewrite (Neg (Lift (Log a))) (Lift (Log (Div (One) a))) :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Arithmetic (pure Arith, no Lift involved)
+; ═══════════════════════════════════════════════════════════════════════════
+
+(rewrite (Sub a a) $Zero :ruleset simplify)
+(rewrite (Neg (Neg x)) x :ruleset simplify)
+(rewrite (Sub a (Neg b)) (Add a b) :ruleset simplify)
+(rewrite (Add a (Neg b)) (Sub a b) :ruleset simplify)
+(rewrite (Div a a) (One) :ruleset simplify)
+(rewrite (Neg (Sub b a)) (Sub a b) :ruleset simplify)
+
+; Factoring
+(rewrite (Add (Mul a b) (Mul a c)) (Mul a (Add b c)) :ruleset simplify)
+(rewrite (Sub (Mul a b) (Mul a c)) (Mul a (Sub b c)) :ruleset simplify)
+
+; Neg distribution
+(rewrite (Neg (Mul a b)) (Mul (Neg a) b) :ruleset simplify)
+(rewrite (Mul (Neg a) b) (Neg (Mul a b)) :ruleset simplify)
+(rewrite (Neg (Add a b)) (Add (Neg a) (Neg b)) :ruleset simplify)
+(rewrite (Add (Neg a) (Neg b)) (Neg (Add a b)) :ruleset simplify)
+(rewrite (Div (Neg a) b) (Neg (Div a b)) :ruleset simplify)
+(rewrite (Neg (Div a b)) (Div (Neg a) b) :ruleset simplify)
+(rewrite (Div (Neg a) (Neg b)) (Div a b) :ruleset simplify)
+
+; Fractions
+(rewrite (Mul (Div a b) (Div c d)) (Div (Mul a c) (Mul b d)) :ruleset simplify)
+(rewrite (Add (Div a c) (Div b c)) (Div (Add a b) c) :ruleset simplify)
+(rewrite (Sub (Div a c) (Div b c)) (Div (Sub a b) c) :ruleset simplify)
+
+; Polynomials
+(rewrite (Sub (Mul a a) (Mul b b)) (Mul (Add a b) (Sub a b)) :ruleset simplify)
+(rewrite (Mul (Add a b) (Sub a b)) (Sub (Mul a a) (Mul b b)) :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; PREVIOUSLY DANGEROUS — now safe via Lift stratification
+; ═══════════════════════════════════════════════════════════════════════════
+
+; Div distribution: Div(Sub(a,b), c) → Sub(Div(a,c), Div(b,c))
+; Creates new Div nodes — but they're Div(Arith, Arith), which can NEVER
+; match Div(Lift(Exp(a)), Lift(Exp(b))) because Arith ≠ Lift(Exp(...)).
+(rewrite (Div (Sub a b) c) (Sub (Div a c) (Div b c)) :ruleset simplify)
+(rewrite (Div (Add a b) c) (Add (Div a c) (Div b c)) :ruleset simplify)
+
+; Fraction inversion
+(rewrite (Div (One) (Div b a)) (Div a b) :ruleset simplify)
+
+; Div flip
+(rewrite (Div a b) (Mul a (Div (One) b)) :ruleset simplify)
+(rewrite (Mul a (Div (One) b)) (Div a b) :ruleset simplify)
+
+; Div(a, Neg(b))
+(rewrite (Div a (Neg b)) (Neg (Div a b)) :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Commutativity / Associativity
+; ═══════════════════════════════════════════════════════════════════════════
+
+(rewrite (Add a b) (Add b a) :ruleset explore)
+(rewrite (Mul a b) (Mul b a) :ruleset explore)
+(rewrite (Add a (Add b c)) (Add (Add a b) c) :ruleset explore)
+(rewrite (Add (Add a b) c) (Add a (Add b c)) :ruleset explore)
+(rewrite (Mul a (Mul b c)) (Mul (Mul a b) c) :ruleset explore)
+(rewrite (Mul (Mul a b) c) (Mul a (Mul b c)) :ruleset explore)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Extended-real
+; ═══════════════════════════════════════════════════════════════════════════
+
+(rewrite (Lift (Log $Zero)) (NegInf) :ruleset simplify)
+(rewrite (Lift (Exp (NegInf))) $Zero :ruleset simplify)
+(rewrite (Sub a (NegInf)) (PosInf) :ruleset simplify)
+(rewrite (Add a (NegInf)) (NegInf) :ruleset simplify)
+(rewrite (Neg (NegInf)) (PosInf) :ruleset simplify)
+(rewrite (Neg (PosInf)) (NegInf) :ruleset simplify)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Arithmetic lowering (into Exp/Log, guarded)
+; ═══════════════════════════════════════════════════════════════════════════
+
+(rewrite (Neg x) (Sub $Zero x) :ruleset lower)
+(rewrite (Add a b) (Sub a (Neg b)) :ruleset lower)
+(rewrite (Mul a b) (Lift (Exp (Add (Lift (Log a)) (Lift (Log b)))))
+  :when ((!= a $Zero) (!= b $Zero)) :ruleset lower)
+(rewrite (Div a b) (Lift (Exp (Sub (Lift (Log a)) (Lift (Log b)))))
+  :when ((!= a $Zero) (!= b $Zero)) :ruleset lower)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Log collapse (guarded by positive)
+; ═══════════════════════════════════════════════════════════════════════════
+
+(rewrite (Add (Lift (Log a)) (Lift (Log b))) (Lift (Log (Mul a b)))
+  :when ((positive a) (positive b)) :ruleset collapse)
+(rewrite (Sub (Lift (Log a)) (Lift (Log b))) (Lift (Log (Div a b)))
+  :when ((positive a) (positive b)) :ruleset collapse)
+
+; ═══════════════════════════════════════════════════════════════════════════
+; Seed variables
+; ═══════════════════════════════════════════════════════════════════════════
+
+(positive (Var 0))
+(positive (Var 1))

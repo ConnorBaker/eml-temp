@@ -9,6 +9,7 @@ mimalloc = "0.1"
 clap = { version = "4", features = ["derive"] }
 csv = "1"
 anyhow = "1"
+gungraun = "0.18"
 
 [profile.release]
 opt-level = 3

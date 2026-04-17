@@ -1,0 +1,199 @@
+; test_delayed.egg — Full rule set using delayed union for exp collapse.
+;
+; This file replaces the exp collapse rules in reduce_herbie_safe.egg
+; with the delayed union pattern. The problematic rules that previously
+; caused false merges or OOM are re-enabled.
+
+(ruleset exp-collapse)
+(ruleset apply-exp-unions)
+
+; Delayed union constructor
+(constructor DelayedExpUnion (Expr Expr) Expr :unextractable)
+
+; ══════════════════════════════════════════════════════════════════════════════
+; Exp collapse rules — delayed union pattern
+; ══════════════════════════════════════════════════════════════════════════════
+
+; Div(Exp(a), Exp(b)) → Exp(Sub(a, b)) — subsume the Div
+(rule ((= lhs (Div (Exp a) (Exp b))))
+      ((DelayedExpUnion lhs (Exp (Sub a b)))
+       (subsume (Div (Exp a) (Exp b))))
+      :ruleset exp-collapse)
+
+; Mul(Exp(a), Exp(b)) → Exp(Add(a, b)) — NO subsume (need Mul for extraction)
+(rule ((= lhs (Mul (Exp a) (Exp b))))
+      ((DelayedExpUnion lhs (Exp (Add a b))))
+      :ruleset exp-collapse)
+
+; Apply delayed unions
+(rule ((DelayedExpUnion lhs rhs))
+      ((union lhs rhs))
+      :ruleset apply-exp-unions)
+
+; ══════════════════════════════════════════════════════════════════════════════
+; Original safe rules (minus the exp collapse rules, which are now above)
+; ══════════════════════════════════════════════════════════════════════════════
+
+; Hyperbolic definitions
+(rewrite (Sinh x) (Div (Sub (Exp x) (Exp (Neg x))) (Add (One) (One))) :ruleset simplify)
+(rewrite (Cosh x) (Div (Add (Exp x) (Exp (Neg x))) (Add (One) (One))) :ruleset simplify)
+(rewrite (Tanh x) (Div (Sub (Exp x) (Exp (Neg x))) (Add (Exp x) (Exp (Neg x)))) :ruleset simplify)
+(rewrite (Div (Sub (Exp x) (Exp (Neg x))) (Add (One) (One))) (Sinh x) :ruleset simplify)
+(rewrite (Div (Add (Exp x) (Exp (Neg x))) (Add (One) (One))) (Cosh x) :ruleset simplify)
+(rewrite (Tanh x) (Div (Sinh x) (Cosh x)) :ruleset simplify)
+(rewrite (Div (Sinh x) (Cosh x)) (Tanh x) :ruleset simplify)
+
+; Inverse hyperbolic
+(rewrite (Arcsinh x) (Log (Add x (Sqrt (Add (Mul x x) (One))))) :ruleset simplify)
+(rewrite (Arccosh x) (Log (Add x (Sqrt (Sub (Mul x x) (One))))) :ruleset simplify)
+(rewrite (Log (Add x (Sqrt (Add (Mul x x) (One))))) (Arcsinh x) :ruleset simplify)
+(rewrite (Log (Add x (Sqrt (Sub (Mul x x) (One))))) (Arccosh x) :ruleset simplify)
+
+; Power / root
+(rewrite (Sqrt x) (Pow x (Div (One) (Add (One) (One)))) :ruleset simplify)
+(rewrite (Pow x (Div (One) (Add (One) (One)))) (Sqrt x) :ruleset simplify)
+(rewrite (Sqrt (Mul a a)) (Fabs a) :ruleset simplify)
+(rewrite (Mul (Sqrt a) (Sqrt a)) a :ruleset simplify)
+
+; Exp / Log (except collapse which is delayed above)
+(rewrite (Exp (Log x)) x :ruleset simplify)
+(rewrite (Exp (Neg a)) (Div (One) (Exp a)) :ruleset simplify)
+(rewrite (Log (Div a b)) (Sub (Log a) (Log b)) :ruleset simplify)
+(rewrite (Log (Mul a b)) (Add (Log a) (Log b)) :ruleset simplify)
+(rewrite (Log (Exp a)) a :ruleset simplify)
+(rewrite (Log (Sqrt a)) (Div (Log a) (Add (One) (One))) :ruleset simplify)
+
+; Arithmetic
+(rewrite (Sub a a) (Sub (One) (One)) :ruleset simplify)
+(rewrite (Neg (Neg x)) x :ruleset simplify)
+(rewrite (Sub a (Neg b)) (Add a b) :ruleset simplify)
+(rewrite (Add a (Neg b)) (Sub a b) :ruleset simplify)
+(rewrite (Div a a) (One) :ruleset simplify)
+
+; Commutativity
+(rewrite (Add a b) (Add b a) :ruleset explore)
+(rewrite (Mul a b) (Mul b a) :ruleset explore)
+
+; Erfc
+(rewrite (Erfc x) (Sub (One) (Erf x)) :ruleset simplify)
+(rewrite (Sub (One) (Erf x)) (Erfc x) :ruleset simplify)
+
+; Associativity
+(rewrite (Add a (Add b c)) (Add (Add a b) c) :ruleset explore)
+(rewrite (Add (Add a b) c) (Add a (Add b c)) :ruleset explore)
+(rewrite (Sub a (Add b c)) (Sub (Sub a b) c) :ruleset explore)
+(rewrite (Sub (Add a b) c) (Add a (Sub b c)) :ruleset explore)
+(rewrite (Mul a (Mul b c)) (Mul (Mul a b) c) :ruleset explore)
+(rewrite (Mul (Mul a b) c) (Mul a (Mul b c)) :ruleset explore)
+
+; Factoring
+(rewrite (Add (Mul a b) (Mul a c)) (Mul a (Add b c)) :ruleset simplify)
+(rewrite (Sub (Mul a b) (Mul a c)) (Mul a (Sub b c)) :ruleset simplify)
+
+; Neg distribution
+(rewrite (Neg (Mul a b)) (Mul (Neg a) b) :ruleset simplify)
+(rewrite (Mul (Neg a) b) (Neg (Mul a b)) :ruleset simplify)
+(rewrite (Neg (Sub b a)) (Sub a b) :ruleset simplify)
+(rewrite (Neg (Add a b)) (Add (Neg a) (Neg b)) :ruleset simplify)
+(rewrite (Add (Neg a) (Neg b)) (Neg (Add a b)) :ruleset simplify)
+(rewrite (Div (Neg a) b) (Neg (Div a b)) :ruleset simplify)
+(rewrite (Neg (Div a b)) (Div (Neg a) b) :ruleset simplify)
+(rewrite (Div (Neg a) (Neg b)) (Div a b) :ruleset simplify)
+
+; Fractions
+(rewrite (Mul (Div a b) (Div c d)) (Div (Mul a c) (Mul b d)) :ruleset simplify)
+(rewrite (Add (Div a c) (Div b c)) (Div (Add a b) c) :ruleset simplify)
+(rewrite (Sub (Div a c) (Div b c)) (Div (Sub a b) c) :ruleset simplify)
+
+; Polynomials
+(rewrite (Sub (Mul a a) (Mul b b)) (Mul (Add a b) (Sub a b)) :ruleset simplify)
+(rewrite (Mul (Add a b) (Sub a b)) (Sub (Mul a a) (Mul b b)) :ruleset simplify)
+
+; Fabs / Sqrt / Cbrt
+(rewrite (Mul (Neg x) (Neg x)) (Mul x x) :ruleset simplify)
+(rewrite (Fabs (Fabs x)) (Fabs x) :ruleset simplify)
+(rewrite (Fabs (Neg x)) (Fabs x) :ruleset simplify)
+(rewrite (Mul (Sqrt x) (Sqrt y)) (Sqrt (Mul x y)) :ruleset simplify)
+(rewrite (Div (Sqrt x) (Sqrt y)) (Sqrt (Div x y)) :ruleset simplify)
+(rewrite (Cbrt (Neg x)) (Neg (Cbrt x)) :ruleset simplify)
+(rewrite (Neg (Cbrt x)) (Cbrt (Neg x)) :ruleset simplify)
+
+; Log collapse & Pow
+(rewrite (Add (Log a) (Log b)) (Log (Mul a b)) :ruleset simplify)
+(rewrite (Sub (Log a) (Log b)) (Log (Div a b)) :ruleset simplify)
+(rewrite (Neg (Log a)) (Log (Div (One) a)) :ruleset simplify)
+(rewrite (Exp (Mul (Log a) b)) (Pow a b) :ruleset simplify)
+(rewrite (Mul (Pow a b) (Pow a c)) (Pow a (Add b c)) :ruleset simplify)
+(rewrite (Div (Pow a b) (Pow a c)) (Pow a (Sub b c)) :ruleset simplify)
+(rewrite (Pow (Exp a) b) (Exp (Mul a b)) :ruleset simplify)
+(rewrite (Exp (Mul a b)) (Pow (Exp a) b) :ruleset simplify)
+(rewrite (Mul b (Log a)) (Log (Pow a b)) :ruleset simplify)
+
+; Trig
+(rewrite (Sin (Neg x)) (Neg (Sin x)) :ruleset simplify)
+(rewrite (Neg (Sin x)) (Sin (Neg x)) :ruleset simplify)
+(rewrite (Cos (Neg x)) (Cos x) :ruleset simplify)
+(rewrite (Tan (Neg x)) (Neg (Tan x)) :ruleset simplify)
+(rewrite (Neg (Tan x)) (Tan (Neg x)) :ruleset simplify)
+(rewrite (Add (Mul (Cos a) (Cos a)) (Mul (Sin a) (Sin a))) (One) :ruleset simplify)
+(rewrite (Mul (Sin x) (Sin x)) (Sub (One) (Mul (Cos x) (Cos x))) :ruleset simplify)
+(rewrite (Mul (Cos x) (Cos x)) (Sub (One) (Mul (Sin x) (Sin x))) :ruleset simplify)
+(rewrite (Sub (One) (Mul (Sin x) (Sin x))) (Mul (Cos x) (Cos x)) :ruleset simplify)
+(rewrite (Sub (One) (Mul (Cos x) (Cos x))) (Mul (Sin x) (Sin x)) :ruleset simplify)
+(rewrite (Tan x) (Div (Sin x) (Cos x)) :ruleset simplify)
+(rewrite (Div (Sin x) (Cos x)) (Tan x) :ruleset simplify)
+; Sum/diff collapse only
+(rewrite (Add (Mul (Sin x) (Cos y)) (Mul (Cos x) (Sin y))) (Sin (Add x y)) :ruleset simplify)
+(rewrite (Sub (Mul (Cos x) (Cos y)) (Mul (Sin x) (Sin y))) (Cos (Add x y)) :ruleset simplify)
+(rewrite (Sub (Mul (Sin x) (Cos y)) (Mul (Cos x) (Sin y))) (Sin (Sub x y)) :ruleset simplify)
+(rewrite (Add (Mul (Cos x) (Cos y)) (Mul (Sin x) (Sin y))) (Cos (Sub x y)) :ruleset simplify)
+(rewrite (Sin (Add x (PI ))) (Neg (Sin x)) :ruleset simplify)
+(rewrite (Cos (Add x (PI ))) (Neg (Cos x)) :ruleset simplify)
+(rewrite (Tan (Add x (PI ))) (Tan x) :ruleset simplify)
+(rewrite (Cos (Arcsin x)) (Sqrt (Sub (One) (Mul x x))) :ruleset simplify)
+(rewrite (Sin (Arccos x)) (Sqrt (Sub (One) (Mul x x))) :ruleset simplify)
+(rewrite (Arcsin (Neg x)) (Neg (Arcsin x)) :ruleset simplify)
+(rewrite (Neg (Arcsin x)) (Arcsin (Neg x)) :ruleset simplify)
+(rewrite (Arctan (Neg x)) (Neg (Arctan x)) :ruleset simplify)
+(rewrite (Neg (Arctan x)) (Arctan (Neg x)) :ruleset simplify)
+
+; Hyperbolic (continued)
+(rewrite (Sub (Mul (Cosh x) (Cosh x)) (Mul (Sinh x) (Sinh x))) (One) :ruleset simplify)
+(rewrite (Add (Cosh x) (Sinh x)) (Exp x) :ruleset simplify)
+(rewrite (Sub (Cosh x) (Sinh x)) (Exp (Neg x)) :ruleset simplify)
+(rewrite (Sinh (Neg x)) (Neg (Sinh x)) :ruleset simplify)
+(rewrite (Neg (Sinh x)) (Sinh (Neg x)) :ruleset simplify)
+(rewrite (Cosh (Neg x)) (Cosh x) :ruleset simplify)
+(rewrite (Sub (Exp x) (Exp (Neg x))) (Mul (Add (One) (One)) (Sinh x)) :ruleset simplify)
+(rewrite (Add (Exp x) (Exp (Neg x))) (Mul (Add (One) (One)) (Cosh x)) :ruleset simplify)
+(rewrite (Mul (Add (One) (One)) (Sinh x)) (Sub (Exp x) (Exp (Neg x))) :ruleset simplify)
+(rewrite (Mul (Add (One) (One)) (Cosh x)) (Add (Exp x) (Exp (Neg x))) :ruleset simplify)
+; Hyp sum/diff collapse
+(rewrite (Add (Mul (Cosh x) (Cosh y)) (Mul (Sinh x) (Sinh y))) (Cosh (Add x y)) :ruleset simplify)
+(rewrite (Sub (Mul (Cosh x) (Cosh y)) (Mul (Sinh x) (Sinh y))) (Cosh (Sub x y)) :ruleset simplify)
+(rewrite (Add (Mul (Sinh x) (Cosh y)) (Mul (Cosh x) (Sinh y))) (Sinh (Add x y)) :ruleset simplify)
+(rewrite (Sub (Mul (Sinh x) (Cosh y)) (Mul (Cosh x) (Sinh y))) (Sinh (Sub x y)) :ruleset simplify)
+(rewrite (Sinh (Arccosh x)) (Sqrt (Sub (Mul x x) (One))) :ruleset simplify)
+(rewrite (Cosh (Arcsinh x)) (Sqrt (Add (Mul x x) (One))) :ruleset simplify)
+(rewrite (Tanh (Arcsinh x)) (Div x (Sqrt (Add (One) (Mul x x)))) :ruleset simplify)
+(rewrite (Erf (Neg x)) (Neg (Erf x)) :ruleset simplify)
+(rewrite (Neg (Erf x)) (Erf (Neg x)) :ruleset simplify)
+
+; ══════════════════════════════════════════════════════════════════════════════
+; PREVIOUSLY EXCLUDED — now re-enabled via delayed union
+; ══════════════════════════════════════════════════════════════════════════════
+
+; Div distribution (was causing false merges + OOM)
+(rewrite (Div (Sub a b) c) (Sub (Div a c) (Div b c)) :ruleset simplify)
+(rewrite (Div (Add a b) c) (Add (Div a c) (Div b c)) :ruleset simplify)
+
+; Fraction inversion
+(rewrite (Div (One) (Div b a)) (Div a b) :ruleset simplify)
+
+; Div flip
+(rewrite (Div a b) (Mul a (Div (One) b)) :ruleset simplify)
+(rewrite (Mul a (Div (One) b)) (Div a b) :ruleset simplify)
+
+; Div(a, Neg(b))
+(rewrite (Div a (Neg b)) (Neg (Div a b)) :ruleset simplify)
+(rewrite (Neg (Div a b)) (Div a (Neg b)) :ruleset simplify)
