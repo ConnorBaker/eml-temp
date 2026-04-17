@@ -20,8 +20,8 @@ use expr_dag::Base;
 /// Maximum hits per kernel launch.
 const MAX_HITS: usize = 1_048_576;
 
-/// Target IDs matching the kernel's Target enum.
-/// Must stay in sync with kernel_rewrite.cu.
+/// Target IDs matching the EML search basis target order in
+/// `src/eml_search_basis.cuh`.
 fn target_name_to_id(name: &str) -> Option<u32> {
     match name {
         "exp" => Some(0),

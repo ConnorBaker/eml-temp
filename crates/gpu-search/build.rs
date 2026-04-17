@@ -1,5 +1,5 @@
 fn main() {
-    let arch = std::env::var("CUDA_ARCH").unwrap_or_else(|_| "sm_70".to_string());
+    let arch = std::env::var("CUDA_ARCH").unwrap_or_else(|_| "sm_89".to_string());
     let out_dir = std::env::var("OUT_DIR").unwrap();
     let compiler = std::env::var("CUDA_CC").unwrap_or_else(|_| "nvcc".to_string());
 
@@ -109,6 +109,7 @@ fn main() {
                 "-ptx",
                 &format!("-arch={arch}"),
                 "-O3",
+                "-std=c++20",
                 "--expt-relaxed-constexpr",
                 "--extra-device-vectorization",
                 "-Xptxas",
@@ -122,5 +123,13 @@ fn main() {
     };
     assert!(status.success(), "CUDA kernel compilation failed");
     println!("cargo:rerun-if-changed=src/kernel_rewrite.cu");
+    println!("cargo:rerun-if-changed=src/rewrite_kernel_config.cuh");
+    println!("cargo:rerun-if-changed=src/term_rewrite_core.cuh");
+    println!("cargo:rerun-if-changed=src/eml_rewrite_language.cuh");
+    println!("cargo:rerun-if-changed=src/term_rewrite_dispatch.cuh");
+    println!("cargo:rerun-if-changed=src/flat_pool_machine.cuh");
+    println!("cargo:rerun-if-changed=src/eml_rewrite_theory.cuh");
+    println!("cargo:rerun-if-changed=src/eml_search_basis.cuh");
+    println!("cargo:rerun-if-changed=src/rewrite_search_kernel.cuh");
     println!("cargo:rerun-if-env-changed=CUDA_CC");
 }

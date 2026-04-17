@@ -101,44 +101,61 @@ Benchmarks are in `crates/search/benches/search_bench.rs`. Current baselines:
 
 Requires: `nix develop .#cuda` (provides `nsight_compute` / `ncu`)
 
+**Automated workflow** — use the `bench` subcommand:
+
 ```bash
-# Build the binary first
+# Build first
 CUDA_ARCH=sm_89 cargo build --release -p tree-search --features gpu
 
-# Profile a specific kernel launch. Use --launch-skip to skip small K
-# launches and capture a large one. For mul K=17, the first K=17 shape
-# starts at launch 626 (sum of shapes for K=1..15: 1+1+2+5+14+42+132+429).
+# Full benchmark: 3 wall-clock runs + ncu profile + formatted metrics table
+target/release/tree-search bench mul --max-k 17 --runs 3
+
+# Save report for later comparison
+target/release/tree-search bench mul --max-k 17 --runs 3 --report /tmp/baseline
+
+# Compare against a saved baseline
+target/release/tree-search bench mul --max-k 17 --runs 3 --baseline /tmp/baseline.ncu-rep
+
+# Wall-clock only (skip ncu profiling)
+target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
+
+# Quick CUDA-only compile check (no cargo rebuild, ~11s)
+cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
+    --expt-relaxed-constexpr --extra-device-vectorization \
+    -Xptxas --allow-expensive-optimizations=true \
+    -o /tmp/test_kernel.ptx src/kernel_rewrite.cu
+```
+
+The bench subcommand outputs a formatted table of key ncu metrics:
+Duration, IPC, Memory Throughput, L1/L2 hit rates, Warp Cycles Per
+Instruction, Active Threads Per Warp, Registers Per Thread, and Occupancy.
+
+**Manual ncu** — for custom analysis beyond what `bench` extracts:
+
+```bash
+# Profile the K=17 launch (9th kernel, skip 8).
+# Batched kernel: one launch per K, K=1,3,5,...,17 → skip 8.
 ncu --target-processes application-only \
     --kernel-name-base function \
-    --kernel-name search_kernel_rewrite_binary \
-    --launch-skip 626 --launch-count 1 \
+    --kernel-name search_kernel_rewrite_binary_batched \
+    --launch-skip 8 --launch-count 1 \
     --set full \
-    -o /tmp/eml_mul_k17 \
+    -f -o /tmp/eml_mul_k17 \
     target/release/tree-search search 17 mul --base eml --gpu
 
-# View summary with optimization recommendations
+# View full report
 ncu --import /tmp/eml_mul_k17.ncu-rep --details-all
 
-# Export raw metrics as CSV for programmatic analysis
-ncu --import /tmp/eml_mul_k17.ncu-rep --csv --page raw --print-fp > metrics.csv
-
-# Export per-section details as CSV
+# Export CSV for custom analysis
 ncu --import /tmp/eml_mul_k17.ncu-rep --csv --page details > details.csv
 ```
 
-Key metrics to check:
-- `gpu__time_duration.sum`: kernel wall time
-- `l1tex__t_sector_hit_rate.pct`: L1 cache hit rate (local memory lives here)
-- `smsp__warps_eligible.avg.per_cycle_active`: warp scheduling efficiency
-- `launch__registers_per_thread`: register pressure
-- `launch__occupancy_limit_*`: what limits occupancy
-- `lmem__sectors_count`: local memory traffic (State struct spills)
-
-Known bottleneck (K=17 mul, sm_89): local memory access patterns. The ~1KB
-State struct spills to local memory; scattered pool[id] accesses cause
-uncoalesced loads (0.4/32 bytes per sector). Warp stalls on L1TEX scoreboard
-dominate (65% of stall time). Branch divergence from tag dispatch reduces
-active threads to ~14/32 per warp.
+Known profile (K=17 mul, sm_89, hybrid type-safe kernel):
+- Duration: ~77ms, IPC: 2.77, Registers: 38, Occupancy: 82%
+- L1 hit rate: 74%, L2 hit rate: 100%, local load coalescing: 1.2/32
+- Top stall: L1TEX scoreboard (4.9 cycles)
+- Bottleneck: local memory access patterns from the per-thread State
+  struct (~620B pool + continuation stack in local memory)
 
 ### When to use which tool
 

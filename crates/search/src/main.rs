@@ -1,5 +1,6 @@
 //! K-minimal tree search and benchmark generation.
 
+mod bench;
 mod codegen;
 mod enumerate;
 mod generate;
@@ -51,6 +52,27 @@ enum Commands {
         #[arg(long)]
         gpu: bool,
     },
+    /// Benchmark GPU kernel: wall-clock timing + ncu profiling.
+    Bench {
+        /// Target function
+        #[arg(default_value = "mul")]
+        target: String,
+        /// Maximum K value
+        #[arg(long, default_value = "17")]
+        max_k: u32,
+        /// Number of wall-clock runs
+        #[arg(long, default_value = "3")]
+        runs: u32,
+        /// Skip ncu profiling (wall-clock only)
+        #[arg(long)]
+        no_profile: bool,
+        /// Path for ncu report output
+        #[arg(long)]
+        report: Option<String>,
+        /// Baseline ncu report for comparison
+        #[arg(long)]
+        baseline: Option<String>,
+    },
     /// Generate reductions.csv and bench_c files for a base.
     Generate {
         /// Base function
@@ -96,6 +118,23 @@ fn main() {
                 std::process::exit(1);
             });
             generate::cmd_search(base.as_ref(), &target_def, max_k, &output, &target, gpu);
+        }
+        Commands::Bench {
+            target,
+            max_k,
+            runs,
+            no_profile,
+            report,
+            baseline,
+        } => {
+            bench::run_bench(
+                &target,
+                max_k,
+                runs,
+                !no_profile,
+                report.as_deref().map(std::path::Path::new),
+                baseline.as_deref().map(std::path::Path::new),
+            );
         }
         Commands::Generate {
             base,

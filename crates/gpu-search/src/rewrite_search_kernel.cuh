@@ -1,0 +1,97 @@
+#pragma once
+
+#include "rewrite_kernel_config.cuh"
+
+// Generic batched search loop over a Basis/Theory pair.
+// Basis is expected to provide:
+//   - using theory
+//   - using Leaf
+//   - template <SearchArity> leaf_map()
+//   - template <SearchArity> num_leaf_types()
+//   - max_target_id()
+//   - build_target(state*, target_id)
+//   - leaf_expr(state*, leaf)
+//   - combine(state*, left, right)
+//
+// Theory is expected to provide:
+//   - using state_type
+//   - using expr_type
+//   - init(state*)
+//   - is_undef(expr)
+//   - overflowed(state)
+
+template <class Basis, SearchArity ARITY>
+__device__ void search_kernel_batched_impl(
+    const uint8_t* __restrict__ all_bytecodes,
+    uint32_t       num_instrs,
+    uint32_t       num_leaves,
+    uint32_t       num_shapes,
+    uint64_t       assignments_per_shape,
+    uint32_t       target_id,
+    uint64_t*      hit_global_ids,
+    uint32_t*      hit_count,
+    uint32_t*      overflow_count
+) {
+    using Theory = typename Basis::theory;
+    using State = typename Theory::state_type;
+    using Expr = typename Theory::expr_type;
+    using Leaf = typename Basis::Leaf;
+
+    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<ARITY>();
+    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<ARITY>();
+
+    uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+
+    uint64_t shape_idx, assign_id;
+    if constexpr (ARITY == SearchArity::BINARY) {
+        uint32_t shift = 2 * num_leaves;
+        shape_idx = global_id >> shift;
+        assign_id = global_id & ((uint64_t{1} << shift) - 1);
+    } else {
+        shape_idx = global_id / assignments_per_shape;
+        assign_id = global_id % assignments_per_shape;
+    }
+
+    if (shape_idx >= num_shapes) return;
+    if (target_id > Basis::max_target_id()) [[unlikely]] return;
+
+    const uint8_t* bytecode = &all_bytecodes[shape_idx * num_instrs];
+
+    State state;
+    Theory::init(&state);
+
+    Expr target_root = Basis::build_target(&state, target_id);
+
+    uint8_t leaf_types[MAX_LEAVES];
+    uint64_t tmp = assign_id;
+    for (uint32_t i = num_leaves; i-- > 0; ) {
+        leaf_types[i] = tmp % NUM_TYPES;
+        tmp /= NUM_TYPES;
+    }
+
+    Expr type_nodes[NUM_TYPES];
+    for (uint32_t t = 0; t < NUM_TYPES; t++)
+        type_nodes[t] = Basis::leaf_expr(&state, LEAF_MAP[t]);
+
+    Expr stack[MAX_LEAVES];
+    int sp = 0;
+
+    for (uint32_t i = 0; i < num_instrs; i++) {
+        uint8_t op = __ldg(&bytecode[i]);
+        if (op < 128) {
+            stack[sp++] = type_nodes[leaf_types[op]];
+        } else {
+            Expr right = stack[--sp];
+            Expr left  = stack[--sp];
+            Expr result = Basis::combine(&state, left, right);
+            stack[sp++] = result;
+            if (Theory::is_undef(result)) [[unlikely]] { stack[0] = Theory::undef_expr(); break; }
+        }
+    }
+
+    if (Theory::overflowed(state)) [[unlikely]] { atomicAdd(overflow_count, 1); return; }
+    if (stack[0] == target_root) [[unlikely]] {
+        uint32_t idx = atomicAdd(hit_count, 1);
+        if (idx < MAX_HITS) hit_global_ids[idx] = global_id;
+    }
+}
