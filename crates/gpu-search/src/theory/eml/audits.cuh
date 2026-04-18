@@ -28,4 +28,12 @@ static_assert(rewrite::BackendCoversTheory_v<
                   backend::gpu::eml::EmlBackend, EmlTheory, EmlTheory::Sig>,
               "Backend must cover every shape used by the theory's rules.");
 
+// Each rule's classification-implied reduction measure must be
+// consistent with its (Match, Action) AST node-count delta. Enforces
+// StrictDecrease for Identity / Absorber / SelfResult / InverseCancel /
+// InversePair / ConstantEval / Propagation. Other classifications
+// (Rearrangement, Homomorphism, Terminal) skip.
+static_assert(rewrite::MeasureConsistency<EmlTheory, EmlTheory::Sig>::value,
+              "A rule's AST node-count delta contradicts its classification's expected reduction measure.");
+
 }  // namespace theory::eml

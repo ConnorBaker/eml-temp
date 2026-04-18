@@ -453,6 +453,142 @@ template <class Theory>
 inline constexpr bool NegationEncodingConsistent_v =
     NegationEncodingConsistent<Theory>::value;
 
+// ---------- MeasureConsistency<Theory> ----------
+//
+// Per DESIGN §"MeasureConsistency audit" (lines 2489-2525). For each
+// rule, the classification implies an expected reduction measure; the
+// audit verifies the (Match, Action) AST node-count delta is
+// consistent with the expected class.
+//
+// Measure class tags (StrictDecrease etc.) are public so consumers can
+// attach their own expected-class specializations. ExpectedMeasureClass
+// defaults to Unknown (audit skipped) for unrecognized classifications.
+//
+// This initial drop only enforces StrictDecrease. PreserveWithSecondary
+// requires a secondary measure (e.g. depth) not yet implemented;
+// PreserveEncoding likewise. Those classifications return Unknown.
+
+namespace measure {
+struct StrictDecrease {};
+struct Unknown        {};
+}  // namespace measure
+
+template <class Classification>
+struct ExpectedMeasureClass { using type = measure::Unknown; };
+
+template <class Op, class Side, class Seed>
+struct ExpectedMeasureClass<classification::Identity<Op, Side, Seed>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class Side, class MS, class RS>
+struct ExpectedMeasureClass<classification::Absorber<Op, Side, MS, RS>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class Seed>
+struct ExpectedMeasureClass<classification::SelfResult<Op, Seed>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class Inv, class Side, class Seed>
+struct ExpectedMeasureClass<classification::InverseCancel<Op, Inv, Side, Seed>> {
+    using type = measure::StrictDecrease;
+};
+template <class Outer, class Inner>
+struct ExpectedMeasureClass<classification::InversePair<Outer, Inner>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class F>
+struct ExpectedMeasureClass<classification::ConstantEval<Op, F>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class TriggerKind, class ResultSeed>
+struct ExpectedMeasureClass<classification::Propagation<Op, TriggerKind, ResultSeed>> {
+    using type = measure::StrictDecrease;
+};
+
+template <class Classification>
+using ExpectedMeasureClass_t = typename ExpectedMeasureClass<Classification>::type;
+
+namespace detail {
+
+// Count nodes in a Match AST. Every leaf counts as 1; Shape adds 1 + sum of children.
+template <class M> struct match_nodes : std::integral_constant<size_t, 1> {};
+template <class Op, class... Ps>
+struct match_nodes<match::Shape<Op, Ps...>>
+    : std::integral_constant<size_t, 1 + (match_nodes<Ps>::value + ... + 0)> {};
+
+// Count nodes in an Action's result AST. Return/Normalize wrappers
+// don't count. Ref doesn't count (bound from match). Canonical, Build,
+// Compute count 1 plus children.
+template <class E> struct expr_nodes : std::integral_constant<size_t, 1> {};
+template <int N>   struct expr_nodes<expr::Ref<N>> : std::integral_constant<size_t, 0> {};
+template <class S> struct expr_nodes<expr::Canonical<S>> : std::integral_constant<size_t, 1> {};
+template <class Op, class... Cs>
+struct expr_nodes<expr::Build<Op, Cs...>>
+    : std::integral_constant<size_t, 1 + (expr_nodes<Cs>::value + ... + 0)> {};
+template <class F, class... As>
+struct expr_nodes<expr::Compute<F, As...>>
+    : std::integral_constant<size_t, 1 + (expr_nodes<As>::value + ... + 0)> {};
+
+template <class A> struct action_nodes;
+template <class E> struct action_nodes<action::Return<E>>    : expr_nodes<E> {};
+template <class E> struct action_nodes<action::Normalize<E>> : expr_nodes<E> {};
+
+// Apply ExpectedMeasureClass and compare to actual node-count delta.
+template <class Rule_, class Expected> struct rule_measure_ok : std::true_type {};
+
+template <class M, class A, class Me>
+struct rule_measure_ok<Rule<M, A, Me>, measure::StrictDecrease> {
+    static constexpr size_t m_nodes = match_nodes<M>::value;
+    static constexpr size_t a_nodes = action_nodes<A>::value;
+    static constexpr bool value = a_nodes < m_nodes;
+};
+
+// Unknown: skip (vacuously true).
+template <class Rule_>
+struct rule_measure_ok<Rule_, measure::Unknown> : std::true_type {};
+
+template <class Theory, class P> struct measure_ok_walk : std::true_type {};
+
+template <class Theory, class M, class A, class Me>
+struct measure_ok_walk<Theory, Rule<M, A, Me>> {
+    using classif = ClassifyRule_t<Theory, Rule<M, A, Me>>;
+    using expected = ExpectedMeasureClass_t<classif>;
+    static constexpr bool value = rule_measure_ok<Rule<M, A, Me>, expected>::value;
+};
+
+template <class Theory, class Op>
+struct measure_ok_walk<Theory, Terminal<Op>> : std::true_type {};
+
+template <class Theory, class D, class Inner>
+struct measure_ok_walk<Theory, Scoped<D, Inner>> : measure_ok_walk<Theory, Inner> {};
+
+template <class Theory, class G, class Inner>
+struct measure_ok_walk<Theory, Guarded<G, Inner>> : measure_ok_walk<Theory, Inner> {};
+
+template <class Theory, class... Rs>
+struct measure_ok_walk<Theory, Seq<Rs...>>
+    : std::bool_constant<(measure_ok_walk<Theory, Rs>::value && ...)> {};
+
+template <class Theory, class OpsTuple> struct measure_ok_across_ops;
+template <class Theory>
+struct measure_ok_across_ops<Theory, std::tuple<>> : std::true_type {};
+template <class Theory, class Op, class... Rest>
+struct measure_ok_across_ops<Theory, std::tuple<Op, Rest...>>
+    : std::bool_constant<
+        measure_ok_walk<Theory, CanonicalProgramFor_t<Theory, Op>>::value
+        && measure_ok_across_ops<Theory, std::tuple<Rest...>>::value> {};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+struct MeasureConsistency {
+    static constexpr bool value =
+        detail::measure_ok_across_ops<Theory, typename Sig::ops>::value;
+};
+
+template <class Theory, class Sig>
+inline constexpr bool MeasureConsistency_v = MeasureConsistency<Theory, Sig>::value;
+
 // ---------- NoCircularHomomorphisms<Theory> ----------
 // Detects (Inward, Outward) classification pairs over the same
 // (Outer, Inner, Wrap) triple — a structural fixed-point cycle, since
