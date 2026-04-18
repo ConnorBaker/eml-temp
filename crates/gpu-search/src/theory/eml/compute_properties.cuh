@@ -16,6 +16,17 @@
 
 namespace rewrite::computes {
 
+// EML's OverflowPolicy: on Rat arithmetic overflow, return
+// CanonUndef's canonical expression. Specialization resolved at
+// rewrite::computes::rat_arith_result call sites.
+template <>
+struct OverflowPolicy<backend::gpu::State> {
+    [[nodiscard]] __forceinline__ __device__
+    static syntax::eml::Expr undef_expr() {
+        return theory::eml::CanonUndef::expr();
+    }
+};
+
 // RatAdd: identity is 0.
 template <>
 struct theory_properties_of<RatAdd> {

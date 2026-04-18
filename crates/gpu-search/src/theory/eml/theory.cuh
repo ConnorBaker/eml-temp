@@ -23,6 +23,7 @@
 #include "../../syntax/eml/arity.cuh"
 #include "seeds.cuh"
 #include "domains.cuh"
+#include "compute_properties.cuh"  // OverflowPolicy + theory_properties_of specializations
 
 namespace theory::eml {
 

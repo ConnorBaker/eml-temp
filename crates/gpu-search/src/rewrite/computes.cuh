@@ -25,23 +25,40 @@
 
 namespace rewrite::computes {
 
+// ---------- Overflow policy ----------
+//
+// Compute primitives need an Expr to return on domain errors (Rat
+// value outside int8_t range). The specific "Undef" expression is
+// theory-specific — Undef is a canonical seed owned by the theory
+// layer. `OverflowPolicy<State>` is a customization point the theory
+// specializes to provide its canonical Undef expr. The library's
+// `rat_arith_result` consults it through dependent-name lookup so
+// the specialization needs only to be visible at instantiation time
+// (not at rat_arith_result's definition site).
+template <class State>
+struct OverflowPolicy {
+    // Primary template is deliberately unspecialized — theories must
+    // opt in. A missing specialization surfaces at the first call to
+    // rat_arith_result with a "no member named undef_expr" diagnostic.
+};
+
 [[nodiscard]] __forceinline__ __device__
 int8_t rat_value_of(backend::gpu::State* s, syntax::eml::Expr x) {
     return s->pool[x.idx()].rat();
 }
 
-// Overflow signaling: on out-of-range result, sets State::overflow
-// and returns a zero-init Expr. For EML, Expr{} happens to equal
-// theory::eml::EXPR_UNDEF (disc 0 maps to Undef in the Kinds tuple,
-// idx 0 is CanonUndef's canonical slot), so downstream equality
-// checks against EXPR_UNDEF work. For theories where zero-init Expr
-// has a different semantic meaning, the caller should inspect
-// State::overflow instead of relying on the returned Expr value.
+// On out-of-range result: sets State::overflow and returns the
+// theory's canonical Undef expression per `OverflowPolicy<StateT>`.
+// StateT is a template parameter (defaulted) so the OverflowPolicy
+// lookup is dependent — defers until instantiation, letting the
+// theory specialize OverflowPolicy between library-header inclusion
+// and the first Compute::apply call.
+template <class StateT = backend::gpu::State>
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr rat_arith_result(backend::gpu::State* s, int v) {
+syntax::eml::Expr rat_arith_result(StateT* s, int v) {
     if (v < -128 || v > 127) [[unlikely]] {
         s->overflow = true;
-        return syntax::eml::Expr{};
+        return OverflowPolicy<StateT>::undef_expr();
     }
     return backend::gpu::intern(s, syntax::eml::disc_v<syntax::eml::Rat>,
                                 static_cast<int8_t>(v), 0);
