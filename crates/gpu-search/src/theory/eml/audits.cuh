@@ -7,6 +7,7 @@
 #include "../../rewrite/audits.cuh"
 #include "../../backend/gpu/eml/handlers.cuh"
 #include "theory.cuh"
+#include "compute_properties.cuh"
 
 namespace theory::eml {
 

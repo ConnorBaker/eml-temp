@@ -22,7 +22,6 @@
 #include "../syntax/eml/kinds.cuh"
 #include "../syntax/eml/expr.cuh"
 #include "../flat_pool_machine.cuh"
-#include "../theory/eml/seeds.cuh"
 
 namespace rewrite::computes {
 
@@ -31,11 +30,18 @@ int8_t rat_value_of(backend::gpu::State* s, syntax::eml::Expr x) {
     return s->pool[x.idx()].rat();
 }
 
+// Overflow signaling: on out-of-range result, sets State::overflow
+// and returns a zero-init Expr. For EML, Expr{} happens to equal
+// theory::eml::EXPR_UNDEF (disc 0 maps to Undef in the Kinds tuple,
+// idx 0 is CanonUndef's canonical slot), so downstream equality
+// checks against EXPR_UNDEF work. For theories where zero-init Expr
+// has a different semantic meaning, the caller should inspect
+// State::overflow instead of relying on the returned Expr value.
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr rat_arith_result(backend::gpu::State* s, int v) {
     if (v < -128 || v > 127) [[unlikely]] {
         s->overflow = true;
-        return theory::eml::EXPR_UNDEF;
+        return syntax::eml::Expr{};
     }
     return backend::gpu::intern(s, syntax::eml::disc_v<syntax::eml::Rat>,
                                 static_cast<int8_t>(v), 0);
@@ -115,42 +121,48 @@ struct Involution {};
 
 }  // namespace properties
 
-// Default: no declared properties.
+// Theory-independent property declarations for each library primitive.
+// CommutativeIn / Involution / InverseOf are structural and don't
+// depend on theory-chosen seeds.
 template <class Prim>
 struct properties_of { using type = std::tuple<>; };
 
-template <class Prim>
-using properties_of_t = typename properties_of<Prim>::type;
-
-// RatAdd: commutative, identity 0, RatNeg is its inverse.
 template <>
 struct properties_of<RatAdd> {
     using type = std::tuple<
         properties::CommutativeIn<0, 1>,
-        properties::IdentityOn<theory::eml::CanonRatZero>,
         properties::InverseOf<RatNeg>>;
 };
 
-// RatSub: not commutative; right-identity 0 (Sub(x, 0) = x).
-// Left-identity is non-linear (Sub(0, x) = -x); not encoded as
-// IdentityOn.
 template <>
 struct properties_of<RatSub> { using type = std::tuple<>; };
 
-// RatMul: commutative, identity 1, absorber 0.
 template <>
 struct properties_of<RatMul> {
-    using type = std::tuple<
-        properties::CommutativeIn<0, 1>,
-        properties::IdentityOn<theory::eml::CanonRatOne>,
-        properties::AbsorberOn<theory::eml::CanonRatZero>>;
+    using type = std::tuple<properties::CommutativeIn<0, 1>>;
 };
 
-// RatNeg: involution (--x = x).
 template <>
 struct properties_of<RatNeg> {
     using type = std::tuple<properties::Involution>;
 };
+
+// Theory-specific property extensions: IdentityOn / AbsorberOn whose
+// seeds are theory-chosen. Theories specialize this template; the
+// library's `all_properties_of_t` below concatenates both tuples.
+template <class Prim>
+struct theory_properties_of { using type = std::tuple<>; };
+
+template <class Prim>
+using properties_of_t = typename properties_of<Prim>::type;
+
+template <class Prim>
+using theory_properties_of_t = typename theory_properties_of<Prim>::type;
+
+template <class Prim>
+using all_properties_of_t = decltype(std::tuple_cat(
+    std::declval<properties_of_t<Prim>>(),
+    std::declval<theory_properties_of_t<Prim>>()));
 
 namespace detail {
 
@@ -229,27 +241,30 @@ struct all_properties_well_formed<Prim, std::tuple<P, Rest...>>
 
 }  // namespace detail
 
-// Compile-time audit: every declared property must be structurally
-// well-formed against the primitive's declared input_kinds /
-// output_kind. Exhaustive runtime verification is a separate CI job.
+// Compile-time audit: every declared property (library + theory
+// extensions) must be structurally well-formed against the primitive's
+// declared input_kinds / output_kind. Exhaustive runtime verification
+// is a separate CI job.
 template <class Prim>
 struct ComputePrimitiveConsistent {
     static constexpr bool value =
-        detail::all_properties_well_formed<Prim, properties_of_t<Prim>>::value;
+        detail::all_properties_well_formed<Prim, all_properties_of_t<Prim>>::value;
 };
 
 template <class Prim>
 inline constexpr bool ComputePrimitiveConsistent_v =
     ComputePrimitiveConsistent<Prim>::value;
 
-// The library primitives themselves are audited here (theory-independent).
-static_assert(ComputePrimitiveConsistent_v<RatAdd>,
-              "RatAdd's declared properties are not well-formed");
-static_assert(ComputePrimitiveConsistent_v<RatSub>,
-              "RatSub's declared properties are not well-formed");
-static_assert(ComputePrimitiveConsistent_v<RatMul>,
-              "RatMul's declared properties are not well-formed");
-static_assert(ComputePrimitiveConsistent_v<RatNeg>,
-              "RatNeg's declared properties are not well-formed");
+// Library-owned primitives: audit their *library-declared* properties.
+// Theory-specific properties are audited in theory/eml/audits.cuh
+// after the theory's `theory_properties_of` specializations land.
+static_assert(detail::all_properties_well_formed<RatAdd, properties_of_t<RatAdd>>::value,
+              "RatAdd's library-declared properties are not well-formed");
+static_assert(detail::all_properties_well_formed<RatSub, properties_of_t<RatSub>>::value,
+              "RatSub's library-declared properties are not well-formed");
+static_assert(detail::all_properties_well_formed<RatMul, properties_of_t<RatMul>>::value,
+              "RatMul's library-declared properties are not well-formed");
+static_assert(detail::all_properties_well_formed<RatNeg, properties_of_t<RatNeg>>::value,
+              "RatNeg's library-declared properties are not well-formed");
 
 }  // namespace rewrite::computes
