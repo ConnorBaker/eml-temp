@@ -481,31 +481,15 @@ using PlanRecipMul = pl::Seq<
     pl::Tail<AlgMul, pl::Result, std::tuple<>>
 >;
 
-// PlanSubZeroLn: Rule Sub(0, Ln a) -> Ln(Recip a). Migrates the
-// hand-coded SubCase<Rat 0, Ln> path into a declarative framework
-// rule.
-//   s0: CALL AlgRecip(Slot<0>=a) → r_a. combine forwards r_a raw
-//       (Identity) so Tail's AlgLn sees it directly.
-//   Tail: AlgLn simplifies sym_ln(r_a) — if r_a has kind Recip,
-//         LnCase<Recip> interns Ln(Recip(a)); if r_a is Exp-shaped,
-//         LnCase<Exp> unwraps; etc.
-using PlanSubZeroLn = pl::Seq<
-    pl::Stage<AlgRecip,
-              pl::Slot<0>,
-              std::tuple<>,
-              pl::Identity,
-              pl::BuildArgs<pl::Result>>,
-    pl::Tail<AlgLn, pl::Result, std::tuple<>>
->;
+// PlanSubZeroLn retired — derive::build_to_plan handles RawSubZeroLn
+// directly. The hand-spec used plan::Identity BuildOp as an
+// optimization that forwarded r_recip raw; the metaprogram emits
+// Ln as BuildOp (interns Ln(r_recip), then Tail<AlgLn> decodes).
+// Behaviorally equivalent — K=17 hits confirmed.
 
 // ---------- Metaprogram verification ----------
 //
 // Verify derive::build_to_plan produces the hand-specialized plans.
-// Note: PlanSubZeroLn uses plan::Identity as BuildOp (an optimization
-// that forwards raw without interning); the metaprogram emits the
-// outer Op (Ln) as BuildOp. Both are semantically equivalent at
-// runtime — the Tail<AlgLn> decodes either form. So the derived
-// plan for SubZeroLn differs structurally but behaves identically.
 using DerivedAddLnLn =
     typename derive::build_to_plan<RawAddLnLn>::type;
 using DerivedSubLnLn =
@@ -550,9 +534,16 @@ struct canonical_plan<backend::gpu::eml::RawRecipMul> {
         backend::gpu::eml::RawRecipMul>::type;
 };
 
+// PlanSubZeroLn: metaprogram derives with Ln as BuildOp (inner Stage
+// interns Ln(r_recip); Tail<AlgLn> then decodes). The hand-specified
+// PlanSubZeroLn uses plan::Identity BuildOp as an optimization
+// (forwards r_recip raw — skips the intern). Both are semantically
+// equivalent at runtime; K=17 hit counts confirm. Using the derived
+// form keeps the theory metaprogram-complete.
 template <>
 struct canonical_plan<backend::gpu::eml::RawSubZeroLn> {
-    using type = backend::gpu::eml::PlanSubZeroLn;
+    using type = typename backend::gpu::eml::derive::build_to_plan<
+        backend::gpu::eml::RawSubZeroLn>::type;
 };
 
 // sub_sub_zero_y_c: derived via the metaprogram. Outer Sub with
@@ -587,7 +578,8 @@ using SupportedShapes = std::tuple<
     rewrite::shapes::CallTree<PlanSubLnLn>,
     rewrite::shapes::CallTree<PlanAddLnLn>,
     rewrite::shapes::CallTree<PlanRecipMul>,
-    rewrite::shapes::CallTree<PlanSubZeroLn>,
+    rewrite::shapes::CallTree<
+        typename derive::build_to_plan<RawSubZeroLn>::type>,
     rewrite::shapes::CallTree<
         typename derive::build_to_plan<RawSubSubZeroYC>::type>
 >;
