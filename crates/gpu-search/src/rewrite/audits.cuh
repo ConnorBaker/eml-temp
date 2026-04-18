@@ -523,8 +523,18 @@ inline constexpr bool NegationEncodingConsistent_v =
 // PreserveEncoding likewise. Those classifications return Unknown.
 
 namespace measure {
+// action_nodes < match_nodes.
 struct StrictDecrease {};
-struct Unknown        {};
+// action_nodes <= match_nodes. Secondary measure (depth / encoding
+// size) should strictly decrease, but current implementation only
+// checks the primary `<=` bound. Full secondary-measure tracking is
+// deferred.
+struct PreserveWithSecondary {};
+// Rewrite preserves the encoding (no structural-complexity claim).
+// Treated like PreserveWithSecondary for the primary check.
+struct PreserveEncoding {};
+// No structural claim — audit skips.
+struct Unknown {};
 }  // namespace measure
 
 template <class Classification>
@@ -557,6 +567,35 @@ struct ExpectedMeasureClass<classification::ConstantEval<Op, F>> {
 template <class Op, class TriggerKind, class ResultSeed>
 struct ExpectedMeasureClass<classification::Propagation<Op, TriggerKind, ResultSeed>> {
     using type = measure::StrictDecrease;
+};
+
+// Homomorphism / Distribution / NegationInteraction: PreserveWithSecondary.
+// The primary node-count may stay equal or decrease; a secondary
+// measure (encoding depth, negation nesting) should decrease. Current
+// audit enforces only action_nodes <= match_nodes — the secondary
+// measure is declared but not yet tracked.
+template <class Outer, class Inner, class Wrap, class Direction>
+struct ExpectedMeasureClass<
+    classification::Homomorphism<Outer, Inner, Wrap, Direction>> {
+    using type = measure::PreserveWithSecondary;
+};
+template <class Outer, class Inner, class Wrap, class Inv>
+struct ExpectedMeasureClass<
+    classification::HomomorphismWithInv<Outer, Inner, Wrap, Inv>> {
+    using type = measure::PreserveWithSecondary;
+};
+template <class Outer, class Inner>
+struct ExpectedMeasureClass<classification::Distribution<Outer, Inner>> {
+    using type = measure::PreserveWithSecondary;
+};
+template <class Enc, class OuterOp, class Rewrite>
+struct ExpectedMeasureClass<
+    classification::NegationInteraction<Enc, OuterOp, Rewrite>> {
+    using type = measure::PreserveEncoding;
+};
+template <class Enc, class OuterOp>
+struct ExpectedMeasureClass<classification::NegationCompose<Enc, OuterOp>> {
+    using type = measure::PreserveEncoding;
 };
 
 template <class Classification>
@@ -595,6 +634,24 @@ struct rule_measure_ok<Rule<M, A, Me>, measure::StrictDecrease> {
     static constexpr size_t m_nodes = match_nodes<M>::value;
     static constexpr size_t a_nodes = action_nodes<A>::value;
     static constexpr bool value = a_nodes < m_nodes;
+};
+
+// PreserveWithSecondary: action_nodes <= match_nodes. Secondary
+// measure check (depth, encoding size) deferred.
+template <class M, class A, class Me>
+struct rule_measure_ok<Rule<M, A, Me>, measure::PreserveWithSecondary> {
+    static constexpr size_t m_nodes = match_nodes<M>::value;
+    static constexpr size_t a_nodes = action_nodes<A>::value;
+    static constexpr bool value = a_nodes <= m_nodes;
+};
+
+// PreserveEncoding: action_nodes <= match_nodes. Encoding-cycle check
+// deferred.
+template <class M, class A, class Me>
+struct rule_measure_ok<Rule<M, A, Me>, measure::PreserveEncoding> {
+    static constexpr size_t m_nodes = match_nodes<M>::value;
+    static constexpr size_t a_nodes = action_nodes<A>::value;
+    static constexpr bool value = a_nodes <= m_nodes;
 };
 
 // Unknown: skip (vacuously true).
