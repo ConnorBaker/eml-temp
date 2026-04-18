@@ -157,12 +157,12 @@ Decision dispatch_prebuilt_binary(backend::gpu::State* s, syntax::eml::Expr a) {
 
 // ---------- Replacement alg handlers that drive InterpretForRuntime ----------
 //
-// Binary alg handlers accept two conventions (per DESIGN.md):
-//   * `(a, b)` with `b != EXPR_EMPTY` — operand pair; dispatch on
-//     (a.kind, b.kind) directly. Used by TAIL and by legacy two-arg
-//     CALL from hand-coded Cases (rewrite_logic.cuh).
-//   * `(node, EXPR_EMPTY)` — `node` is a pre-built binary Op expression
-//     interned by a plan stage's combine. Decode `node`'s children
+// Binary alg handlers accept two conventions (per DESIGN.md), signalled
+// by the Decision's `prebuilt` bit threaded through the trampoline:
+//   * prebuilt == false — (a, b) is an operand pair; dispatch on
+//     (a.kind, b.kind) directly. Used by TAIL.
+//   * prebuilt == true  — `a` is a pre-built binary Op expression
+//     interned by a plan stage's combine. Decode `a`'s children
 //     from the pool and dispatch as in the operand case. Used by
 //     DESIGN's single-arg CALL model (lines 1218-1219) flowing through
 //     TreeKont::handle's next-stage CALL emission.
@@ -170,8 +170,9 @@ Decision dispatch_prebuilt_binary(backend::gpu::State* s, syntax::eml::Expr a) {
 struct AlgMulEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b) {
-        if (b == backend::gpu::EXPR_EMPTY) {
+                          syntax::eml::Expr a, syntax::eml::Expr b,
+                          bool prebuilt) {
+        if (prebuilt) {
             return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Mul>(s, a);
         }
         return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Mul>{s, b});
@@ -181,8 +182,9 @@ struct AlgMulEntry {
 struct AlgSubEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b) {
-        if (b == backend::gpu::EXPR_EMPTY) {
+                          syntax::eml::Expr a, syntax::eml::Expr b,
+                          bool prebuilt) {
+        if (prebuilt) {
             return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Sub>(s, a);
         }
         return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Sub>{s, b});
@@ -192,8 +194,9 @@ struct AlgSubEntry {
 struct AlgAddEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b) {
-        if (b == backend::gpu::EXPR_EMPTY) {
+                          syntax::eml::Expr a, syntax::eml::Expr b,
+                          bool prebuilt) {
+        if (prebuilt) {
             return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Add>(s, a);
         }
         return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Add>{s, b});
@@ -203,7 +206,8 @@ struct AlgAddEntry {
 struct AlgRecipEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr /*b*/) {
+                          syntax::eml::Expr a, syntax::eml::Expr /*b*/,
+                          bool /*prebuilt*/) {
         return visit_expr(a, detail_dispatch::DispatchUnOp<syntax::eml::Recip>{s});
     }
 };
@@ -211,8 +215,9 @@ struct AlgRecipEntry {
 struct AlgLnEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b) {
-        syntax::eml::Expr target = (b == backend::gpu::EXPR_EMPTY)
+                          syntax::eml::Expr a, syntax::eml::Expr /*b*/,
+                          bool prebuilt) {
+        syntax::eml::Expr target = prebuilt
             ? backend::gpu::unary_child(*s, a.template as<syntax::eml::Ln>())
             : a;
         return visit_expr(target, detail_dispatch::DispatchUnOp<syntax::eml::Ln>{s});
@@ -222,8 +227,9 @@ struct AlgLnEntry {
 struct AlgExpEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b) {
-        syntax::eml::Expr target = (b == backend::gpu::EXPR_EMPTY)
+                          syntax::eml::Expr a, syntax::eml::Expr /*b*/,
+                          bool prebuilt) {
+        syntax::eml::Expr target = prebuilt
             ? backend::gpu::unary_child(*s, a.template as<syntax::eml::Exp>())
             : a;
         return visit_expr(target, detail_dispatch::DispatchUnOp<syntax::eml::Exp>{s});
@@ -242,18 +248,20 @@ struct AlgDispatchEntry {
     template <class Head, class... Tail>
     [[nodiscard]] __forceinline__ __device__
     static Decision impl(backend::gpu::State* s, uint8_t a,
-                         syntax::eml::Expr x, syntax::eml::Expr y,
+                         syntax::eml::Expr x, syntax::eml::Expr y, bool prebuilt,
                          std::tuple<Head, Tail...>) {
-        if (a == alg_index_v<Head>) return entry_handler_for<Head>::type::apply(s, x, y);
+        if (a == alg_index_v<Head>)
+            return entry_handler_for<Head>::type::apply(s, x, y, prebuilt);
         if constexpr (sizeof...(Tail) > 0)
-            return impl(s, a, x, y, std::tuple<Tail...>{});
+            return impl(s, a, x, y, prebuilt, std::tuple<Tail...>{});
         __builtin_unreachable();
     }
 
     [[nodiscard]] __forceinline__ __device__
     static Decision run(backend::gpu::State* s, uint8_t a,
-                        syntax::eml::Expr x, syntax::eml::Expr y) {
-        return impl(s, a, x, y, Algs{});
+                        syntax::eml::Expr x, syntax::eml::Expr y,
+                        bool prebuilt = false) {
+        return impl(s, a, x, y, prebuilt, Algs{});
     }
 };
 

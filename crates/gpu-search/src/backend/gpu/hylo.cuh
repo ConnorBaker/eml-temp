@@ -26,12 +26,13 @@ syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
     Frame conts[HYLO_STACK_SIZE];
     int sp = 0;
 
-    Decision d = AlgDispatch::run(s, initial_alg, a, b);
+    // Initial call is always operands form (a, b) with no prebuilt node.
+    Decision d = AlgDispatch::run(s, initial_alg, a, b, /*prebuilt=*/false);
 
     for (;;) {
         switch (d.kind) {
             case Decision::TAIL:
-                d = AlgDispatch::run(s, d.alg, d.val, d.arg2);
+                d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);
                 break;
             case Decision::CALL: {
                 if (sp >= HYLO_STACK_SIZE) [[unlikely]] {
@@ -39,7 +40,7 @@ syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
                     return theory::eml::EXPR_UNDEF;
                 }
                 conts[sp++] = {d.cont, d.frame};
-                d = AlgDispatch::run(s, d.alg, d.val, d.arg2);
+                d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);
                 break;
             }
             case Decision::DONE: {

@@ -116,15 +116,12 @@ struct Lower<rewrite::shapes::CallTree<Plan>> {
         syntax::eml::Expr head =
             HeadStage::template prepare_head<N>(s, syntax::eml::Expr{}, b);
 
-        // arg2 encodes whether `head` is a pre-built Op node (from a
-        // Build<Op, ...> HeadExpr) or a raw binding arg (from a
-        // Slot/Canonical HeadExpr). Alg handlers consult this to
-        // decide whether to decode `head` or apply directly.
+        // `prebuilt` flags whether `head` is a pre-built Op node (from
+        // a Build<Op, ...> HeadExpr) or a raw binding arg (from a
+        // Slot/Canonical HeadExpr). Alg handlers consult Decision::
+        // prebuilt to decide whether to decode `head` or apply directly.
         using HE = typename HeadStage::head_expr;
         constexpr bool head_pre_built = rewrite::plan::is_pre_built_v<HE>;
-        syntax::eml::Expr arg2 = head_pre_built
-            ? backend::gpu::EXPR_EMPTY
-            : syntax::eml::Expr{};
 
         if constexpr (backend::gpu::detail::is_tail_v<HeadStage>) {
             // Degenerate plan: Seq<Tail<...>> with no Stages. TAIL into
@@ -132,19 +129,19 @@ struct Lower<rewrite::shapes::CallTree<Plan>> {
             // (Canonical transform rarely produces this — such actions
             // normally classify as TailInto<Op> — but tolerate it.)
             Decision d{};
-            d.kind = Decision::TAIL;
-            d.alg  = alg_index_v<typename HeadStage::alg>;
-            d.val  = head;
-            d.arg2 = arg2;
+            d.kind     = Decision::TAIL;
+            d.alg      = alg_index_v<typename HeadStage::alg>;
+            d.prebuilt = head_pre_built;
+            d.val      = head;
             return d;
         } else {
             Decision d{};
-            d.kind  = Decision::CALL;
-            d.alg   = alg_index_v<typename HeadStage::alg>;
-            d.cont  = all_kont_index_v<backend::gpu::TreeKont<HeadStage, Rest>>;
-            d.val   = head;
-            d.arg2  = arg2;
-            d.frame = HeadStage::template prepare_saved<N, SavedFrame>(s, b);
+            d.kind     = Decision::CALL;
+            d.alg      = alg_index_v<typename HeadStage::alg>;
+            d.cont     = all_kont_index_v<backend::gpu::TreeKont<HeadStage, Rest>>;
+            d.prebuilt = head_pre_built;
+            d.val      = head;
+            d.frame    = HeadStage::template prepare_saved<N, SavedFrame>(s, b);
             return d;
         }
     }

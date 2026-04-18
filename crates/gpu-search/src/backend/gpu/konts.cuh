@@ -48,10 +48,10 @@ struct ChainKont<std::tuple<First>> {
     static Decision handle(State* s, syntax::eml::Expr result, const SF&) {
         // Degenerate: a single-op chain ends with a TAIL into the final op.
         Decision d{};
-        d.kind = Decision::TAIL;
-        d.alg  = backend::gpu::eml::alg_index_v<backend::gpu::eml::alg_tag_for<First>>;
-        d.val  = result;
-        d.arg2 = EXPR_EMPTY;
+        d.kind     = Decision::TAIL;
+        d.alg      = backend::gpu::eml::alg_index_v<backend::gpu::eml::alg_tag_for<First>>;
+        d.prebuilt = true;
+        d.val      = result;
         return d;
     }
 };
@@ -62,11 +62,11 @@ struct ChainKont<std::tuple<First, Second, Rest...>> {
     [[nodiscard]] __forceinline__ __device__
     static Decision handle(State* s, syntax::eml::Expr result, const SF&) {
         Decision d{};
-        d.kind = Decision::CALL;
-        d.alg  = backend::gpu::eml::alg_index_v<backend::gpu::eml::alg_tag_for<First>>;
-        d.cont = index_of_v<ChainKont<std::tuple<Second, Rest...>>, KontsTuple>;
-        d.val  = result;
-        d.arg2 = EXPR_EMPTY;
+        d.kind     = Decision::CALL;
+        d.alg      = backend::gpu::eml::alg_index_v<backend::gpu::eml::alg_tag_for<First>>;
+        d.cont     = index_of_v<ChainKont<std::tuple<Second, Rest...>>, KontsTuple>;
+        d.prebuilt = true;
+        d.val      = result;
         return d;
     }
 };
@@ -103,15 +103,12 @@ struct TreeKont {
         syntax::eml::Expr combined =
             Stage::template combine<SF>(s, result, frame);
 
-        // arg2 encoding: EXPR_EMPTY when combined is a pre-built Op
-        // node (combine interned via intern_for<BuildOp>), so the next
-        // alg should decode it. Expr{} when combined is raw (combine
-        // was Identity-forwarded — a single BArg value without
-        // wrapping), so the next alg should treat it as a raw arg.
+        // `prebuilt` = true when combined is a pre-built Op node
+        // (combine interned via intern_for<BuildOp>), false when
+        // combined is raw (combine was Identity-forwarded — a single
+        // BArg value without wrapping).
         constexpr bool combined_pre_built =
             rewrite::plan::stage_combines_to_prebuilt_v<Stage>;
-        const syntax::eml::Expr arg2 =
-            combined_pre_built ? EXPR_EMPTY : syntax::eml::Expr{};
 
         if constexpr (rewrite::plan::detail::plan_is_empty_v<Rest>) {
             Decision d{};
@@ -125,10 +122,10 @@ struct TreeKont {
                 // the plan's output. No Kont pushed, so carry is
                 // irrelevant.
                 Decision d{};
-                d.kind = Decision::TAIL;
-                d.alg  = backend::gpu::eml::alg_index_v<typename Next::alg>;
-                d.val  = combined;
-                d.arg2 = arg2;
+                d.kind     = Decision::TAIL;
+                d.alg      = backend::gpu::eml::alg_index_v<typename Next::alg>;
+                d.prebuilt = combined_pre_built;
+                d.val      = combined;
                 return d;
             } else {
                 using NextRest = rewrite::plan::detail::plan_tail_t<Rest>;
@@ -141,12 +138,12 @@ struct TreeKont {
                 // reference the carried state via SavedRef<I>.
                 SF new_frame = Stage::template carry<SF>(s, result, frame);
                 Decision d{};
-                d.kind  = Decision::CALL;
-                d.alg   = backend::gpu::eml::alg_index_v<typename Next::alg>;
-                d.cont  = index_of_v<TreeKont<Next, NextRest>, KontsTuple>;
-                d.val   = combined;
-                d.arg2  = arg2;
-                d.frame = new_frame;
+                d.kind     = Decision::CALL;
+                d.alg      = backend::gpu::eml::alg_index_v<typename Next::alg>;
+                d.cont     = index_of_v<TreeKont<Next, NextRest>, KontsTuple>;
+                d.prebuilt = combined_pre_built;
+                d.val      = combined;
+                d.frame    = new_frame;
                 return d;
             }
         }

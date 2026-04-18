@@ -61,7 +61,7 @@ struct Identity {};
 // Trait: does resolving this HeadExpr produce a pre-built node (one
 // interned by `intern_for<Op>`) vs. a raw binding value?
 //
-// Binary alg handlers use `arg2 == EXPR_EMPTY` to detect pre-built
+// Binary alg handlers read Decision::prebuilt to detect pre-built
 // CALL mode; unary alg handlers use the same check. Lower::emit sets
 // arg2 according to this trait for the HEAD stage (where HeadExpr is
 // bindings-derived).
