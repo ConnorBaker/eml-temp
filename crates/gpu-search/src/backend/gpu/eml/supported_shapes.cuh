@@ -290,9 +290,6 @@ template <class Op, class A0, class A1>
 struct build_to_plan<exp::Build<Op, A0, A1>> {
 private:
     static constexpr size_t nf_count = count_nonflat<A0, A1>::value;
-    static_assert(nf_count <= 1,
-        "build_to_plan: both binary args non-flat — use hand-specialization "
-        "with plan::Identity + CarrySaved (see PlanRecipMul).");
 
     // Base: all flat.
     struct base {
@@ -301,7 +298,7 @@ private:
     };
 
     // Recursive: one non-flat.
-    struct recursive {
+    struct recursive_one {
         static constexpr size_t K = first_nf<0, A0, A1>::value;
         using inner_build = std::conditional_t<K == 0, A0, A1>;
         using inner_plan  = typename build_to_plan<inner_build>::type;
@@ -326,9 +323,65 @@ private:
                 std::declval<std::tuple<new_stage, new_tail>>()))>::type;
     };
 
+    // Two non-flat args, both `Build<UnaryInner, FlatArg>`. Emits the
+    // Identity + CarrySaved form per DESIGN PlanRecipMul. The
+    // structure is:
+    //   s0: CALL AlgFor<InnerOp1>(ph(FlatArg1)). Save (ph(FlatArg2),).
+    //       combine forwards SavedRef<0>=ph(FlatArg2) raw (Identity).
+    //       CarrySaved=(Result,) — next frame.slots[0] = r_inner1.
+    //   s1: HeadExpr=Result. CALL AlgFor<InnerOp2>(raw ph(FlatArg2)).
+    //       combine builds OuterOp(SavedRef<0>=r_inner1, Result=r_inner2).
+    //   Tail: AlgFor<Op> on the combined OuterOp node.
+    //
+    // Static asserts below gate: both A0, A1 must be unary Build with
+    // a Ref flat arg (saveable as Slot).
+    struct recursive_two_unary {
+        // Decompose A0 = Build<UnaryOp1, FA1>, A1 = Build<UnaryOp2, FA2>.
+        template <class B> struct decompose_unary_build;
+        template <class UOp, class UA>
+        struct decompose_unary_build<exp::Build<UOp, UA>> {
+            using op = UOp;
+            using arg = UA;
+        };
+
+        using d0 = decompose_unary_build<A0>;
+        using d1 = decompose_unary_build<A1>;
+
+        using op1 = typename d0::op;
+        using op2 = typename d1::op;
+        using fa1 = typename d0::arg;
+        using fa2 = typename d1::arg;
+
+        static_assert(is_flat_v<fa1> && is_flat_v<fa2>,
+            "build_to_plan two-non-flat form requires both inner args "
+            "be flat (Ref<N> or Canonical<S>)");
+
+        using ph1 = flat_to_placeholder_t<fa1>;
+        using ph2 = flat_to_placeholder_t<fa2>;
+
+        using s0 = pl::Stage<
+            alg_tag_for<op1>,
+            ph1,
+            std::tuple<ph2>,
+            pl::Identity,
+            pl::BuildArgs<pl::SavedRef<0>>,
+            std::tuple<pl::Result>>;
+        using s1 = pl::Stage<
+            alg_tag_for<op2>,
+            pl::Result,
+            std::tuple<>,
+            Op,
+            pl::BuildArgs<pl::SavedRef<0>, pl::Result>>;
+        using tail = pl::Tail<alg_tag_for<Op>, pl::Result, std::tuple<>>;
+        using type = pl::Seq<s0, s1, tail>;
+    };
+
 public:
-    using type = typename std::conditional_t<nf_count == 0,
-        base, recursive>::type;
+    // Dispatch: all-flat / single-non-flat / two-non-flat-unary.
+    using type = typename std::conditional_t<
+        nf_count == 0, base,
+        std::conditional_t<nf_count == 1, recursive_one, recursive_two_unary>
+    >::type;
 };
 
 }  // namespace derive
@@ -457,11 +510,15 @@ using DerivedAddLnLn =
     typename derive::build_to_plan<RawAddLnLn>::type;
 using DerivedSubLnLn =
     typename derive::build_to_plan<RawSubLnLn>::type;
+using DerivedRecipMul =
+    typename derive::build_to_plan<RawRecipMul>::type;
 
 static_assert(std::is_same_v<DerivedAddLnLn, PlanAddLnLn>,
     "derive::build_to_plan<RawAddLnLn> does not match hand-specialized PlanAddLnLn");
 static_assert(std::is_same_v<DerivedSubLnLn, PlanSubLnLn>,
     "derive::build_to_plan<RawSubLnLn> does not match hand-specialized PlanSubLnLn");
+static_assert(std::is_same_v<DerivedRecipMul, PlanRecipMul>,
+    "derive::build_to_plan<RawRecipMul> does not match hand-specialized PlanRecipMul");
 
 }  // namespace backend::gpu::eml
 
@@ -489,7 +546,8 @@ struct canonical_plan<backend::gpu::eml::RawSubLnLn> {
 
 template <>
 struct canonical_plan<backend::gpu::eml::RawRecipMul> {
-    using type = backend::gpu::eml::PlanRecipMul;
+    using type = typename backend::gpu::eml::derive::build_to_plan<
+        backend::gpu::eml::RawRecipMul>::type;
 };
 
 template <>
