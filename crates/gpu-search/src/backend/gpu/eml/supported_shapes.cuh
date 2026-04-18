@@ -398,10 +398,13 @@ using RawSubLnLn =
             exp::Ref<0>,
             exp::Build<syntax::eml::Recip, exp::Ref<1>>>>;
 
-// RawRecipMul + PlanRecipMul retained as a DEMONSTRATION of the
-// plan::Stage CarrySaved extension, but not wired into SupportedShapes
-// because the corresponding theory rule (`recip_mul`) is disabled.
-// See theory/eml/theory.cuh for the gap investigation.
+// RawRecipMul: action-tree for recip_mul rule. Exercises plan::Stage's
+// CarrySaved extension — the derived plan threads r_a across the
+// second Recip stage via Identity + CarrySaved<Result> to avoid the
+// recip_recip auto-unwrap that would fire if combine pre-built a
+// Recip node. canonical_plan below consumes derive::build_to_plan
+// <RawRecipMul>::type; a static_assert just above verifies the
+// derived shape.
 using RawRecipMul =
     exp::Build<syntax::eml::Mul,
         exp::Build<syntax::eml::Recip, exp::Ref<0>>,
@@ -418,101 +421,76 @@ using RawSubSubZeroYC =
         exp::Canonical<theory::eml::CanonRatZero>,
         exp::Build<syntax::eml::Add, exp::Ref<0>, exp::Ref<1>>>;
 
-// ---------- Canonical plan::Seq forms ----------
-
-// PlanAddLnLn: Rule Add(Ln a, Ln b) -> Ln(Mul(a, b)).
-// Mul's args are both flat → single Stage<AlgMul, ...> + Tail<AlgLn, ...>.
-using PlanAddLnLn = pl::Seq<
-    pl::Stage<AlgMul,
-              exp::Build<syntax::eml::Mul, pl::Slot<0>, pl::Slot<1>>,
-              std::tuple<>,
-              syntax::eml::Ln,
-              pl::BuildArgs<pl::Result>>,
-    pl::Tail<AlgLn, pl::Result, std::tuple<>>
->;
-
-// PlanSubLnLn: Rule Sub(Ln a, Ln b) -> Ln(Mul(a, Recip(b))).
-// Three nested Normalize levels → three stages. Matches the DESIGN
-// example at lines 1440-1453.
-using PlanSubLnLn = pl::Seq<
-    pl::Stage<AlgRecip,
-              pl::Slot<1>,
-              std::tuple<pl::Slot<0>>,
-              syntax::eml::Mul,
-              pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
-    pl::Stage<AlgMul,
-              pl::Result,
-              std::tuple<>,
-              syntax::eml::Ln,
-              pl::BuildArgs<pl::Result>>,
-    pl::Tail<AlgLn, pl::Result, std::tuple<>>
->;
-
-// PlanRecipMul: Rule Recip(Mul a b) -> Mul(Recip a)(Recip b).
-// Outer Mul has two non-flat args. We use DESIGN's CPS with:
-//   1. The CarrySaved stage field (6th template param) to thread r_a
-//      across the second AlgRecip stage.
-//   2. The Identity BuildOp to forward `b` raw from s0 to s1 (no
-//      intermediate `Recip(b)` intern). Without Identity, s0's
-//      combine would produce Recip(b); s1's AlgRecip on that would
-//      trigger the `recip_recip` rule → return b (NOT Recip(b)),
-//      yielding r_b = b and a wrong final expression. With Identity
-//      forwarding, s1's AlgRecip sees raw `b` and correctly
-//      simplifies to Recip(b).
-// Stages:
-//   s0: CALL AlgRecip(Slot<0>=a). Save Slot<1>=b. combine forwards
-//       SavedRef<0>=b raw (Identity). CarrySaved=<Result> stashes
-//       r_a into new_frame.slots[0].
-//   s1: HeadExpr=Result (=raw b). AlgRecip simplifies → r_b.
-//       combine builds Mul(SavedRef<0>=r_a, Result=r_b) interned.
-//   Tail: AlgMul decodes the Mul node and simplifies.
-using PlanRecipMul = pl::Seq<
-    pl::Stage<AlgRecip,
-              pl::Slot<0>,
-              std::tuple<pl::Slot<1>>,
-              pl::Identity,
-              pl::BuildArgs<pl::SavedRef<0>>,
-              std::tuple<pl::Result>>,
-    pl::Stage<AlgRecip,
-              pl::Result,
-              std::tuple<>,
-              syntax::eml::Mul,
-              pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
-    pl::Tail<AlgMul, pl::Result, std::tuple<>>
->;
-
-// PlanSubZeroLn retired — derive::build_to_plan handles RawSubZeroLn
-// directly. The hand-spec used plan::Identity BuildOp as an
-// optimization that forwarded r_recip raw; the metaprogram emits
-// Ln as BuildOp (interns Ln(r_recip), then Tail<AlgLn> decodes).
-// Behaviorally equivalent — K=17 hits confirmed.
-
 // ---------- Metaprogram verification ----------
 //
-// Verify derive::build_to_plan produces the hand-specialized plans.
-using DerivedAddLnLn =
-    typename derive::build_to_plan<RawAddLnLn>::type;
-using DerivedSubLnLn =
-    typename derive::build_to_plan<RawSubLnLn>::type;
-using DerivedRecipMul =
-    typename derive::build_to_plan<RawRecipMul>::type;
+// Verify derive::build_to_plan produces the expected plan::Seq shapes.
+// The inline RHS type expressions are the "reference constants" — if
+// the metaprogram regresses, the static_assert pinpoints which Raw's
+// derivation diverged. PlanSubZeroLn was retired by deletion: its
+// hand-spec used plan::Identity BuildOp (an optimization the
+// metaprogram doesn't currently emit), and switching to the
+// metaprogram's Ln-BuildOp form was runtime-equivalent.
 
-static_assert(std::is_same_v<DerivedAddLnLn, PlanAddLnLn>,
-    "derive::build_to_plan<RawAddLnLn> does not match hand-specialized PlanAddLnLn");
-static_assert(std::is_same_v<DerivedSubLnLn, PlanSubLnLn>,
-    "derive::build_to_plan<RawSubLnLn> does not match hand-specialized PlanSubLnLn");
-static_assert(std::is_same_v<DerivedRecipMul, PlanRecipMul>,
-    "derive::build_to_plan<RawRecipMul> does not match hand-specialized PlanRecipMul");
+// RawAddLnLn = Normalize<Build<Ln, Build<Mul, Ref<0>, Ref<1>>>>
+// -> single Stage over Mul + Tail over Ln.
+static_assert(std::is_same_v<
+    typename derive::build_to_plan<RawAddLnLn>::type,
+    pl::Seq<
+        pl::Stage<AlgMul,
+                  exp::Build<syntax::eml::Mul, pl::Slot<0>, pl::Slot<1>>,
+                  std::tuple<>,
+                  syntax::eml::Ln,
+                  pl::BuildArgs<pl::Result>>,
+        pl::Tail<AlgLn, pl::Result, std::tuple<>>>>,
+    "derive::build_to_plan<RawAddLnLn> regressed");
+
+// RawSubLnLn = Normalize<Build<Ln, Build<Mul, Ref<0>, Build<Recip, Ref<1>>>>>
+// -> three-stage plan. Matches DESIGN §CPS example (lines 1440-1453).
+static_assert(std::is_same_v<
+    typename derive::build_to_plan<RawSubLnLn>::type,
+    pl::Seq<
+        pl::Stage<AlgRecip,
+                  pl::Slot<1>,
+                  std::tuple<pl::Slot<0>>,
+                  syntax::eml::Mul,
+                  pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
+        pl::Stage<AlgMul,
+                  pl::Result,
+                  std::tuple<>,
+                  syntax::eml::Ln,
+                  pl::BuildArgs<pl::Result>>,
+        pl::Tail<AlgLn, pl::Result, std::tuple<>>>>,
+    "derive::build_to_plan<RawSubLnLn> regressed");
+
+// RawRecipMul = Normalize<Build<Mul, Build<Recip, Ref<0>>, Build<Recip, Ref<1>>>>
+// -> Identity + CarrySaved form to avoid recip_recip auto-unwrap
+// during the second AlgRecip stage. Only multi-non-flat-arg plan in
+// EmlTheory.
+static_assert(std::is_same_v<
+    typename derive::build_to_plan<RawRecipMul>::type,
+    pl::Seq<
+        pl::Stage<AlgRecip,
+                  pl::Slot<0>,
+                  std::tuple<pl::Slot<1>>,
+                  pl::Identity,
+                  pl::BuildArgs<pl::SavedRef<0>>,
+                  std::tuple<pl::Result>>,
+        pl::Stage<AlgRecip,
+                  pl::Result,
+                  std::tuple<>,
+                  syntax::eml::Mul,
+                  pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
+        pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
+    "derive::build_to_plan<RawRecipMul> regressed");
 
 }  // namespace backend::gpu::eml
 
 // ---------- canonical_plan specializations (in rewrite:: per DESIGN) ----------
 //
-// AddLnLn / SubLnLn derive via `derive::build_to_plan`. PlanSubZeroLn
-// and PlanRecipMul remain hand-specified: the former uses plan::Identity
-// as BuildOp (an optimization the metaprogram doesn't currently emit);
-// the latter uses both Identity and CarrySaved (multi-non-flat-arg
-// handling the metaprogram explicitly static_asserts against).
+// Every canonical_plan routes through derive::build_to_plan. The
+// metaprogram handles all non-flat-action shapes EmlTheory uses today
+// (single-non-flat unary/binary, and the multi-non-flat-arg
+// Identity + CarrySaved form for RawRecipMul).
 
 namespace rewrite {
 
@@ -575,9 +553,12 @@ using SupportedShapes = std::tuple<
     rewrite::shapes::TailInto<syntax::eml::Exp>,
     rewrite::shapes::TailInto<syntax::eml::Recip>,
 
-    rewrite::shapes::CallTree<PlanSubLnLn>,
-    rewrite::shapes::CallTree<PlanAddLnLn>,
-    rewrite::shapes::CallTree<PlanRecipMul>,
+    rewrite::shapes::CallTree<
+        typename derive::build_to_plan<RawSubLnLn>::type>,
+    rewrite::shapes::CallTree<
+        typename derive::build_to_plan<RawAddLnLn>::type>,
+    rewrite::shapes::CallTree<
+        typename derive::build_to_plan<RawRecipMul>::type>,
     rewrite::shapes::CallTree<
         typename derive::build_to_plan<RawSubZeroLn>::type>,
     rewrite::shapes::CallTree<

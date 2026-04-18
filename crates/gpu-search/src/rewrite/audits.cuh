@@ -820,27 +820,20 @@ struct contains_hom<O, I, W, Dir, std::tuple<Head, Rest...>>
         contains_hom<O, I, W, Dir, std::tuple<Rest...>>> {};
 
 // For each Inward hom in Tuple, check that the matching Outward is NOT
-// also present. Returns true if no circular pair exists.
+// also present. Returns true if no circular pair exists. The generic
+// template just recurses — it only fires for non-Inward heads (which
+// can't form a circular pair on their own). The specialization below
+// handles the Inward case with the actual check.
 template <class AllClasses, class Scan> struct no_circular_impl;
 template <class AllClasses>
 struct no_circular_impl<AllClasses, std::tuple<>> : std::true_type {};
 template <class AllClasses, class Head, class... Rest>
-struct no_circular_impl<AllClasses, std::tuple<Head, Rest...>> {
-    static constexpr bool this_ok = [] {
-        if constexpr (is_hom_inward<Head>::value) {
-            // Head = Homomorphism<O, I, W, Inward>. Check Outward absence.
-            using Outward_T = void;  // placeholder
-            return true;  // see specialization below
-        } else {
-            return true;
-        }
-    }();
-    static constexpr bool value =
-        this_ok && no_circular_impl<AllClasses, std::tuple<Rest...>>::value;
-};
+struct no_circular_impl<AllClasses, std::tuple<Head, Rest...>>
+    : no_circular_impl<AllClasses, std::tuple<Rest...>> {};
 
 // Specialization: when Head is an Inward Homomorphism, check the
-// corresponding Outward is NOT in AllClasses.
+// corresponding Outward is NOT in AllClasses. Partial-ordering picks
+// this over the generic template for Inward heads.
 template <class AllClasses, class O, class I, class W, class... Rest>
 struct no_circular_impl<AllClasses,
     std::tuple<classification::Homomorphism<O, I, W, classification::Inward>, Rest...>>
