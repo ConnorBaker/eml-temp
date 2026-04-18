@@ -94,24 +94,28 @@ using PlanSubLnLn = pl::Seq<
 >;
 
 // PlanRecipMul: Rule Recip(Mul a b) -> Mul(Recip a)(Recip b).
-// Outer Mul has two non-flat args. We extend DESIGN's CPS with the
-// optional `CarrySaved` stage field (6th template param) to thread r_a
-// across a second AlgRecip stage:
-//   s0: CALL AlgRecip(Slot<0>=a). Save Slot<1>=b. combine produces
-//       Recip_literal(SavedRef<0>=b) as the next head (for s1's
-//       AlgRecip to re-simplify). CarrySaved=<Result> carries r_a
-//       into new_frame.slots[0].
-//   s1: HeadExpr=Result (=Recip_literal(b)). AlgRecip decodes and
-//       simplifies → r_b. Saved=<> (nothing from bindings — none
-//       available at Kont-time). combine builds Mul(SavedRef<0>=r_a,
-//       Result=r_b) interned, forwarded to Tail. CarrySaved=<> (no
-//       further carry).
+// Outer Mul has two non-flat args. We use DESIGN's CPS with:
+//   1. The CarrySaved stage field (6th template param) to thread r_a
+//      across the second AlgRecip stage.
+//   2. The Identity BuildOp to forward `b` raw from s0 to s1 (no
+//      intermediate `Recip(b)` intern). Without Identity, s0's
+//      combine would produce Recip(b); s1's AlgRecip on that would
+//      trigger the `recip_recip` rule → return b (NOT Recip(b)),
+//      yielding r_b = b and a wrong final expression. With Identity
+//      forwarding, s1's AlgRecip sees raw `b` and correctly
+//      simplifies to Recip(b).
+// Stages:
+//   s0: CALL AlgRecip(Slot<0>=a). Save Slot<1>=b. combine forwards
+//       SavedRef<0>=b raw (Identity). CarrySaved=<Result> stashes
+//       r_a into new_frame.slots[0].
+//   s1: HeadExpr=Result (=raw b). AlgRecip simplifies → r_b.
+//       combine builds Mul(SavedRef<0>=r_a, Result=r_b) interned.
 //   Tail: AlgMul decodes the Mul node and simplifies.
 using PlanRecipMul = pl::Seq<
     pl::Stage<AlgRecip,
               pl::Slot<0>,
               std::tuple<pl::Slot<1>>,
-              syntax::eml::Recip,
+              pl::Identity,
               pl::BuildArgs<pl::SavedRef<0>>,
               std::tuple<pl::Result>>,
     pl::Stage<AlgRecip,
@@ -138,8 +142,10 @@ struct canonical_plan<backend::gpu::eml::RawSubLnLn> {
     using type = backend::gpu::eml::PlanSubLnLn;
 };
 
-// canonical_plan<RawRecipMul> intentionally not specialized while the
-// recip_mul rule is disabled. See theory/eml/theory.cuh.
+template <>
+struct canonical_plan<backend::gpu::eml::RawRecipMul> {
+    using type = backend::gpu::eml::PlanRecipMul;
+};
 
 }  // namespace rewrite
 
@@ -161,7 +167,8 @@ using SupportedShapes = std::tuple<
     rewrite::shapes::TailInto<syntax::eml::Recip>,
 
     rewrite::shapes::CallTree<PlanSubLnLn>,
-    rewrite::shapes::CallTree<PlanAddLnLn>
+    rewrite::shapes::CallTree<PlanAddLnLn>,
+    rewrite::shapes::CallTree<PlanRecipMul>
 >;
 
 // ---------- Unified Kont registry ----------

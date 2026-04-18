@@ -49,19 +49,39 @@ struct              Result           {};
 
 template <class... Elems> struct BuildArgs {};
 
+// Sentinel BuildOp for stages that forward a single BArg without
+// interning. Required for plans where the next stage's alg would
+// interact with an intermediate intern in unintended ways (e.g., a
+// Stage<AlgRecip, ..., Recip, ...> would produce Recip(b), and the
+// next AlgRecip on that node triggers `recip_recip` → b, yielding
+// r_b = b instead of r_b = Recip(b)). With BuildOp=Identity the
+// combine forwards the single BArg's resolved Expr directly.
+struct Identity {};
+
 // Trait: does resolving this HeadExpr produce a pre-built node (one
-// interned by `intern_for<Op>` or forwarded from a prior stage's
-// combine), vs. a raw binding value?
+// interned by `intern_for<Op>`) vs. a raw binding value?
 //
 // Binary alg handlers use `arg2 == EXPR_EMPTY` to detect pre-built
-// CALL mode; unary alg handlers use the same check (since their arg2
-// is otherwise unused). Lower::emit / TreeKont::handle set arg2
-// according to this trait.
+// CALL mode; unary alg handlers use the same check. Lower::emit sets
+// arg2 according to this trait for the HEAD stage (where HeadExpr is
+// bindings-derived).
+//
+// Note: `Result` is NOT statically classifiable as pre-built — its
+// pre-built-ness depends on the producing stage's `BuildOp`
+// (Identity → raw, intern op → pre-built). For non-head stages,
+// TreeKont::handle uses `stage_combines_to_prebuilt<Stage>` instead.
 template <class E> struct is_pre_built : std::false_type {};
 template <class Op, class... Cs>
 struct is_pre_built<rewrite::expr::Build<Op, Cs...>> : std::true_type {};
-template <> struct is_pre_built<Result> : std::true_type {};
 template <class E> inline constexpr bool is_pre_built_v = is_pre_built<E>::value;
+
+// Trait: does a Stage's combine produce a pre-built node? Identity
+// combine forwards a single BArg raw; all other BuildOps intern.
+template <class Stage> struct stage_combines_to_prebuilt
+    : std::bool_constant<!std::is_same_v<typename Stage::build_op, Identity>> {};
+template <class Stage>
+inline constexpr bool stage_combines_to_prebuilt_v =
+    stage_combines_to_prebuilt<Stage>::value;
 
 // ---------- Index traits ----------
 
@@ -193,6 +213,9 @@ struct fill_carry<std::tuple<Args...>> {
 };
 
 // resolve_barg_list<BArgs>: delegate unpacker used by Stage::combine.
+// For BuildOp=Identity, forwards the single resolved BArg without
+// interning (requires exactly one BArg). Otherwise, interns via
+// intern_for<Op>.
 template <class BA> struct resolve_barg_list;
 
 template <class... Es>
@@ -200,8 +223,15 @@ struct resolve_barg_list<BuildArgs<Es...>> {
     template <class Op, class SF>
     [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
     intern_into(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
-        return backend::gpu::intern_for<Op>(s,
-            resolve_barg<Es>::call(s, result, frame)...);
+        if constexpr (std::is_same_v<Op, Identity>) {
+            static_assert(sizeof...(Es) == 1,
+                "plan::Identity BuildOp requires BuildArgs with exactly one entry.");
+            using OnlyArg = std::tuple_element_t<0, std::tuple<Es...>>;
+            return resolve_barg<OnlyArg>::call(s, result, frame);
+        } else {
+            return backend::gpu::intern_for<Op>(s,
+                resolve_barg<Es>::call(s, result, frame)...);
+        }
     }
 };
 

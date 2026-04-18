@@ -103,6 +103,16 @@ struct TreeKont {
         syntax::eml::Expr combined =
             Stage::template combine<SF>(s, result, frame);
 
+        // arg2 encoding: EXPR_EMPTY when combined is a pre-built Op
+        // node (combine interned via intern_for<BuildOp>), so the next
+        // alg should decode it. Expr{} when combined is raw (combine
+        // was Identity-forwarded — a single BArg value without
+        // wrapping), so the next alg should treat it as a raw arg.
+        constexpr bool combined_pre_built =
+            rewrite::plan::stage_combines_to_prebuilt_v<Stage>;
+        const syntax::eml::Expr arg2 =
+            combined_pre_built ? EXPR_EMPTY : syntax::eml::Expr{};
+
         if constexpr (rewrite::plan::detail::plan_is_empty_v<Rest>) {
             Decision d{};
             d.kind = Decision::DONE;
@@ -118,7 +128,7 @@ struct TreeKont {
                 d.kind = Decision::TAIL;
                 d.alg  = backend::gpu::eml::alg_index_v<typename Next::alg>;
                 d.val  = combined;
-                d.arg2 = EXPR_EMPTY;
+                d.arg2 = arg2;
                 return d;
             } else {
                 using NextRest = rewrite::plan::detail::plan_tail_t<Rest>;
@@ -135,7 +145,7 @@ struct TreeKont {
                 d.alg   = backend::gpu::eml::alg_index_v<typename Next::alg>;
                 d.cont  = index_of_v<TreeKont<Next, NextRest>, KontsTuple>;
                 d.val   = combined;
-                d.arg2  = EXPR_EMPTY;
+                d.arg2  = arg2;
                 d.frame = new_frame;
                 return d;
             }

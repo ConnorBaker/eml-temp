@@ -169,18 +169,17 @@ struct EmlTheory::ProgramFor<Exp> {
 };
 
 // Recip
-// NOTE: recip_mul DISABLED pending investigation. The CarrySaved CPS
-// infrastructure is in place (see supported_shapes.cuh's PlanRecipMul
-// and plan.cuh's Stage<...CarrySaved>). sub_ln_ln / add_ln_ln work
-// correctly via CPS; recip_mul regresses mul K=17 from 8 hits to 0
-// hits despite semantic equivalence in minimal traces. See task #25
-// in the task system for the investigation scope.
 template <>
 struct EmlTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
         rewrite::Rule<mat::Shape<Recip, mat::Shape<Recip, mat::Var<0>>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"recip_recip">>,
+        rewrite::Rule<mat::Shape<Recip, mat::Shape<Mul, mat::Var<0>, mat::Var<1>>>,
+                      act::Normalize<exp::Build<Mul,
+                          exp::Build<Recip, act::Ref<0>>,
+                          exp::Build<Recip, act::Ref<1>>>>,
+                      met::Tag<"recip_mul">>,
         rewrite::Terminal<Recip>
     >;
 };
