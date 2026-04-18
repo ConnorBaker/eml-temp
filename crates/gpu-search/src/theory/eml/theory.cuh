@@ -154,6 +154,23 @@ struct EmlTheory::ProgramFor<Add> {
         rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonRatZero>, mat::Var<0>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"add_identity">>,
+        // Add(Sub(0, X), y) -> Sub(y, X). Two-form to cover both
+        // commutative canonicalizations of Add's children — whether
+        // Sub(0,X) ends up at position 0 or position 1 depends on
+        // its pool idx vs. the other operand's.
+        rewrite::Rule<mat::Shape<Add,
+                                 mat::Shape<Sub,
+                                            mat::Exactly<CanonRatZero>,
+                                            mat::Var<0>>,
+                                 mat::Var<1>>,
+                      act::Normalize<exp::Build<Sub, act::Ref<1>, act::Ref<0>>>,
+                      met::Tag<"add_neg_left">>,
+        rewrite::Rule<mat::Shape<Add, mat::Var<0>,
+                                 mat::Shape<Sub,
+                                            mat::Exactly<CanonRatZero>,
+                                            mat::Var<1>>>,
+                      act::Normalize<exp::Build<Sub, act::Ref<0>, act::Ref<1>>>,
+                      met::Tag<"add_neg_right">>,
         rewrite::Rule<mat::Shape<Add,
                                  mat::Shape<Ln, mat::Var<0>>,
                                  mat::Shape<Ln, mat::Var<1>>>,
