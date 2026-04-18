@@ -5,6 +5,8 @@
 // invariants in place.
 
 #include "../../rewrite/audits.cuh"
+#include "../../rewrite/interpret_static.cuh"
+#include "../../rewrite/renderers.cuh"
 #include "../../backend/gpu/eml/handlers.cuh"
 #include "theory.cuh"
 #include "compute_properties.cuh"
@@ -36,5 +38,23 @@ static_assert(rewrite::BackendCoversTheory_v<
 // (Rearrangement, Homomorphism, Terminal) skip.
 static_assert(rewrite::MeasureConsistency<EmlTheory, EmlTheory::Sig>::value,
               "A rule's AST node-count delta contradicts its classification's expected reduction measure.");
+
+// InterpretForStatic scaffold check: instantiate the template with the
+// library-provided RuleNameDumper renderer for one concrete op, and
+// verify the return type is std::string. This doesn't run any code —
+// it ensures the scaffold compiles cleanly for this theory. Full
+// consumers (docs emitter, egglog generator) are host-only and
+// exercise this scaffold at invocation time.
+#ifndef __CUDA_ARCH__
+using StaticRenderProbe =
+    rewrite::InterpretForStatic<
+        rewrite::renderers::RuleNameDumper,
+        EmlTheory,
+        EmlTheory::ProgramFor<syntax::eml::Mul>::type>;
+static_assert(std::is_same_v<
+                  decltype(StaticRenderProbe::run()),
+                  std::string>,
+              "InterpretForStatic::run must return std::string");
+#endif
 
 }  // namespace theory::eml
