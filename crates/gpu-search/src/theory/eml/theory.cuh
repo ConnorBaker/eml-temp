@@ -60,19 +60,37 @@ namespace pred = rewrite::predicates;
 template <int N>
 using RatVar = mat::Satisfies<N, pred::IsRat>;
 
-// Universal rule: any finite or Undef-containing binary node with Undef
-// child propagates Undef. Added as a Scoped prefix to each binary op.
-using UndefPropagationRule =
+// Universal rule: any binary node with an Undef child propagates Undef.
+// Scoped<HasUndef> gates compile-time applicability to kind combinations
+// where at least one child kind is Undef — so the rule's PTX is only
+// emitted for those instantiations.
+//
+// One rule per binary op (Mul / Sub / Add) with a distinct Meta::name
+// so the tracing build can attribute firings to the right op. Each is
+// prefixed to its ProgramFor Seq below.
+using MulUndefPropagation =
     rewrite::Scoped<theory::eml::domain::HasUndef,
         rewrite::Rule<mat::Shape<Mul, mat::Var<0>, mat::Var<1>>,
                       act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"undef_propagation">>>;
+                      met::Tag<"mul_undef_propagation">>>;
 
-// Mul — DIAG: + UndefPropagationRule
+using SubUndefPropagation =
+    rewrite::Scoped<theory::eml::domain::HasUndef,
+        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"sub_undef_propagation">>>;
+
+using AddUndefPropagation =
+    rewrite::Scoped<theory::eml::domain::HasUndef,
+        rewrite::Rule<mat::Shape<Add, mat::Var<0>, mat::Var<1>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"add_undef_propagation">>>;
+
+// Mul
 template <>
 struct EmlTheory::ProgramFor<Mul> {
     using type = rewrite::Seq<
-        UndefPropagationRule,
+        MulUndefPropagation,
         rewrite::Rule<mat::Shape<Mul, RatVar<0>, RatVar<1>>,
                       act::Return<act::Compute<comp::RatMul, act::Ref<0>, act::Ref<1>>>,
                       met::Tag<"mul_rat_rat">>,
@@ -98,10 +116,11 @@ struct EmlTheory::ProgramFor<Mul> {
     >;
 };
 
-// Sub — DIAG: all sub rules
+// Sub
 template <>
 struct EmlTheory::ProgramFor<Sub> {
     using type = rewrite::Seq<
+        SubUndefPropagation,
         rewrite::Rule<mat::Shape<Sub, RatVar<0>, RatVar<1>>,
                       act::Return<act::Compute<comp::RatSub, act::Ref<0>, act::Ref<1>>>,
                       met::Tag<"sub_rat_rat">>,
@@ -179,6 +198,7 @@ struct EmlTheory::ProgramFor<Sub> {
 template <>
 struct EmlTheory::ProgramFor<Add> {
     using type = rewrite::Seq<
+        AddUndefPropagation,
         rewrite::Rule<mat::Shape<Add, RatVar<0>, RatVar<1>>,
                       act::Return<act::Compute<comp::RatAdd, act::Ref<0>, act::Ref<1>>>,
                       met::Tag<"add_rat_rat">>,
