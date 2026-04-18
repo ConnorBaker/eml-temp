@@ -258,6 +258,36 @@ struct EmlTheory::ProgramFor<Sub> {
                                  mat::Shape<Sub, mat::Var<0>, mat::Var<1>>>,
                       act::Return<act::Ref<1>>,
                       met::Tag<"sub_x_sub_x_y">>,
+        // Sub(Sub(x, y), Sub(x, z)) -> Sub(z, y). Non-linear: both
+        // inner Subs' first operand (Var<0>) must match. Must precede
+        // sub_sub_x_y_x to disambiguate when outer-right is itself a
+        // Sub with matching first-Var.
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
+                                 mat::Shape<Sub, mat::Var<0>, mat::Var<2>>>,
+                      act::Normalize<exp::Build<Sub, act::Ref<2>, act::Ref<1>>>,
+                      met::Tag<"sub_sub_xy_sub_xz">>,
+        // Sub(Sub(x, y), x) -> Sub(0, y). Non-linear: outer-right
+        // equals inner-first.  Mathematically (x - y) - x = -y.
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
+                                 mat::Var<0>>,
+                      act::Normalize<exp::Build<Sub,
+                          act::Canonical<CanonRatZero>,
+                          act::Ref<1>>>,
+                      met::Tag<"sub_sub_x_y_x">>,
+        // Sub(Sub(0, y), c) -> Sub(0, Add(y, c)). Two-stage: compute
+        // Add(y, c), then negate. Matches the hand-coded
+        // call<AlgAdd, KontNeg>(pa.rhs, be) branch of SubCase<Sub, _>.
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Shape<Sub,
+                                            mat::Exactly<CanonRatZero>,
+                                            mat::Var<0>>,
+                                 mat::Var<1>>,
+                      act::Normalize<exp::Build<Sub,
+                          act::Canonical<CanonRatZero>,
+                          exp::Build<Add, act::Ref<0>, act::Ref<1>>>>,
+                      met::Tag<"sub_sub_zero_y_c">>,
         rewrite::Rule<mat::Shape<Sub,
                                  mat::Shape<Ln, mat::Var<0>>,
                                  mat::Shape<Ln, mat::Var<1>>>,

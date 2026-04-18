@@ -358,6 +358,13 @@ using RawSubZeroLn =
     exp::Build<syntax::eml::Ln,
         exp::Build<syntax::eml::Recip, exp::Ref<0>>>;
 
+// Raw action for sub_sub_zero_y_c rule (Sub(Sub(0, y), c) ->
+// Sub(0, Add(y, c))). Derived Plan via the metaprogram below.
+using RawSubSubZeroYC =
+    exp::Build<syntax::eml::Sub,
+        exp::Canonical<theory::eml::CanonRatZero>,
+        exp::Build<syntax::eml::Add, exp::Ref<0>, exp::Ref<1>>>;
+
 // ---------- Canonical plan::Seq forms ----------
 
 // PlanAddLnLn: Rule Add(Ln a, Ln b) -> Ln(Mul(a, b)).
@@ -490,6 +497,16 @@ struct canonical_plan<backend::gpu::eml::RawSubZeroLn> {
     using type = backend::gpu::eml::PlanSubZeroLn;
 };
 
+// sub_sub_zero_y_c: derived via the metaprogram. Outer Sub with
+// Canonical<CanonRatZero> at pos 0 and Build<Add, ...> at pos 1 → Stage
+// for the Add (with the Canonical passed through as a direct BArg, no
+// save) + Tail for the outer Sub.
+template <>
+struct canonical_plan<backend::gpu::eml::RawSubSubZeroYC> {
+    using type = typename backend::gpu::eml::derive::build_to_plan<
+        backend::gpu::eml::RawSubSubZeroYC>::type;
+};
+
 }  // namespace rewrite
 
 namespace backend::gpu::eml {
@@ -512,7 +529,9 @@ using SupportedShapes = std::tuple<
     rewrite::shapes::CallTree<PlanSubLnLn>,
     rewrite::shapes::CallTree<PlanAddLnLn>,
     rewrite::shapes::CallTree<PlanRecipMul>,
-    rewrite::shapes::CallTree<PlanSubZeroLn>
+    rewrite::shapes::CallTree<PlanSubZeroLn>,
+    rewrite::shapes::CallTree<
+        typename derive::build_to_plan<RawSubSubZeroYC>::type>
 >;
 
 // ---------- Unified Kont registry ----------
