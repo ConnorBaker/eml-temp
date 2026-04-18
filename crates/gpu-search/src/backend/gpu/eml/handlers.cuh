@@ -129,14 +129,41 @@ struct DispatchUnExpr {
     }
 };
 
+// Decode a pre-built binary Op node into its (lhs, rhs) children.
+// Caller must guarantee `a.disc() == disc_v<Op>`; CPS CALL sites set
+// this via Stage::combine interning Op(lhs, rhs) into the pool.
+template <class Op>
+[[nodiscard]] __forceinline__ __device__
+Decision dispatch_prebuilt_binary(backend::gpu::State* s, syntax::eml::Expr a) {
+    static_assert(syntax::eml::is_binary_v<Op>,
+                  "dispatch_prebuilt_binary requires a binary Op");
+    syntax::eml::Node n = s->pool[a.idx()];
+    syntax::eml::Expr lhs = pool_to_expr(*s, n.c1());
+    syntax::eml::Expr rhs = pool_to_expr(*s, n.c2());
+    return visit_expr(lhs, DispatchBinOp<Op>{s, rhs});
+}
+
 }  // namespace detail_dispatch
 
 // ---------- Replacement alg handlers that drive InterpretForRuntime ----------
+//
+// Binary alg handlers accept two conventions (per DESIGN.md):
+//   * `(a, b)` with `b != EXPR_EMPTY` — operand pair; dispatch on
+//     (a.kind, b.kind) directly. Used by TAIL and by legacy two-arg
+//     CALL from hand-coded Cases (rewrite_logic.cuh).
+//   * `(node, EXPR_EMPTY)` — `node` is a pre-built binary Op expression
+//     interned by a plan stage's combine. Decode `node`'s children
+//     from the pool and dispatch as in the operand case. Used by
+//     DESIGN's single-arg CALL model (lines 1218-1219) flowing through
+//     TreeKont::handle's next-stage CALL emission.
 
 struct AlgMulEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
                           syntax::eml::Expr a, syntax::eml::Expr b) {
+        if (b == backend::gpu::EXPR_EMPTY) {
+            return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Mul>(s, a);
+        }
         return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Mul>{s, b});
     }
 };
@@ -145,6 +172,9 @@ struct AlgSubEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
                           syntax::eml::Expr a, syntax::eml::Expr b) {
+        if (b == backend::gpu::EXPR_EMPTY) {
+            return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Sub>(s, a);
+        }
         return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Sub>{s, b});
     }
 };
@@ -153,6 +183,9 @@ struct AlgAddEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
                           syntax::eml::Expr a, syntax::eml::Expr b) {
+        if (b == backend::gpu::EXPR_EMPTY) {
+            return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Add>(s, a);
+        }
         return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Add>{s, b});
     }
 };

@@ -22,6 +22,22 @@ template <class Plan>        struct CallTree      {};
 
 namespace rewrite {
 
+// Customization point: map an action's raw `expr::Build<...>` tree to
+// its canonical `plan::Seq<Stage..., Tail>` form per DESIGN.md §"CPS
+// transform: Plan and Stage". Specialize in the theory/backend layer
+// for each concrete Build shape used by a non-flat Normalize action.
+//
+// The general `normalize_to_plan` metaprogram (DESIGN lines 1623-1638)
+// would derive these automatically; it is not yet implemented, so each
+// concrete plan must be hand-specialized. Uncovered Builds trigger a
+// deferred static_assert in the primary template.
+template <class Build> struct canonical_plan {
+    static_assert(sizeof(Build*) == 0,
+        "rewrite::canonical_plan<Build>: no specialization for this "
+        "action tree. Add one in the theory's supported_shapes layer "
+        "(or implement the general normalize_to_plan metaprogram).");
+};
+
 namespace detail {
 
 // Is the expression a flat Ref / Canonical (no Build, no Compute)?
@@ -34,6 +50,13 @@ template <class... Es> struct all_flat;
 template <>              struct all_flat<> : std::true_type {};
 template <class E, class... Rest> struct all_flat<E, Rest...>
     : std::bool_constant<is_flat_arg_v<E> && all_flat<Rest...>::value> {};
+
+// Lazy Plan resolution — instantiates canonical_plan only when the
+// action is non-flat. Keeps the TailInto branch from triggering the
+// static_assert in the primary canonical_plan template.
+template <bool AllFlat, class Build> struct plan_for_non_flat { using type = void; };
+template <class Build> struct plan_for_non_flat<false, Build>
+    { using type = typename canonical_plan<Build>::type; };
 
 // Shape classification for an Action's semantic expression.
 template <class A> struct shape_of_action;
@@ -51,17 +74,16 @@ struct shape_of_action<action::Return<expr::Compute<F, Args...>>> {
 };
 
 // Normalize<Build<Op, args-all-flat>>             -> TailInto<Op>
-// Normalize<Build<OpA, Normalize<Build<OpB, flat-args>>>> single-non-flat-arg
-//                                                 -> CallChain<OpA, OpB, ...>
-// Otherwise                                       -> CallTree<Plan>
+// Normalize<Build<Op, some-non-flat>>             -> CallTree<canonical_plan<Build>>
 template <class Outer, class... Args>
 struct shape_of_action<action::Normalize<expr::Build<Outer, Args...>>> {
 private:
     static constexpr bool all_flat_ = all_flat<Args...>::value;
+    using lazy_plan = plan_for_non_flat<all_flat_, expr::Build<Outer, Args...>>;
 public:
     using type = std::conditional_t<all_flat_,
         shapes::TailInto<Outer>,
-        shapes::CallTree<expr::Build<Outer, Args...>>>;
+        shapes::CallTree<typename lazy_plan::type>>;
 };
 
 template <class A> using shape_of_action_t = typename shape_of_action<A>::type;

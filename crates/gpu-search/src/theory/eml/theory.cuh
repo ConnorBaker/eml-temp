@@ -169,17 +169,8 @@ struct EmlTheory::ProgramFor<Exp> {
 };
 
 // Recip
-// NOTE: `recip_mul` rule (Recip(Mul(a,b)) -> Mul(Recip(a), Recip(b))) is
-// disabled until `Lower<CallTree<Plan>>` is a real CPS transform. The
-// current inline-resolve implementation interns nested Builds without
-// re-entering the simplifier, producing semantically wrong results for
-// Normalize<Build<... nested Builds ...>> actions. See
-// `crates/gpu-search/src/backend/gpu/eml/lower.cuh` — the CallTree
-// specialization there is the wrong-but-pragmatic fallback.
-//
-// Restoring this rule requires: Plan::Stage/Tail methods,
-// resolve_head/resolve_barg/fill_saved, ChainKont/TreeKont concrete
-// handlers, and a real Lower<CallTree<Plan>> that drives the trampoline.
+// NOTE: recip_mul TEMPORARILY DISABLED for CPS debugging. Re-enable once
+// the framework path is verified correct.
 template <>
 struct EmlTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<

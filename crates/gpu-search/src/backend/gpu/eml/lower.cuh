@@ -19,6 +19,7 @@
 #include "rewrite_logic.cuh"
 #include "match_eval.cuh"
 #include "resolve.cuh"
+#include "supported_shapes.cuh"
 
 namespace backend::gpu::eml {
 
@@ -91,42 +92,61 @@ struct Lower<rewrite::shapes::TailInto<Op>> {
 
 // ---------- CallTree<Plan>: Normalize<Build<...>> with nested Builds ----------
 //
-// KNOWN LIMITATION (#18, CPS Plan realization):
-// This lowering pragmatically interns each nested Build inline without
-// re-entering the simplifier. It is semantically WRONG for any rule whose
-// correctness depends on the intermediate level being further simplified.
-//
-// For example, the rule `recip_mul` — Recip(Mul(a,b)) -> Mul(Recip a,
-// Recip b) — requires Recip(a) / Recip(b) to be re-simplified by
-// RecipCase (Recip(1)=1, Recip(0)=Undef, Recip(Recip x)=x, …). Inline
-// intern skips that and emits a literal Recip(a)/Recip(b) node. That
-// diverges from the hand-coded RecipCase<Mul>, and the search driver
-// observes different normal forms for the same input — which shows up as
-// lost hits.
-//
-// As a safety measure, rules that produce this shape are currently
-// disabled in theory::eml (see `theory.cuh` — recip_mul is commented
-// out). The remaining two CallTree-shaped rules (sub_ln_ln, add_ln_ln)
-// happen to produce correct results for all tree shapes exercised by the
-// K=17 mul search baseline, but they would misbehave on inputs where
-// intermediate simplification is load-bearing.
-//
-// The fix is a proper Plan/Stage CPS transform:
-//   * `resolve_head` / `resolve_barg` to materialize arguments one at a
-//     time while saving the parent frame
-//   * `ChainKont<Ops>` / `TreeKont<Stage, Rest>::handle` to resume after
-//     each stage
-//   * `tail<Op>(...)` with a continuation that completes the CallTree
-// Until that lands, treat this specialization as a "best effort for flat
-// Refs / Canonicals inside non-flat Builds" path.
+// A CallTree Plan lowers into a CPS chain through the hylo trampoline.
+// Plans are canonicalized (in `supported_shapes.cuh`) to
+// `rewrite::plan::Seq<Stage..., Tail>` form; this specialization reads
+// the first Stage and emits the initial CALL, with the continuation set
+// to `TreeKont<HeadStage, Rest>`. See DESIGN.md §"CPS transform:
+// Plan and Stage" for the model; `rewrite/plan.cuh` for placeholder
+// grammar (Slot/SavedRef/Result/BuildArgs) and the resolver library;
+// `backend/gpu/konts.cuh` for TreeKont::handle.
 
 template <class Plan>
 struct Lower<rewrite::shapes::CallTree<Plan>> {
     template <class Action, size_t N>
     [[nodiscard]] __forceinline__ __device__
     static Decision emit(backend::gpu::State* s, const Bindings<N>& b) {
-        using Inner = typename rewrite::action::detail::inner_of_t<Action>;
-        return done(resolve_value<Inner>::run(s, b));
+        using HeadStage = typename rewrite::plan::detail::plan_head_t<Plan>;
+        using Rest      = typename rewrite::plan::detail::plan_tail_t<Plan>;
+
+        // First stage's HeadExpr is resolved from Bindings only; the
+        // forwarded value is unused for the first stage (resolve_head
+        // would only read it if HeadExpr = Result, which the canonical
+        // transform forbids at the head).
+        syntax::eml::Expr head =
+            HeadStage::template prepare_head<N>(s, syntax::eml::Expr{}, b);
+
+        // arg2 encodes whether `head` is a pre-built Op node (from a
+        // Build<Op, ...> HeadExpr) or a raw binding arg (from a
+        // Slot/Canonical HeadExpr). Alg handlers consult this to
+        // decide whether to decode `head` or apply directly.
+        using HE = typename HeadStage::head_expr;
+        constexpr bool head_pre_built = rewrite::plan::is_pre_built_v<HE>;
+        syntax::eml::Expr arg2 = head_pre_built
+            ? backend::gpu::EXPR_EMPTY
+            : syntax::eml::Expr{};
+
+        if constexpr (backend::gpu::detail::is_tail_v<HeadStage>) {
+            // Degenerate plan: Seq<Tail<...>> with no Stages. TAIL into
+            // Tail's alg directly; its DONE is the plan's output.
+            // (Canonical transform rarely produces this — such actions
+            // normally classify as TailInto<Op> — but tolerate it.)
+            Decision d{};
+            d.kind = Decision::TAIL;
+            d.alg  = alg_index_v<typename HeadStage::alg>;
+            d.val  = head;
+            d.arg2 = arg2;
+            return d;
+        } else {
+            Decision d{};
+            d.kind  = Decision::CALL;
+            d.alg   = alg_index_v<typename HeadStage::alg>;
+            d.cont  = all_kont_index_v<backend::gpu::TreeKont<HeadStage, Rest>>;
+            d.val   = head;
+            d.arg2  = arg2;
+            d.frame = HeadStage::template prepare_saved<N, SavedFrame>(s, b);
+            return d;
+        }
     }
 };
 

@@ -2,31 +2,304 @@
 
 // rewrite::plan  — CPS-transformed plan types and structural resolvers.
 //
-// A `CallTree<Plan>` action lowering is represented by `plan::Seq<Stages...,
-// Tail>` where each stage names the algorithm it calls, the head expr to
-// normalize, the saved bindings, and the post-operation to build when the
-// continuation fires.
+// A `CallTree<Plan>` action lowering is represented by
+// `plan::Seq<Stage..., Tail>` where each Stage names the algorithm it
+// calls, the head expr to normalize, the saved bindings, and the
+// post-operation that `combine` builds when the continuation fires. See
+// DESIGN.md §"CPS transform: Plan and Stage" (lines ~1366-1670).
+//
+// Placeholder grammar separates binding-time references (Slot<N>) from
+// continuation-time references (SavedRef<I>, Result). The resolver
+// library checks these statically — `resolve_head` never sees SavedRef
+// (HeadExpr grammar forbids it); `resolve_barg` never sees Slot (BArg
+// grammar forbids it).
+//
+// Backend requirements:
+//   * `backend::gpu::intern_for<Op>(State*, Expr...)`: arity-polymorphic
+//     intern. Used by `resolve_head` / `resolve_barg` to build nested
+//     Build<Op, ...> forms.
+//   * Bindings-like aggregate supplying `operator[](size_t) -> Expr`.
+//   * SavedFrame-like aggregate supplying `.slots[I] -> Expr`.
 
 #include <cstddef>
 #include <tuple>
 #include <type_traits>
 
 #include "expr.cuh"
+#include "../syntax/eml/expr.cuh"
+
+// `backend::gpu::State` + `backend::gpu::intern_for<Op>(State*, Expr...)`
+// are declared in `flat_pool_machine.cuh`. Resolvers below reference
+// them via qualified dependent-name lookup; they resolve at template
+// instantiation time, which occurs after the backend layer is included.
+namespace backend::gpu { struct State; }
 
 namespace rewrite::plan {
 
+// ---------- Placeholder grammar ----------
+//
+// HeadExpr  ::= Slot<N> | Canonical<Seed> | Build<Op, HeadExpr...>
+// Saved     ::= std::tuple<Slot<N>...>
+// BArg      ::= SavedRef<I> | Canonical<Seed> | Result | Build<Op, BArg...>
+// BArgs     ::= BuildArgs<BArg...>
+
 template <size_t N> struct Slot     {};
 template <size_t I> struct SavedRef {};
-struct Result {};
+struct              Result           {};
 
 template <class... Elems> struct BuildArgs {};
 
-template <class Alg, class HeadExpr, class Saved, class BuildOp, class BArgs>
-struct Stage {};
+// Trait: does resolving this HeadExpr produce a pre-built node (one
+// interned by `intern_for<Op>` or forwarded from a prior stage's
+// combine), vs. a raw binding value?
+//
+// Binary alg handlers use `arg2 == EXPR_EMPTY` to detect pre-built
+// CALL mode; unary alg handlers use the same check (since their arg2
+// is otherwise unused). Lower::emit / TreeKont::handle set arg2
+// according to this trait.
+template <class E> struct is_pre_built : std::false_type {};
+template <class Op, class... Cs>
+struct is_pre_built<rewrite::expr::Build<Op, Cs...>> : std::true_type {};
+template <> struct is_pre_built<Result> : std::true_type {};
+template <class E> inline constexpr bool is_pre_built_v = is_pre_built<E>::value;
 
-template <class Alg, class HeadExpr, class Saved>
-struct Tail {};
+// ---------- Index traits ----------
 
+namespace detail {
+
+template <class S> struct slot_index;
+template <size_t N> struct slot_index<Slot<N>> : std::integral_constant<size_t, N> {};
+template <class S> inline constexpr size_t slot_index_v = slot_index<S>::value;
+
+template <class S> struct saved_ref_index;
+template <size_t I> struct saved_ref_index<SavedRef<I>>
+    : std::integral_constant<size_t, I> {};
+template <class S> inline constexpr size_t saved_ref_index_v =
+    saved_ref_index<S>::value;
+
+// ---------- Resolver library ----------
+//
+// resolve_head<E>: HeadExpr → Expr.
+// `forwarded` is only read for `E = Result`. The canonical CPS
+// transform guarantees first-stage HeadExprs never use `Result`, so
+// Lower::emit can pass a zero Expr placeholder.
+template <class E> struct resolve_head;
+
+template <size_t K>
+struct resolve_head<Slot<K>> {
+    template <class B>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State*, syntax::eml::Expr, const B& b) { return b[K]; }
+};
+
+template <class Seed>
+struct resolve_head<rewrite::expr::Canonical<Seed>> {
+    template <class B>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State*, syntax::eml::Expr, const B&) { return Seed::expr(); }
+};
+
+template <>
+struct resolve_head<Result> {
+    template <class B>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State*, syntax::eml::Expr forwarded, const B&) {
+        return forwarded;
+    }
+};
+
+template <class Op, class... Cs>
+struct resolve_head<rewrite::expr::Build<Op, Cs...>> {
+    template <class B>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State* s, syntax::eml::Expr forwarded, const B& b) {
+        return backend::gpu::intern_for<Op>(s,
+            resolve_head<Cs>::call(s, forwarded, b)...);
+    }
+};
+
+// resolve_barg<A>: BArg → Expr.
+template <class A> struct resolve_barg;
+
+template <size_t I>
+struct resolve_barg<SavedRef<I>> {
+    template <class SF>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State*, syntax::eml::Expr, const SF& frame) {
+        return frame.slots[I];
+    }
+};
+
+template <>
+struct resolve_barg<Result> {
+    template <class SF>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State*, syntax::eml::Expr result, const SF&) {
+        return result;
+    }
+};
+
+template <class Seed>
+struct resolve_barg<rewrite::expr::Canonical<Seed>> {
+    template <class SF>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State*, syntax::eml::Expr, const SF&) {
+        return Seed::expr();
+    }
+};
+
+template <class Op, class... Cs>
+struct resolve_barg<rewrite::expr::Build<Op, Cs...>> {
+    template <class SF>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    call(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
+        return backend::gpu::intern_for<Op>(s,
+            resolve_barg<Cs>::call(s, result, frame)...);
+    }
+};
+
+// fill_saved<Saved>: populate a SavedFrame from Bindings.
+template <class Saved> struct fill_saved;
+
+template <class... Slots>
+struct fill_saved<std::tuple<Slots...>> {
+    template <class SF, class B>
+    __forceinline__ __device__ static void
+    call(SF& frame, const B& b) {
+        size_t i = 0;
+        ((frame.slots[i++] = b[slot_index_v<Slots>]), ...);
+    }
+};
+
+// resolve_barg_list<BArgs>: delegate unpacker used by Stage::combine.
+template <class BA> struct resolve_barg_list;
+
+template <class... Es>
+struct resolve_barg_list<BuildArgs<Es...>> {
+    template <class Op, class SF>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    intern_into(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
+        return backend::gpu::intern_for<Op>(s,
+            resolve_barg<Es>::call(s, result, frame)...);
+    }
+};
+
+// saved_size<Saved>: number of slots in the Saved tuple.
+template <class Saved> struct saved_size;
+template <class... Ss>
+struct saved_size<std::tuple<Ss...>>
+    : std::integral_constant<size_t, sizeof...(Ss)> {};
+template <class Saved> inline constexpr size_t saved_size_v = saved_size<Saved>::value;
+
+}  // namespace detail
+
+// ---------- Plan structure ----------
+
+// A Stage is one non-terminal continuation level.
+//   Alg       — algorithm tag the stage CALLs
+//   HeadExpr  — expression to normalize (read from Bindings / forwarded)
+//   Saved     — tuple of Slots saved into SavedFrame for combine
+//   BuildOp   — operator combine builds when the continuation fires
+//   BArgs     — BuildArgs<BArg...> describing positional arguments
+template <class Alg_, class HeadExpr_, class Saved_, class BuildOp_, class BArgs_>
+struct Stage {
+    using alg        = Alg_;
+    using head_expr  = HeadExpr_;
+    using saved      = Saved_;
+    using build_op   = BuildOp_;
+    using build_args = BArgs_;
+
+    template <size_t N, class Bindings>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    prepare_head(backend::gpu::State* s,
+                 syntax::eml::Expr forwarded,
+                 const Bindings& b) {
+        return detail::resolve_head<HeadExpr_>::call(s, forwarded, b);
+    }
+
+    template <size_t N, class SF, class Bindings>
+    [[nodiscard]] __forceinline__ __device__ static SF
+    prepare_saved(backend::gpu::State*, const Bindings& b) {
+        SF frame{};
+        detail::fill_saved<Saved_>::call(frame, b);
+        return frame;
+    }
+
+    template <class SF>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    combine(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
+        return detail::resolve_barg_list<BArgs_>::template intern_into<BuildOp_>(
+            s, result, frame);
+    }
+};
+
+// A Tail is the terminal stage. Its alg's DONE is the plan's output;
+// no combine runs.
+template <class Alg_, class HeadExpr_, class Saved_>
+struct Tail {
+    using alg        = Alg_;
+    using head_expr  = HeadExpr_;
+    using saved      = Saved_;
+
+    template <size_t N, class Bindings>
+    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
+    prepare_head(backend::gpu::State* s,
+                 syntax::eml::Expr forwarded,
+                 const Bindings& b) {
+        return detail::resolve_head<HeadExpr_>::call(s, forwarded, b);
+    }
+
+    template <size_t N, class SF, class Bindings>
+    [[nodiscard]] __forceinline__ __device__ static SF
+    prepare_saved(backend::gpu::State*, const Bindings& b) {
+        SF frame{};
+        detail::fill_saved<Saved_>::call(frame, b);
+        return frame;
+    }
+};
+
+// A Plan is an ordered Seq: zero or more Stages followed by exactly one
+// Tail (structural invariant; not type-enforced here).
 template <class... Elems> struct Seq {};
+
+// ---------- Plan traits ----------
+
+namespace detail {
+
+template <class P> struct plan_head;
+template <class First, class... Rest>
+struct plan_head<Seq<First, Rest...>> { using type = First; };
+template <class P> using plan_head_t = typename plan_head<P>::type;
+
+template <class P> struct plan_tail;
+template <class First, class... Rest>
+struct plan_tail<Seq<First, Rest...>> { using type = Seq<Rest...>; };
+template <class P> using plan_tail_t = typename plan_tail<P>::type;
+
+template <class P> struct plan_is_empty : std::false_type {};
+template <> struct plan_is_empty<Seq<>> : std::true_type {};
+template <class P> inline constexpr bool plan_is_empty_v = plan_is_empty<P>::value;
+
+// max_saved_size<Plan>: largest |Saved| across every Stage/Tail. Used
+// by the backend to size SavedFrameN.
+template <class P> struct max_saved_size;
+template <>
+struct max_saved_size<Seq<>> : std::integral_constant<size_t, 0> {};
+template <class Alg_, class H_, class S_, class BO_, class BA_, class... Rest>
+struct max_saved_size<Seq<Stage<Alg_, H_, S_, BO_, BA_>, Rest...>>
+    : std::integral_constant<size_t,
+        (saved_size_v<S_> > max_saved_size<Seq<Rest...>>::value
+            ? saved_size_v<S_>
+            : max_saved_size<Seq<Rest...>>::value)> {};
+template <class Alg_, class H_, class S_, class... Rest>
+struct max_saved_size<Seq<Tail<Alg_, H_, S_>, Rest...>>
+    : std::integral_constant<size_t,
+        (saved_size_v<S_> > max_saved_size<Seq<Rest...>>::value
+            ? saved_size_v<S_>
+            : max_saved_size<Seq<Rest...>>::value)> {};
+
+template <class P> inline constexpr size_t max_saved_size_v = max_saved_size<P>::value;
+
+}  // namespace detail
 
 }  // namespace rewrite::plan

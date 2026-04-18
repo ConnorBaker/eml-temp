@@ -84,4 +84,21 @@ syntax::eml::Expr intern_binary(State* s, syntax::eml::Expr c1, syntax::eml::Exp
     return intern(s, syntax::eml::disc_v<K>, static_cast<int8_t>(a), b);
 }
 
+// Arity-polymorphic intern wrapper. Overloaded on arg count so Op's
+// arity is SFINAE-checked by the overload resolution. Per DESIGN.md
+// line 1225-1226.
+template <class Op>
+[[nodiscard]] __forceinline__ __device__
+syntax::eml::Expr intern_for(State* s, syntax::eml::Expr a) {
+    static_assert(syntax::eml::is_unary_v<Op>, "intern_for<Op>(State*, Expr): Op must be unary");
+    return intern_unary<Op>(s, a.idx());
+}
+
+template <class Op>
+[[nodiscard]] __forceinline__ __device__
+syntax::eml::Expr intern_for(State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
+    static_assert(syntax::eml::is_binary_v<Op>, "intern_for<Op>(State*, Expr, Expr): Op must be binary");
+    return intern_binary<Op>(s, a, b);
+}
+
 }  // namespace backend::gpu

@@ -550,17 +550,40 @@ Expr sym_exp(State* s, Expr x) {
 }
 
 // ---------- Alg handlers (Decision-returning) ----------
+//
+// Each handler supports two CALL/TAIL conventions (per DESIGN.md):
+//   * Legacy operand form: `apply(s, a, b)` where `a` is the primary
+//     argument. For binary ops, `b` is the second operand (Rat, Expr,
+//     etc.). For unary ops, `b` is ignored (legacy callers pass `{}`
+//     defaulting to EXPR_UNDEF, which is not EXPR_EMPTY).
+//   * Pre-built-node form (DESIGN single-arg CALL, lines 1218-1219):
+//     `b == backend::gpu::EXPR_EMPTY`. `a` is a pre-built node of the
+//     alg's operator kind (for binary: Op(lhs, rhs); for unary:
+//     Op(child)). The handler decodes the node and simplifies the
+//     children via the same Case dispatch.
+//
+// The distinguisher `b == EXPR_EMPTY` (disc=255, idx=255) is chosen
+// outside the range of any legitimate Expr — see decision.cuh.
 
 struct AlgRecipHandler {
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* s, Expr a, Expr /*b*/) {
-        return visit_expr(a, UnaryVisitor<RecipCase>{s});
+    static Decision apply(State* s, Expr a, Expr b) {
+        Expr target = (b == backend::gpu::EXPR_EMPTY)
+            ? unary_child(*s, a.template as<Recip>())
+            : a;
+        return visit_expr(target, UnaryVisitor<RecipCase>{s});
     }
 };
 
 struct AlgMulHandler {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(State* s, Expr a, Expr b) {
+        if (b == backend::gpu::EXPR_EMPTY) {
+            ChildPair p = binary_children(*s, a.template as<Mul>());
+            Expr lhs = pool_to_expr(*s, p.lhs);
+            Expr rhs = pool_to_expr(*s, p.rhs);
+            return visit_expr(lhs, BinaryLeftVisitor<MulCase>{s, rhs});
+        }
         return visit_expr(a, BinaryLeftVisitor<MulCase>{s, b});
     }
 };
@@ -568,6 +591,12 @@ struct AlgMulHandler {
 struct AlgSubHandler {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(State* s, Expr a, Expr b) {
+        if (b == backend::gpu::EXPR_EMPTY) {
+            ChildPair p = binary_children(*s, a.template as<Sub>());
+            Expr lhs = pool_to_expr(*s, p.lhs);
+            Expr rhs = pool_to_expr(*s, p.rhs);
+            return visit_expr(lhs, BinaryLeftVisitor<SubCase>{s, rhs});
+        }
         return visit_expr(a, BinaryLeftVisitor<SubCase>{s, b});
     }
 };
@@ -575,18 +604,34 @@ struct AlgSubHandler {
 struct AlgAddHandler {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(State* s, Expr a, Expr b) {
+        if (b == backend::gpu::EXPR_EMPTY) {
+            ChildPair p = binary_children(*s, a.template as<Add>());
+            Expr lhs = pool_to_expr(*s, p.lhs);
+            Expr rhs = pool_to_expr(*s, p.rhs);
+            return visit_expr(lhs, BinaryLeftVisitor<AddCase>{s, rhs});
+        }
         return visit_expr(a, BinaryLeftVisitor<AddCase>{s, b});
     }
 };
 
 struct AlgLnHandler {
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* s, Expr a, Expr /*b*/) { return done(sym_ln(s, a)); }
+    static Decision apply(State* s, Expr a, Expr b) {
+        Expr target = (b == backend::gpu::EXPR_EMPTY)
+            ? unary_child(*s, a.template as<Ln>())
+            : a;
+        return done(sym_ln(s, target));
+    }
 };
 
 struct AlgExpHandler {
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* s, Expr a, Expr /*b*/) { return done(sym_exp(s, a)); }
+    static Decision apply(State* s, Expr a, Expr b) {
+        Expr target = (b == backend::gpu::EXPR_EMPTY)
+            ? unary_child(*s, a.template as<Exp>())
+            : a;
+        return done(sym_exp(s, target));
+    }
 };
 
 template <class AlgTag> struct handler_for;
@@ -615,56 +660,52 @@ struct AlgDispatch {
 };
 
 // ---------- Konts (continuation handlers) ----------
+//
+// Each Kont exposes `handle<Decision, SF, KontsTuple>` — the uniform
+// signature the generic `backend::gpu::detail::kont_dispatch_impl`
+// expects. The KontsTuple template parameter is unused by the
+// hand-coded Konts here (they set d.cont directly via the local
+// `kont_index_v<K>` which shares the basis's Konts tuple), but is
+// required for compatibility with synthesized TreeKonts that use it
+// to resolve forward continuation indices.
 
 struct KontLn {
+    template <class Decision_, class SF, class /*KontsTuple*/>
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* s, Expr result, const SavedFrame& /*f*/) {
+    static Decision_ handle(State* s, Expr result, const SF& /*f*/) {
         return done(sym_ln(s, result));
     }
 };
 
 struct KontMul {
+    template <class Decision_, class SF, class /*KontsTuple*/>
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* /*s*/, Expr result, const SavedFrame& f) {
+    static Decision_ handle(State* /*s*/, Expr result, const SF& f) {
         return tail<AlgMul>(f.slots[0], result);
     }
 };
 
 struct KontRecipMul {
+    template <class Decision_, class SF, class /*KontsTuple*/>
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* /*s*/, Expr result, const SavedFrame& f) {
+    static Decision_ handle(State* /*s*/, Expr result, const SF& f) {
         return call<AlgRecip, KontMul>(f.slots[0], result);
     }
 };
 
 struct KontMulLn {
+    template <class Decision_, class SF, class /*KontsTuple*/>
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* /*s*/, Expr result, const SavedFrame& f) {
+    static Decision_ handle(State* /*s*/, Expr result, const SF& f) {
         return call<AlgMul, KontLn>(f.slots[0], {}, result);
     }
 };
 
 struct KontNeg {
+    template <class Decision_, class SF, class /*KontsTuple*/>
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(State* /*s*/, Expr result, const SavedFrame& /*f*/) {
+    static Decision_ handle(State* /*s*/, Expr result, const SF& /*f*/) {
         return tail<AlgSub>(EXPR_RAT_ZERO, result);
-    }
-};
-
-struct KontDispatch {
-    template <class Head, class... Tail>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision impl(State* s, uint8_t k, Expr result, const SavedFrame& f,
-                         std::tuple<Head, Tail...>) {
-        if (k == kont_index_v<Head>) return Head::apply(s, result, f);
-        if constexpr (sizeof...(Tail) > 0)
-            return impl(s, k, result, f, std::tuple<Tail...>{});
-        __builtin_unreachable();
-    }
-
-    [[nodiscard]] __forceinline__ __device__
-    static Decision run(State* s, uint8_t k, Expr result, const SavedFrame& f) {
-        return impl(s, k, result, f, Konts{});
     }
 };
 
