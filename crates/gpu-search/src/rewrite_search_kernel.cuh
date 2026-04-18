@@ -2,9 +2,9 @@
 
 #include "rewrite_kernel_config.cuh"
 
-// Generic batched search loop over a Basis/Theory pair.
+// Generic batched search loop over a Basis/Runtime pair.
 // Basis is expected to provide:
-//   - using theory
+//   - using runtime
 //   - using Leaf
 //   - template <SearchArity> leaf_map()
 //   - template <SearchArity> num_leaf_types()
@@ -13,12 +13,13 @@
 //   - leaf_expr(state*, leaf)
 //   - combine(state*, left, right)
 //
-// Theory is expected to provide:
+// Runtime is expected to provide:
 //   - using state_type
 //   - using expr_type
 //   - init(state*)
 //   - is_undef(expr)
 //   - overflowed(state)
+//   - undef_expr()
 
 template <class Basis, SearchArity ARITY>
 __device__ void search_kernel_batched_impl(
@@ -32,10 +33,10 @@ __device__ void search_kernel_batched_impl(
     uint32_t*      hit_count,
     uint32_t*      overflow_count
 ) {
-    using Theory = typename Basis::theory;
-    using State = typename Theory::state_type;
-    using Expr = typename Theory::expr_type;
-    using Leaf = typename Basis::Leaf;
+    using Runtime = typename Basis::runtime;
+    using State = typename Runtime::state_type;
+    using Expr  = typename Runtime::expr_type;
+    using Leaf  = typename Basis::Leaf;
 
     constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<ARITY>();
     constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<ARITY>();
@@ -58,7 +59,7 @@ __device__ void search_kernel_batched_impl(
     const uint8_t* bytecode = &all_bytecodes[shape_idx * num_instrs];
 
     State state;
-    Theory::init(&state);
+    Runtime::init(&state);
 
     Expr target_root = Basis::build_target(&state, target_id);
 
@@ -85,11 +86,11 @@ __device__ void search_kernel_batched_impl(
             Expr left  = stack[--sp];
             Expr result = Basis::combine(&state, left, right);
             stack[sp++] = result;
-            if (Theory::is_undef(result)) [[unlikely]] { stack[0] = Theory::undef_expr(); break; }
+            if (Runtime::is_undef(result)) [[unlikely]] { stack[0] = Runtime::undef_expr(); break; }
         }
     }
 
-    if (Theory::overflowed(state)) [[unlikely]] { atomicAdd(overflow_count, 1); return; }
+    if (Runtime::overflowed(state)) [[unlikely]] { atomicAdd(overflow_count, 1); return; }
     if (stack[0] == target_root) [[unlikely]] {
         uint32_t idx = atomicAdd(hit_count, 1);
         if (idx < MAX_HITS) hit_global_ids[idx] = global_id;

@@ -1,18 +1,20 @@
 #pragma once
 
-// Generic visitor and case-audit helpers for typed term-rewrite languages.
-// This header expects the including language header to provide:
-//   - Kinds: std::tuple of constructor types
-//   - Expr: erased handle type with disc()/as<K>()
-//   - Id<K>: typed handle
-//   - disc_v<K>: compile-time discriminator accessor
+// Generic visitor and case-audit helpers, parameterized over the EML
+// kind universe in `syntax::eml::Kinds`. Consumed by the per-operator
+// Case specializations in `backend/gpu/eml/rewrite_logic.cuh`.
+
+#include "syntax/eml/expr.cuh"
+
+namespace backend::gpu::eml {
 
 template <class Visitor, class K, class = void>
 struct CanVisitKind : std::false_type {};
 
 template <class Visitor, class K>
 struct CanVisitKind<Visitor, K,
-    std::void_t<decltype(std::declval<Visitor&>()(Id<K>{}))>> : std::true_type {};
+    std::void_t<decltype(std::declval<Visitor&>()(syntax::eml::Id<K>{}))>>
+    : std::true_type {};
 
 template <class Visitor, class List>
 struct VisitorExhaustive;
@@ -23,10 +25,10 @@ struct VisitorExhaustive<Visitor, std::tuple<Ks...>>
 
 template <class Head, class... Tail, class Visitor>
 [[nodiscard]] __forceinline__ __device__
-auto visit_expr_impl(Expr e, Visitor& v, std::tuple<Head, Tail...>)
-    -> decltype(v(Id<Head>{}))
+auto visit_expr_impl(syntax::eml::Expr e, Visitor& v, std::tuple<Head, Tail...>)
+    -> decltype(v(syntax::eml::Id<Head>{}))
 {
-    if (e.disc() == disc_v<Head>) return v(e.as<Head>());
+    if (e.disc() == syntax::eml::disc_v<Head>) return v(e.template as<Head>());
     if constexpr (sizeof...(Tail) > 0)
         return visit_expr_impl(e, v, std::tuple<Tail...>{});
     __builtin_unreachable();
@@ -34,12 +36,13 @@ auto visit_expr_impl(Expr e, Visitor& v, std::tuple<Head, Tail...>)
 
 template <class Visitor>
 [[nodiscard]] __forceinline__ __device__
-auto visit_expr(Expr e, Visitor&& v) -> decltype(v(Id<tuple_head_t<Kinds>>{})) {
+auto visit_expr(syntax::eml::Expr e, Visitor&& v)
+    -> decltype(v(syntax::eml::Id<tuple_head_t<syntax::eml::Kinds>>{})) {
     using V = std::remove_reference_t<Visitor>;
-    static_assert(VisitorExhaustive<V, Kinds>::value,
+    static_assert(VisitorExhaustive<V, syntax::eml::Kinds>::value,
                   "visitor must cover every constructor");
     V& ref = v;
-    return visit_expr_impl(e, ref, Kinds{});
+    return visit_expr_impl(e, ref, syntax::eml::Kinds{});
 }
 
 template <template <class> class Case, class Result, class List>
@@ -84,3 +87,5 @@ struct BinaryCaseAudit;
 template <template <class, class> class Case, class Result, class... As, class Cols>
 struct BinaryCaseAudit<Case, Result, std::tuple<As...>, Cols>
     : std::bool_constant<(BinaryRowAudit<Case, Result, As, Cols>::value && ...)> {};
+
+}  // namespace backend::gpu::eml

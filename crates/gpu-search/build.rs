@@ -21,13 +21,13 @@ fn main() {
                 "-mllvm",
                 "-inline-threshold=10000",
                 // --- NVPTX-specific ---
-                "-fcuda-short-ptr", // 32-bit ptrs for local/shared
+                "-fcuda-short-ptr",
                 "-mllvm",
-                "-disable-nvptx-require-structured-cfg", // reduce BSSY/BSYNC barriers
+                "-disable-nvptx-require-structured-cfg",
                 "-mllvm",
-                "-nvptx-sched4reg", // schedule for register pressure
+                "-nvptx-sched4reg",
                 "-mllvm",
-                "-nvptx-mad-wide-opt", // MAD wide optimization
+                "-nvptx-mad-wide-opt",
                 // --- Structured CFG relaxation ---
                 "-mllvm",
                 "-structurizecfg-skip-uniform-regions",
@@ -35,53 +35,53 @@ fn main() {
                 "-structurizecfg-relaxed-uniform-regions",
                 // --- Type coercion / PRMT reduction ---
                 "-mllvm",
-                "-aggressive-ext-opt", // eliminate redundant zext/sext
+                "-aggressive-ext-opt",
                 "-mllvm",
-                "-enable-subreg-liveness", // 16-bit subregister tracking
+                "-enable-subreg-liveness",
                 "-mllvm",
-                "-cgp-type-promotion-merge", // merge redundant sign extensions
+                "-cgp-type-promotion-merge",
                 "-mllvm",
-                "-cgp-optimize-phi-types", // fix type mismatches at PHIs
+                "-cgp-optimize-phi-types",
                 "-mllvm",
-                "-indvars-widen-indvars", // widen loop IVs
+                "-indvars-widen-indvars",
                 // --- Copy/register optimization ---
                 "-mllvm",
-                "-join-globalcopies", // coalesce cross-block copies
+                "-join-globalcopies",
                 "-mllvm",
-                "-enable-spill-copy-elim", // eliminate spill-related copies
+                "-enable-spill-copy-elim",
                 "-mllvm",
-                "-aggressive-machine-cse", // aggressive machine CSE
+                "-aggressive-machine-cse",
                 "-mllvm",
-                "-hoist-cheap-insts", // hoist cheap insts from hot loop
+                "-hoist-cheap-insts",
                 "-mllvm",
-                "-sink-insts-to-avoid-spills", // sink to reduce live ranges
+                "-sink-insts-to-avoid-spills",
                 // --- Control flow optimization ---
                 "-mllvm",
-                "-enable-gvn-hoist", // hoist common computations
+                "-enable-gvn-hoist",
                 "-mllvm",
-                "-gvn-hoist-max-bbs=20", // allow hoisting across many BBs
+                "-gvn-hoist-max-bbs=20",
                 "-mllvm",
-                "-enable-dfa-jump-thread", // DFA-based switch threading
+                "-enable-dfa-jump-thread",
                 "-mllvm",
                 "-jump-threading-threshold=20",
                 "-mllvm",
                 "-jump-threading-across-loop-headers",
                 "-mllvm",
-                "-early-ifcvt-limit=30", // if-convert larger blocks
+                "-early-ifcvt-limit=30",
                 "-mllvm",
-                "-branch-fold-placement", // fold branches during placement
+                "-branch-fold-placement",
                 "-mllvm",
-                "-tail-merge-threshold=30", // merge more tail blocks
+                "-tail-merge-threshold=30",
                 "-mllvm",
                 "-block-placement-predecessor-limit=30",
                 // --- Scheduling ---
                 "-mllvm",
-                "-misched-regpressure", // pressure-aware scheduling
+                "-misched-regpressure",
                 "-mllvm",
-                "-combiner-global-alias-analysis", // better alias analysis
+                "-combiner-global-alias-analysis",
                 // --- Speculation ---
                 "-mllvm",
-                "-spec-exec-only-if-divergent-target", // speculate divergent branches
+                "-spec-exec-only-if-divergent-target",
                 "-mllvm",
                 "-spec-exec-max-speculation-cost=20",
                 // --- PHI optimization ---
@@ -122,14 +122,11 @@ fn main() {
             .unwrap_or_else(|_| panic!("nvcc not found — build with `nix develop .#cuda`"))
     };
     assert!(status.success(), "CUDA kernel compilation failed");
-    println!("cargo:rerun-if-changed=src/kernel_rewrite.cu");
-    println!("cargo:rerun-if-changed=src/rewrite_kernel_config.cuh");
-    println!("cargo:rerun-if-changed=src/term_rewrite_core.cuh");
-    println!("cargo:rerun-if-changed=src/eml_rewrite_language.cuh");
-    println!("cargo:rerun-if-changed=src/term_rewrite_dispatch.cuh");
-    println!("cargo:rerun-if-changed=src/flat_pool_machine.cuh");
-    println!("cargo:rerun-if-changed=src/eml_rewrite_theory.cuh");
-    println!("cargo:rerun-if-changed=src/eml_search_basis.cuh");
-    println!("cargo:rerun-if-changed=src/rewrite_search_kernel.cuh");
+
+    // Re-run whenever any source file under src/ changes. Covers both legacy
+    // .cuh files and the new layered headers under syntax/, rewrite/,
+    // backend/, theory/.
+    println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-env-changed=CUDA_CC");
+    println!("cargo:rerun-if-env-changed=CUDA_ARCH");
 }

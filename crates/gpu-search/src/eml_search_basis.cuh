@@ -1,14 +1,19 @@
 #pragma once
 
-#include "eml_rewrite_theory.cuh"
+#include "backend/gpu/eml/handlers.cuh"
+#include "theory/eml/theory.cuh"
+#include "theory/eml/audits.cuh"
+#include "rewrite_kernel_config.cuh"
 
 // Search-specific encoding for the current EML basis: target selection,
-// leaf alphabets, and internal-node expansion.
+// leaf alphabets, and internal-node expansion. The basis names
+// `backend::gpu::eml::EmlRuntime` as its runtime; the target structs
+// build their reference expressions through `EmlRuntime`.
 
 struct EmlSearchBasis {
-    using theory = EmlRewriteTheory;
-    using state_type = typename theory::state_type;
-    using expr_type = typename theory::expr_type;
+    using runtime    = backend::gpu::eml::EmlRuntime;
+    using state_type = typename runtime::state_type;
+    using expr_type  = typename runtime::expr_type;
 
     enum class Leaf : uint8_t {
         ONE, VAR0, VAR1, NEGINF, NUM_LEAVES_,
@@ -21,47 +26,47 @@ struct EmlSearchBasis {
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
 
     // --- Target type list ---
-    // Each target is a struct with a static build(State*) -> Expr. The order
-    // in Targets defines the runtime target_id; the Rust-side
+    // Each target is a struct with a static build(State*) -> Expr. The
+    // order in Targets defines the runtime target_id; the Rust-side
     // target_name_to_id mapping must agree with this order.
 
     struct TargetExp {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::exp(s, EXPR_VAR0); }
+        static expr_type build(state_type* s) { return runtime::exp(s, theory::eml::EXPR_VAR0); }
     };
     struct TargetLn {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::ln(s, EXPR_VAR0); }
+        static expr_type build(state_type* s) { return runtime::ln(s, theory::eml::EXPR_VAR0); }
     };
     struct TargetNeg {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::sub(s, EXPR_RAT_ZERO, EXPR_VAR0); }
+        static expr_type build(state_type* s) { return runtime::sub(s, theory::eml::EXPR_RAT_ZERO, theory::eml::EXPR_VAR0); }
     };
     struct TargetRecip {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::recip(s, EXPR_VAR0); }
+        static expr_type build(state_type* s) { return runtime::recip(s, theory::eml::EXPR_VAR0); }
     };
     struct TargetSub {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::sub(s, EXPR_VAR0, EXPR_VAR1); }
+        static expr_type build(state_type* s) { return runtime::sub(s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1); }
     };
     struct TargetAdd {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::add(s, EXPR_VAR0, EXPR_VAR1); }
+        static expr_type build(state_type* s) { return runtime::add(s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1); }
     };
     struct TargetMul {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::mul(s, EXPR_VAR0, EXPR_VAR1); }
+        static expr_type build(state_type* s) { return runtime::mul(s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1); }
     };
     struct TargetDiv {
         [[nodiscard]] __forceinline__ __device__
         static expr_type build(state_type* s) {
-            return theory::mul(s, EXPR_VAR0, theory::recip(s, EXPR_VAR1));
+            return runtime::mul(s, theory::eml::EXPR_VAR0, runtime::recip(s, theory::eml::EXPR_VAR1));
         }
     };
     struct TargetSqr {
         [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return theory::mul(s, EXPR_VAR0, EXPR_VAR0); }
+        static expr_type build(state_type* s) { return runtime::mul(s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR0); }
     };
 
     using Targets = std::tuple<TargetExp, TargetLn, TargetNeg, TargetRecip,
@@ -88,10 +93,10 @@ struct EmlSearchBasis {
     [[nodiscard]] __forceinline__ __device__
     static expr_type leaf_expr(state_type*, Leaf leaf) {
         switch (leaf) {
-            case Leaf::ONE:    return EXPR_RAT_ONE;
-            case Leaf::VAR0:   return EXPR_VAR0;
-            case Leaf::VAR1:   return EXPR_VAR1;
-            case Leaf::NEGINF: return EXPR_NEGINF;
+            case Leaf::ONE:    return theory::eml::EXPR_RAT_ONE;
+            case Leaf::VAR0:   return theory::eml::EXPR_VAR0;
+            case Leaf::VAR1:   return theory::eml::EXPR_VAR1;
+            case Leaf::NEGINF: return theory::eml::EXPR_NEGINF;
             case Leaf::NUM_LEAVES_: break;
         }
         __builtin_unreachable();
@@ -99,13 +104,13 @@ struct EmlSearchBasis {
 
     [[nodiscard]] __forceinline__ __device__
     static expr_type combine(state_type* s, expr_type left, expr_type right) {
-        return theory::sub(s, theory::exp(s, left), theory::ln(s, right));
+        return runtime::sub(s, runtime::exp(s, left), runtime::ln(s, right));
     }
 };
 
 template <class T>
-concept EmlTargetC = requires (State* s) {
-    { T::build(s) } -> std::same_as<Expr>;
+concept EmlTargetC = requires (EmlSearchBasis::state_type* s) {
+    { T::build(s) } -> std::same_as<EmlSearchBasis::expr_type>;
 };
 
 template <class... Ts>
