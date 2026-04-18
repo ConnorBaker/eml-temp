@@ -182,6 +182,24 @@ struct EmlTheory::ProgramFor<Add> {
         rewrite::Rule<mat::Shape<Add, RatVar<0>, RatVar<1>>,
                       act::Return<act::Compute<comp::RatAdd, act::Ref<0>, act::Ref<1>>>,
                       met::Tag<"add_rat_rat">>,
+        // Infinity-arithmetic cases. Commutative canon puts NegInf
+        // (idx 3) before PosInf (idx 4) before any finite-kind node
+        // (idx 5+), so the patterns below align with the canonical
+        // ordering.
+        //
+        // add_posinf_neginf must precede add_posinf_x / add_neginf_x
+        // so (NegInf, PosInf) → Undef (not PosInf via add_posinf_x).
+        rewrite::Rule<mat::Shape<Add,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"add_neginf_posinf">>,
+        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonPosInf>, mat::Var<0>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"add_posinf_x">>,
+        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonNegInf>, mat::Var<0>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"add_neginf_x">>,
         rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonRatZero>, mat::Var<0>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"add_identity">>,
