@@ -22,6 +22,10 @@
 #include "normalize.cuh"
 #include "signature.cuh"
 
+#ifdef KERNEL_TRACE_RULES
+#include <cstdio>
+#endif
+
 namespace rewrite {
 
 template <class Backend, class Theory, class Program, class Op, class... ChildKinds>
@@ -45,6 +49,9 @@ struct InterpretForRuntime<Backend, Theory, Rule<M, A, Meta>, Op, Ks...> {
             if (!Backend::template MatchValueCheck<M>::holds(s, cs, bindings)) return false;
             using Shape = ShapeOf_t<A>;
             out = Backend::template Lower<Shape>::template emit<A>(s, bindings);
+#ifdef KERNEL_TRACE_RULES
+            printf("rule fired: %s\n", Meta::name);
+#endif
             return true;
         } else {
             return false;

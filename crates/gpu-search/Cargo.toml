@@ -3,6 +3,14 @@ name = "gpu-search"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Emit a device-side printf from every fired declarative rule. Per DESIGN
+# Part IX, enabling this adds significant runtime overhead; use only
+# during rule authoring or to correlate per-rule firing counts with hit
+# counts. Enables the KERNEL_TRACE_RULES preprocessor define in the
+# kernel compile.
+rule-tracing = []
+
 [dependencies]
 expr-dag = { path = "../dag" }
 cudarc = { version = "0.16", features = ["cuda-12060"] }
