@@ -400,17 +400,20 @@ inline constexpr bool DistinctIdentityAbsorber_v =
 
 // ---------- NegationEncodingConsistent<Theory> ----------
 // If the theory declares a `NegationEncoding<Form, InverseOp>`, the
-// audit verifies (1) InverseOp has a ProgramFor and (2) ProgramFor
-// <InverseOp> contains an InverseCancel-classified rule — i.e., the
-// theory has an explicit inverse-law rule (InverseOp(x, Form(x)) -> 0
-// or equivalent). The ClassifyRule extension
-// classify_inverse_cancel_enc_left recognizes the encoding-form
-// pattern.
+// audit verifies:
+//   (1) InverseOp has a ProgramFor.
+//   (2) ProgramFor<InverseOp> contains an InverseCancel-classified
+//       rule — i.e., the explicit inverse-law rule
+//       (InverseOp(x, Form(x)) -> 0).
+//   (3) ProgramFor<Form's outer op> contains a double-negation rule
+//       (Form(Form(x)) -> x).
 //
-// Does NOT check the double-negation rule (Form(Form(x)) -> x) —
-// that's theory-specific to where Form's op lives; a stricter audit
-// could walk that op's ProgramFor looking for the specific match
-// pattern.
+// For EmlTheory: Form = Shape<Sub, Exactly<CanonRatZero>, Var<0>>,
+// InverseOp = Add. The audit checks:
+//   - ProgramFor<Add> has InverseCancel<Add, Sub, _, _> (add_inverse).
+//   - ProgramFor<Sub> has Shape<Sub, Exactly<CanonRatZero>,
+//     Shape<Sub, Exactly<CanonRatZero>, Var<0>>> -> Return<Ref<0>>
+//     (sub_zero_sub_zero_x).
 
 namespace detail {
 
@@ -420,17 +423,53 @@ template <class Op> struct is_inverse_cancel_with_op {
     struct pred<classification::InverseCancel<Op, Inner, Side, Seed>> : std::true_type {};
 };
 
+// Extract outer op from Form = Shape<Op, ...>.
+template <class Form> struct form_outer_op;
+template <class Op, class... Ps>
+struct form_outer_op<match::Shape<Op, Ps...>> { using type = Op; };
+
+// Double-negation: rule whose match is the Form pattern applied TWICE
+// with the same Var position. For Form = Shape<FormOp, Exactly<Seed>,
+// Var<0>>, the pattern is Shape<FormOp, Exactly<Seed>, Shape<FormOp,
+// Exactly<Seed>, Var<0>>> and action Return<Ref<0>>.
+template <class Form, class Rule_> struct is_double_neg : std::false_type {};
+
+template <class FormOp, class Seed, class Me>
+struct is_double_neg<
+    match::Shape<FormOp, match::Exactly<Seed>, match::Var<0>>,
+    Rule<
+        match::Shape<FormOp, match::Exactly<Seed>,
+            match::Shape<FormOp, match::Exactly<Seed>, match::Var<0>>>,
+        action::Return<expr::Ref<0>>,
+        Me>>
+    : std::true_type {};
+
+template <class Form, class Program> struct has_double_neg_rule : std::false_type {};
+template <class Form, class M, class A, class Me>
+struct has_double_neg_rule<Form, Rule<M, A, Me>>
+    : is_double_neg<Form, Rule<M, A, Me>> {};
+template <class Form, class Op>
+struct has_double_neg_rule<Form, Terminal<Op>> : std::false_type {};
+template <class Form, class D, class Inner>
+struct has_double_neg_rule<Form, Scoped<D, Inner>>
+    : has_double_neg_rule<Form, Inner> {};
+template <class Form, class G, class Inner>
+struct has_double_neg_rule<Form, Guarded<G, Inner>>
+    : has_double_neg_rule<Form, Inner> {};
+template <class Form, class... Rs>
+struct has_double_neg_rule<Form, Seq<Rs...>>
+    : std::bool_constant<(has_double_neg_rule<Form, Rs>::value || ...)> {};
+
 template <class Theory, bool HasEnc> struct neg_consistent_impl : std::true_type {};
 template <class Theory>
 struct neg_consistent_impl<Theory, true> {
-    using inv_op = typename Theory::NegationEncoding::inverse_op;
+    using enc    = typename Theory::NegationEncoding;
+    using inv_op = typename enc::inverse_op;
+    using form   = typename enc::form;
+    using form_op_t = typename form_outer_op<form>::type;
 
-    // (1) InverseOp has a ProgramFor.
     static constexpr bool has_inv_op_program = has_program_for<Theory, inv_op>::value;
 
-    // (2) ProgramFor<InverseOp> has an InverseCancel rule whose outer
-    // operator is InverseOp itself (inner may be the Form's op or any
-    // unary inverse).
     using inv_classes = classifications_for_op_t<Theory, inv_op>;
     template <class C>
     using has_inverse_cancel =
@@ -438,7 +477,22 @@ struct neg_consistent_impl<Theory, true> {
     static constexpr bool has_inverse_law =
         any_is<has_inverse_cancel, inv_classes>::value;
 
-    static constexpr bool value = has_inv_op_program && has_inverse_law;
+    // (3) Double-negation rule in ProgramFor<form's outer op>.
+    static constexpr bool has_form_program =
+        has_program_for<Theory, form_op_t>::value;
+
+    static constexpr bool has_double_neg = [] {
+        if constexpr (has_program_for<Theory, form_op_t>::value) {
+            using form_prog = CanonicalProgramFor_t<Theory, form_op_t>;
+            return has_double_neg_rule<form, form_prog>::value;
+        } else {
+            return false;
+        }
+    }();
+
+    static constexpr bool value =
+        has_inv_op_program && has_inverse_law &&
+        has_form_program && has_double_neg;
 };
 
 }  // namespace detail
