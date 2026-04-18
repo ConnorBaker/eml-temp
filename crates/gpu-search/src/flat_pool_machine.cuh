@@ -79,7 +79,17 @@ syntax::eml::Expr intern_binary(State* s, syntax::eml::Expr c1, syntax::eml::Exp
     static_assert(syntax::eml::is_binary_v<K>, "intern_binary requires a binary kind");
     uint8_t a = c1.idx(), b = c2.idx();
     if constexpr (syntax::eml::is_commutative_v<K>) {
-        if (a > b) { uint8_t t = a; a = b; b = t; }
+        // Semantic kind-priority canonicalization per DESIGN §"Canonical
+        // child ordering for commutative operators" (lines 160-195):
+        //   Undef/NegInf/PosInf (pri 0) < Rat (pri 1)
+        //   < Var0/Var1 (pri 2) < compound ops (pri 3).
+        // Tie-break within a priority class by pool idx, matching the
+        // prior pool-idx-only canon so two same-priority kinds
+        // canonicalize deterministically.
+        uint8_t a_pri = syntax::eml::priority_of_disc(c1.disc());
+        uint8_t b_pri = syntax::eml::priority_of_disc(c2.disc());
+        bool swap = (a_pri > b_pri) || (a_pri == b_pri && a > b);
+        if (swap) { uint8_t t = a; a = b; b = t; }
     }
     return intern(s, syntax::eml::disc_v<K>, static_cast<int8_t>(a), b);
 }
