@@ -51,6 +51,11 @@ enum Commands {
         /// Use GPU term-rewriting kernel (requires --features gpu)
         #[arg(long)]
         gpu: bool,
+        /// Print per-rule firing counts from device stderr. Requires
+        /// the gpu-search crate built with --features rule-tracing;
+        /// otherwise prints a hint and runs search normally.
+        #[arg(long)]
+        trace_rules: bool,
     },
     /// Benchmark GPU kernel: wall-clock timing + ncu profiling.
     Bench {
@@ -111,13 +116,26 @@ fn main() {
             base,
             output,
             gpu,
+            trace_rules,
         } => {
-            let base = resolve_base(&base);
+            if trace_rules {
+                eprintln!(
+                    "# --trace-rules: device printf goes to stderr when the gpu-search\n\
+                     # crate is built with --features rule-tracing. Pipe stderr through\n\
+                     # `gpu_search::rule_tracing::parse_rule_firings` for aggregation.\n\
+                     # Example shell pipeline:\n\
+                     #   tree-search search {max_k} {target} --base {base} --gpu 2> trace.log\n\
+                     #   grep 'rule fired:' trace.log | sort | uniq -c | sort -rn\n\
+                     # Rebuild with rule-tracing:\n\
+                     #   cargo build --release -p tree-search --features 'gpu rule-tracing'"
+                );
+            }
+            let base_obj = resolve_base(&base);
             let target_def = targets::get_target(&target).unwrap_or_else(|e| {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             });
-            generate::cmd_search(base.as_ref(), &target_def, max_k, &output, &target, gpu);
+            generate::cmd_search(base_obj.as_ref(), &target_def, max_k, &output, &target, gpu);
         }
         Commands::Bench {
             target,
