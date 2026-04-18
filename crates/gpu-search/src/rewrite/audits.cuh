@@ -697,6 +697,53 @@ struct MeasureConsistency {
         detail::measure_ok_across_ops<Theory, typename Sig::ops>::value;
 };
 
+namespace detail {
+
+// Walk a Program finding the first rule whose declared measure class
+// is violated; instantiate errors::MeasureMismatch<Rule, Expected,
+// Actual> to surface the failing rule in template traces. Called only
+// when MeasureConsistency::value is false.
+template <class Theory, class P> struct first_measure_violation {
+    using found = void;
+};
+
+template <class Theory, class M, class A, class Me>
+struct first_measure_violation<Theory, Rule<M, A, Me>> {
+private:
+    using classif = ClassifyRule_t<Theory, Rule<M, A, Me>>;
+    using expected = ExpectedMeasureClass_t<classif>;
+    static constexpr bool ok = rule_measure_ok<Rule<M, A, Me>, expected>::value;
+public:
+    using found = std::conditional_t<ok, void,
+        errors::MeasureMismatch<Rule<M, A, Me>, expected, /*Actual=*/classif>>;
+};
+
+template <class Theory, class D, class Inner>
+struct first_measure_violation<Theory, Scoped<D, Inner>>
+    : first_measure_violation<Theory, Inner> {};
+
+template <class Theory, class G, class Inner>
+struct first_measure_violation<Theory, Guarded<G, Inner>>
+    : first_measure_violation<Theory, Inner> {};
+
+template <class Theory, class Op>
+struct first_measure_violation<Theory, Terminal<Op>> { using found = void; };
+
+template <class Theory, class First, class... Rest>
+struct first_measure_violation<Theory, Seq<First, Rest...>> {
+private:
+    using head_found = typename first_measure_violation<Theory, First>::found;
+    using tail_found = typename first_measure_violation<Theory, Seq<Rest...>>::found;
+public:
+    using found = std::conditional_t<std::is_same_v<head_found, void>,
+        tail_found, head_found>;
+};
+
+template <class Theory>
+struct first_measure_violation<Theory, Seq<>> { using found = void; };
+
+}  // namespace detail
+
 template <class Theory, class Sig>
 inline constexpr bool MeasureConsistency_v = MeasureConsistency<Theory, Sig>::value;
 
