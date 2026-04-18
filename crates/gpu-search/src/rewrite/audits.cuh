@@ -3,12 +3,19 @@
 // rewrite::  — theory and backend audits.
 //
 // These audits are the compile-time contract between theory and backend.
-// At this implementation level they check the minimal set of invariants
-// expressed in the current rule set: each operator in a signature has a
-// ProgramFor specialization, and every rule's lowering shape is supported
-// by the backend. Stricter audits (NoConflictingRules, algebraic role
-// checks, measure consistency) are deferred — their tag types are declared
-// so theories can depend on them when consumers exist.
+// Per DESIGN §"The audit set", each audit reports a specific failure by
+// template-instantiation trail:
+//
+//   * TheoryExhaustiveFor<Sig, Theory>    — every op has a ProgramFor.
+//   * BackendCoversTheory<Bk, Th, Sig>    — backend covers every shape.
+//   * NoConflictingRules<Theory, Sig>     — no two rules with equal match.
+//   * CommutativeMonoid<Theory, Op>       — Identity<Op, _, _> present.
+//   * AbelianGroup<Theory, Op>            — CM + (InverseCancel OR NegEnc).
+//   * DistinctIdentityAbsorber<Theory, Op> — identity seed != absorber seed.
+//   * NegationEncodingConsistent<Theory>  — (weak) the declared form is
+//                                            consistent with an InverseOp rule.
+//   * NoCircularHomomorphisms<Theory>     — no Inward + Outward pair for
+//                                            (Outer, Inner, Wrap).
 
 #include <tuple>
 #include <type_traits>
@@ -82,25 +89,141 @@ struct BackendCoversTheory {
 template <class Backend, class Theory, class Sig>
 inline constexpr bool BackendCoversTheory_v = BackendCoversTheory<Backend, Theory, Sig>::value;
 
-// ---------- NoConflictingRules ----------
+// ---------- Classification-walker over a Program ----------
 //
-// Validates that within each operator's canonical program, no two
-// distinct rules carry the same Match pattern. Identical patterns on
-// sibling rules always conflict — the first-match Seq dispatch would
-// make the second unreachable, which almost always indicates a
-// theory-authoring bug.
-//
-// This does NOT check for "overlapping but non-identical" patterns
-// (e.g., `Shape<Mul, Var<0>, Var<1>>` is more general than
-// `Shape<Mul, Exactly<CanonRatOne>, Var<0>>` — they overlap but are
-// not identical). Overlap analysis is a separate audit that requires
-// pattern subsumption checks; not yet implemented.
+// Produces the flat tuple of classification tags for every Rule /
+// Terminal in a Program. Scoped / Guarded are transparent. Used by the
+// algebraic audits below.
 
 namespace detail {
 
-// Pull each rule's Match type out of a Program (Seq of rules + optional
-// Terminal). Scoped / Guarded are transparent wrappers — their Inner
-// rule's Match is what matters for conflict detection.
+template <class Theory, class P>
+struct collect_classifications { using type = std::tuple<>; };
+
+template <class Theory, class M, class A, class Me>
+struct collect_classifications<Theory, Rule<M, A, Me>> {
+    using type = std::tuple<ClassifyRule_t<Theory, Rule<M, A, Me>>>;
+};
+
+template <class Theory, class Op>
+struct collect_classifications<Theory, Terminal<Op>> {
+    using type = std::tuple<ClassifyRule_t<Theory, Terminal<Op>>>;
+};
+
+template <class Theory, class D, class Inner>
+struct collect_classifications<Theory, Scoped<D, Inner>>
+    : collect_classifications<Theory, Inner> {};
+
+template <class Theory, class G, class Inner>
+struct collect_classifications<Theory, Guarded<G, Inner>>
+    : collect_classifications<Theory, Inner> {};
+
+template <class Theory, class... Rs>
+struct collect_classifications<Theory, Seq<Rs...>> {
+    using type = decltype(std::tuple_cat(
+        std::declval<typename collect_classifications<Theory, Rs>::type>()...));
+};
+
+template <class Theory, class Op>
+using classifications_for_op_t = typename collect_classifications<
+    Theory, CanonicalProgramFor_t<Theory, Op>>::type;
+
+// Collect classifications across every op in the signature.
+template <class Theory, class OpsTuple> struct classifications_all_ops;
+template <class Theory>
+struct classifications_all_ops<Theory, std::tuple<>> { using type = std::tuple<>; };
+template <class Theory, class Op, class... Rest>
+struct classifications_all_ops<Theory, std::tuple<Op, Rest...>> {
+    using head = classifications_for_op_t<Theory, Op>;
+    using tail = typename classifications_all_ops<Theory, std::tuple<Rest...>>::type;
+    using type = decltype(std::tuple_cat(std::declval<head>(), std::declval<tail>()));
+};
+
+template <class Theory, class Sig>
+using classifications_theory_t = typename classifications_all_ops<
+    Theory, typename Sig::ops>::type;
+
+// ---------- any_is<Pred, Tuple> ----------
+// Pred<T>::value must be constexpr bool.
+template <template <class> class Pred, class Tuple> struct any_is;
+template <template <class> class Pred>
+struct any_is<Pred, std::tuple<>> : std::false_type {};
+template <template <class> class Pred, class Head, class... Tail>
+struct any_is<Pred, std::tuple<Head, Tail...>>
+    : std::bool_constant<Pred<Head>::value || any_is<Pred, std::tuple<Tail...>>::value> {};
+
+// ---------- Classification predicate builders ----------
+
+template <class Op>
+struct is_identity_of {
+    template <class C> struct pred : std::false_type {};
+    template <class Side, class Seed>
+    struct pred<classification::Identity<Op, Side, Seed>> : std::true_type {};
+};
+
+template <class Op>
+struct is_absorber_of {
+    template <class C> struct pred : std::false_type {};
+    template <class Side, class MS, class RS>
+    struct pred<classification::Absorber<Op, Side, MS, RS>> : std::true_type {};
+};
+
+template <class Op>
+struct is_inverse_cancel_of {
+    template <class C> struct pred : std::false_type {};
+    template <class Inv, class Side, class Seed>
+    struct pred<classification::InverseCancel<Op, Inv, Side, Seed>> : std::true_type {};
+};
+
+// Extract seed from first Identity<Op, _, Seed> found; or `void` if none.
+template <class Op, class Tuple> struct find_identity_seed;
+template <class Op>
+struct find_identity_seed<Op, std::tuple<>> { using type = void; };
+template <class Op, class Side, class Seed, class... Rest>
+struct find_identity_seed<Op, std::tuple<classification::Identity<Op, Side, Seed>, Rest...>> {
+    using type = Seed;
+};
+template <class Op, class Head, class... Rest>
+struct find_identity_seed<Op, std::tuple<Head, Rest...>>
+    : find_identity_seed<Op, std::tuple<Rest...>> {};
+
+// Extract match seed from first Absorber<Op, _, MS, _>.
+template <class Op, class Tuple> struct find_absorber_seed;
+template <class Op>
+struct find_absorber_seed<Op, std::tuple<>> { using type = void; };
+template <class Op, class Side, class MS, class RS, class... Rest>
+struct find_absorber_seed<Op, std::tuple<classification::Absorber<Op, Side, MS, RS>, Rest...>> {
+    using type = MS;
+};
+template <class Op, class Head, class... Rest>
+struct find_absorber_seed<Op, std::tuple<Head, Rest...>>
+    : find_absorber_seed<Op, std::tuple<Rest...>> {};
+
+// ---------- NegationEncoding detection ----------
+
+template <class Theory, class = void> struct has_neg_encoding : std::false_type {};
+template <class Theory>
+struct has_neg_encoding<Theory, std::void_t<typename Theory::NegationEncoding>>
+    : std::true_type {};
+
+template <class Theory, class = void> struct neg_inverse_op { using type = void; };
+template <class Theory>
+struct neg_inverse_op<Theory, std::void_t<typename Theory::NegationEncoding>> {
+    using type = typename Theory::NegationEncoding::inverse_op;
+};
+template <class Theory>
+using neg_inverse_op_t = typename neg_inverse_op<Theory>::type;
+
+}  // namespace detail
+
+// ---------- NoConflictingRules ----------
+// Validates that within each operator's canonical program, no two
+// distinct rules carry the same Match pattern. Identical patterns on
+// sibling rules always conflict — the first-match Seq dispatch would
+// make the second unreachable.
+
+namespace detail {
+
 template <class P> struct collect_matches { using type = std::tuple<>; };
 
 template <class M, class A, class Me>
@@ -121,7 +244,6 @@ struct collect_matches<Seq<Rs...>> {
         std::declval<typename collect_matches<Rs>::type>()...));
 };
 
-// Count occurrences of T in Tuple.
 template <class T, class Tuple> struct count_in;
 template <class T> struct count_in<T, std::tuple<>> : std::integral_constant<size_t, 0> {};
 template <class T, class Head, class... Tail>
@@ -130,7 +252,6 @@ struct count_in<T, std::tuple<Head, Tail...>>
         (std::is_same_v<T, Head> ? 1 : 0)
         + count_in<T, std::tuple<Tail...>>::value> {};
 
-// Any element with count > 1 is a duplicate.
 template <class Tuple> struct has_duplicates;
 template <> struct has_duplicates<std::tuple<>> : std::false_type {};
 template <class Head, class... Tail>
@@ -153,9 +274,6 @@ struct no_conflicts_across_ops<Theory, std::tuple<Op, Rest...>> {
 
 }  // namespace detail
 
-// Every rule within each operator's canonical program has a distinct
-// Match pattern (no two rules are literally identical-modulo-action).
-// Takes the signature to iterate over theory ops.
 template <class Theory, class Sig>
 struct NoConflictingRules {
     static constexpr bool value =
@@ -165,19 +283,181 @@ struct NoConflictingRules {
 template <class Theory, class Sig>
 inline constexpr bool NoConflictingRules_v = NoConflictingRules<Theory, Sig>::value;
 
-// Placeholders matching the design's public API — default to true;
-// their declaration reserves the ability for theories to consume them
-// once their implementations are populated.
-template <class Theory> struct NegationEncodingConsistent { static constexpr bool value = true; };
-template <class Theory> struct NoCircularHomomorphisms    { static constexpr bool value = true; };
+// ---------- CommutativeMonoid<Theory, Op> ----------
+// Identity<Op, _, _> present somewhere in ProgramFor<Op>. Under the
+// semantic child-ordering commitment (Part II), commutative operators
+// canonicalize their children at intern time, so a single
+// `Shape<Op, Exactly<Seed>, Var<0>>` is the canonical form covering
+// both Mul(1, x) and Mul(x, 1); one Identity classification suffices.
 
 template <class Theory, class Op>
-struct CommutativeMonoid { static constexpr bool value = true; };
+struct CommutativeMonoid {
+private:
+    using classes = detail::classifications_for_op_t<Theory, Op>;
+    template <class C>
+    using pred = typename detail::is_identity_of<Op>::template pred<C>;
+public:
+    static constexpr bool value = detail::any_is<pred, classes>::value;
+};
 
 template <class Theory, class Op>
-struct AbelianGroup { static constexpr bool value = true; };
+inline constexpr bool CommutativeMonoid_v = CommutativeMonoid<Theory, Op>::value;
+
+// ---------- AbelianGroup<Theory, Op> ----------
+// CommutativeMonoid + (InverseCancel OR NegationEncoding::inverse_op == Op).
+// The second disjunct lets EmlTheory's Add satisfy AbelianGroup via the
+// declared `Negation<Sub(0, x), Add>` encoding without requiring an
+// explicit non-linear `Add(x, Sub(0, x)) -> 0` rule.
 
 template <class Theory, class Op>
-struct DistinctIdentityAbsorber { static constexpr bool value = true; };
+struct AbelianGroup {
+private:
+    using classes = detail::classifications_for_op_t<Theory, Op>;
+    template <class C>
+    using has_inv_cancel = typename detail::is_inverse_cancel_of<Op>::template pred<C>;
+    static constexpr bool cm = CommutativeMonoid<Theory, Op>::value;
+    static constexpr bool direct_inv =
+        detail::any_is<has_inv_cancel, classes>::value;
+    static constexpr bool via_neg_enc =
+        detail::has_neg_encoding<Theory>::value
+        && std::is_same_v<detail::neg_inverse_op_t<Theory>, Op>;
+public:
+    static constexpr bool value = cm && (direct_inv || via_neg_enc);
+};
+
+template <class Theory, class Op>
+inline constexpr bool AbelianGroup_v = AbelianGroup<Theory, Op>::value;
+
+// ---------- DistinctIdentityAbsorber<Theory, Op> ----------
+// If Op declares both an Identity and an Absorber, their match seeds
+// must differ. A theory with `Mul(1, x) -> x` and `Mul(1, x) -> 1`
+// would mean the same seed plays incompatible roles — always a bug.
+// When either role is absent, the audit is vacuously true.
+
+template <class Theory, class Op>
+struct DistinctIdentityAbsorber {
+private:
+    using classes = detail::classifications_for_op_t<Theory, Op>;
+    using id_seed  = typename detail::find_identity_seed<Op, classes>::type;
+    using abs_seed = typename detail::find_absorber_seed<Op, classes>::type;
+public:
+    static constexpr bool value =
+        std::is_same_v<id_seed, void>
+        || std::is_same_v<abs_seed, void>
+        || !std::is_same_v<id_seed, abs_seed>;
+};
+
+template <class Theory, class Op>
+inline constexpr bool DistinctIdentityAbsorber_v =
+    DistinctIdentityAbsorber<Theory, Op>::value;
+
+// ---------- NegationEncodingConsistent<Theory> ----------
+// If the theory declares a `NegationEncoding<Form, InverseOp>`, the
+// audit verifies there exists *some* rule under `ProgramFor<InverseOp>`
+// — i.e., InverseOp is known to the theory. A stricter check that the
+// specific inverse law `InverseOp(Form(x), x) -> 0` exists is deferred;
+// it requires structural match on non-linear rules which the current
+// `ClassifyRule` vocabulary doesn't distinguish.
+
+namespace detail {
+
+template <class Theory, bool HasEnc> struct neg_consistent_impl : std::true_type {};
+template <class Theory>
+struct neg_consistent_impl<Theory, true> {
+    using inv_op = typename Theory::NegationEncoding::inverse_op;
+    static constexpr bool value = has_program_for<Theory, inv_op>::value;
+};
+
+}  // namespace detail
+
+template <class Theory>
+struct NegationEncodingConsistent {
+    static constexpr bool value = detail::neg_consistent_impl<
+        Theory, detail::has_neg_encoding<Theory>::value>::value;
+};
+
+template <class Theory>
+inline constexpr bool NegationEncodingConsistent_v =
+    NegationEncodingConsistent<Theory>::value;
+
+// ---------- NoCircularHomomorphisms<Theory> ----------
+// Detects (Inward, Outward) classification pairs over the same
+// (Outer, Inner, Wrap) triple — a structural fixed-point cycle, since
+// one rule builds the form and the other tears it apart.
+
+namespace detail {
+
+template <class Theory> struct collect_homs;
+template <class Theory>
+struct collect_homs_helper {
+    using all_classes = classifications_theory_t<Theory, typename Theory::Sig>;
+};
+
+template <class C> struct is_hom_inward : std::false_type {};
+template <class O, class I, class W>
+struct is_hom_inward<classification::Homomorphism<O, I, W, classification::Inward>>
+    : std::true_type {};
+
+template <class C> struct is_hom_outward : std::false_type {};
+template <class O, class I, class W>
+struct is_hom_outward<classification::Homomorphism<O, I, W, classification::Outward>>
+    : std::true_type {};
+
+// Does Tuple contain Homomorphism<O, I, W, Dir>?
+template <class O, class I, class W, class Dir, class Tuple>
+struct contains_hom : std::false_type {};
+template <class O, class I, class W, class Dir, class Head, class... Rest>
+struct contains_hom<O, I, W, Dir, std::tuple<Head, Rest...>>
+    : std::conditional_t<
+        std::is_same_v<Head, classification::Homomorphism<O, I, W, Dir>>,
+        std::true_type,
+        contains_hom<O, I, W, Dir, std::tuple<Rest...>>> {};
+
+// For each Inward hom in Tuple, check that the matching Outward is NOT
+// also present. Returns true if no circular pair exists.
+template <class AllClasses, class Scan> struct no_circular_impl;
+template <class AllClasses>
+struct no_circular_impl<AllClasses, std::tuple<>> : std::true_type {};
+template <class AllClasses, class Head, class... Rest>
+struct no_circular_impl<AllClasses, std::tuple<Head, Rest...>> {
+    static constexpr bool this_ok = [] {
+        if constexpr (is_hom_inward<Head>::value) {
+            // Head = Homomorphism<O, I, W, Inward>. Check Outward absence.
+            using Outward_T = void;  // placeholder
+            return true;  // see specialization below
+        } else {
+            return true;
+        }
+    }();
+    static constexpr bool value =
+        this_ok && no_circular_impl<AllClasses, std::tuple<Rest...>>::value;
+};
+
+// Specialization: when Head is an Inward Homomorphism, check the
+// corresponding Outward is NOT in AllClasses.
+template <class AllClasses, class O, class I, class W, class... Rest>
+struct no_circular_impl<AllClasses,
+    std::tuple<classification::Homomorphism<O, I, W, classification::Inward>, Rest...>>
+{
+    static constexpr bool no_outward =
+        !contains_hom<O, I, W, classification::Outward, AllClasses>::value;
+    static constexpr bool value =
+        no_outward && no_circular_impl<AllClasses, std::tuple<Rest...>>::value;
+};
+
+}  // namespace detail
+
+template <class Theory>
+struct NoCircularHomomorphisms {
+private:
+    using all_classes = detail::classifications_theory_t<Theory, typename Theory::Sig>;
+public:
+    static constexpr bool value =
+        detail::no_circular_impl<all_classes, all_classes>::value;
+};
+
+template <class Theory>
+inline constexpr bool NoCircularHomomorphisms_v =
+    NoCircularHomomorphisms<Theory>::value;
 
 }  // namespace rewrite
