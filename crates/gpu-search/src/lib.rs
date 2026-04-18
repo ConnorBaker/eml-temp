@@ -4,6 +4,7 @@
 
 pub mod bytecode;
 mod launch_rewrite;
+pub mod rule_tracing;
 
 pub use expr_dag::{Base, ExprDag, Leaf, NodeId};
 
