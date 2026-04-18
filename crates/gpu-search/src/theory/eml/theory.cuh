@@ -105,12 +105,43 @@ struct EmlTheory::ProgramFor<Sub> {
         rewrite::Rule<mat::Shape<Sub, RatVar<0>, RatVar<1>>,
                       act::Return<act::Compute<comp::RatSub, act::Ref<0>, act::Ref<1>>>,
                       met::Tag<"sub_rat_rat">>,
+        // Infinity-arithmetic cases must precede sub_self (since
+        // Sub(PosInf, PosInf) matches both sub_self and sub_posinf_posinf
+        // — we want the latter's Undef result per extended-real rules).
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Exactly<CanonNegInf>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"sub_neginf_neginf">>,
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Exactly<CanonPosInf>,
+                                 mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"sub_posinf_posinf">>,
         rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<0>>,
                       act::Return<act::Canonical<CanonRatZero>>,
                       met::Tag<"sub_self">>,
         rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonRatZero>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"sub_x_zero">>,
+        // Sub(x, -inf) = +inf for x != -inf (sub_neginf_neginf fires above).
+        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonNegInf>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"sub_x_neginf">>,
+        // Sub(x, +inf) = -inf for x != +inf (sub_posinf_posinf fires above).
+        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"sub_x_posinf">>,
+        // Sub(+inf, x) = +inf for x finite — placed AFTER sub_x_neginf
+        // so Sub(+inf, -inf) is correctly +inf (caught by sub_x_neginf
+        // with Var<0>=+inf, returning +inf).
+        rewrite::Rule<mat::Shape<Sub, mat::Exactly<CanonPosInf>, mat::Var<0>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"sub_posinf_x">>,
+        // Sub(-inf, x) = -inf for x finite.
+        rewrite::Rule<mat::Shape<Sub, mat::Exactly<CanonNegInf>, mat::Var<0>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"sub_neginf_x">>,
         rewrite::Rule<mat::Shape<Sub,
                                  mat::Exactly<CanonRatZero>,
                                  mat::Shape<Ln, mat::Var<0>>>,
