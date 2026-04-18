@@ -400,19 +400,45 @@ inline constexpr bool DistinctIdentityAbsorber_v =
 
 // ---------- NegationEncodingConsistent<Theory> ----------
 // If the theory declares a `NegationEncoding<Form, InverseOp>`, the
-// audit verifies there exists *some* rule under `ProgramFor<InverseOp>`
-// — i.e., InverseOp is known to the theory. A stricter check that the
-// specific inverse law `InverseOp(Form(x), x) -> 0` exists is deferred;
-// it requires structural match on non-linear rules which the current
-// `ClassifyRule` vocabulary doesn't distinguish.
+// audit verifies (1) InverseOp has a ProgramFor and (2) ProgramFor
+// <InverseOp> contains an InverseCancel-classified rule — i.e., the
+// theory has an explicit inverse-law rule (InverseOp(x, Form(x)) -> 0
+// or equivalent). The ClassifyRule extension
+// classify_inverse_cancel_enc_left recognizes the encoding-form
+// pattern.
+//
+// Does NOT check the double-negation rule (Form(Form(x)) -> x) —
+// that's theory-specific to where Form's op lives; a stricter audit
+// could walk that op's ProgramFor looking for the specific match
+// pattern.
 
 namespace detail {
+
+template <class Op> struct is_inverse_cancel_with_op {
+    template <class C> struct pred : std::false_type {};
+    template <class Inner, class Side, class Seed>
+    struct pred<classification::InverseCancel<Op, Inner, Side, Seed>> : std::true_type {};
+};
 
 template <class Theory, bool HasEnc> struct neg_consistent_impl : std::true_type {};
 template <class Theory>
 struct neg_consistent_impl<Theory, true> {
     using inv_op = typename Theory::NegationEncoding::inverse_op;
-    static constexpr bool value = has_program_for<Theory, inv_op>::value;
+
+    // (1) InverseOp has a ProgramFor.
+    static constexpr bool has_inv_op_program = has_program_for<Theory, inv_op>::value;
+
+    // (2) ProgramFor<InverseOp> has an InverseCancel rule whose outer
+    // operator is InverseOp itself (inner may be the Form's op or any
+    // unary inverse).
+    using inv_classes = classifications_for_op_t<Theory, inv_op>;
+    template <class C>
+    using has_inverse_cancel =
+        typename is_inverse_cancel_with_op<inv_op>::template pred<C>;
+    static constexpr bool has_inverse_law =
+        any_is<has_inverse_cancel, inv_classes>::value;
+
+    static constexpr bool value = has_inv_op_program && has_inverse_law;
 };
 
 }  // namespace detail

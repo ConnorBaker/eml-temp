@@ -158,6 +158,20 @@ struct classify_inverse_cancel_right<
     using type = classification::InverseCancel<Op, Inv, classification::RightSide, Seed>;
 };
 
+// InverseCancel via encoding form: Shape<Op, Var<0>, Shape<EncOp, Exactly<EncSeed>, Var<0>>>
+// -> Return<Canonical<IdSeed>>. For theories with a NegationEncoding
+// declaration like Negation<Sub(0, x), Add>, the inverse-law rule looks
+// like Add(x, Sub(0, x)) -> 0 (non-linear match). Classify as
+// InverseCancel<Op, EncOp, LeftSide, IdSeed>.
+template <class M, class A> struct classify_inverse_cancel_enc_left { };
+template <class Op, class EncOp, class EncSeed, class IdSeed>
+struct classify_inverse_cancel_enc_left<
+    mat::Shape<Op, mat::Var<0>,
+               mat::Shape<EncOp, mat::Exactly<EncSeed>, mat::Var<0>>>,
+    act::Return<exp::Canonical<IdSeed>>> {
+    using type = classification::InverseCancel<Op, EncOp, classification::LeftSide, IdSeed>;
+};
+
 // InversePair: Shape<Outer, Shape<Inner, Var<0>>> -> Return<Ref<0>>
 // (e.g., recip_recip: Recip(Recip(x)) -> x).
 template <class M, class A> struct classify_inverse_pair { };
@@ -240,13 +254,14 @@ struct structural_classify {
     using s4  = first_with_type<classify_absorb_left<M, A>,                s3>;
     using s5  = first_with_type<classify_homomorphism_outward<M, A>,       s4>;
     using s6  = first_with_type<classify_homomorphism_inward<M, A>,        s5>;
-    using s7  = first_with_type<classify_inverse_cancel_right<M, A>,       s6>;
-    using s8  = first_with_type<classify_inverse_cancel_left<M, A>,        s7>;
-    using s9  = first_with_type<classify_inverse_pair<M, A>,               s8>;
-    using s10 = first_with_type<classify_self_result<M, A>,                s9>;
-    using s11 = first_with_type<classify_identity_right<M, A>,             s10>;
-    using s12 = first_with_type<classify_identity_left<M, A>,              s11>;
-    using type = typename s12::type;
+    using s7  = first_with_type<classify_inverse_cancel_enc_left<M, A>,    s6>;
+    using s8  = first_with_type<classify_inverse_cancel_right<M, A>,       s7>;
+    using s9  = first_with_type<classify_inverse_cancel_left<M, A>,        s8>;
+    using s10 = first_with_type<classify_inverse_pair<M, A>,               s9>;
+    using s11 = first_with_type<classify_self_result<M, A>,                s10>;
+    using s12 = first_with_type<classify_identity_right<M, A>,             s11>;
+    using s13 = first_with_type<classify_identity_left<M, A>,              s12>;
+    using type = typename s13::type;
 };
 
 }  // namespace detail

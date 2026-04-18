@@ -204,6 +204,17 @@ struct EmlTheory::ProgramFor<Sub> {
         rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<0>>,
                       act::Return<act::Canonical<CanonRatZero>>,
                       met::Tag<"sub_self">>,
+        // Double-negation: Sub(0, Sub(0, x)) -> x. 1-step shortcut for
+        // the 2-step path sub_x_sub_zero_y + add_identity. Placed
+        // before sub_x_sub_zero_y (which would match first otherwise).
+        // Required by strict NegationEncodingConsistent audit.
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Exactly<CanonRatZero>,
+                                 mat::Shape<Sub,
+                                            mat::Exactly<CanonRatZero>,
+                                            mat::Var<0>>>,
+                      act::Return<act::Ref<0>>,
+                      met::Tag<"sub_zero_sub_zero_x">>,
         rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonRatZero>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"sub_x_zero">>,
@@ -287,6 +298,19 @@ struct EmlTheory::ProgramFor<Add> {
         rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonRatZero>, mat::Var<0>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"add_identity">>,
+        // Inverse law: Add(x, Sub(0, x)) -> 0. 1-step shortcut for the
+        // 2-step path add_neg_right + sub_self. Non-linear match: both
+        // Var<0>s must bind to the same Expr. Placed before
+        // add_neg_right (which would match and return Sub(x, x) via
+        // Normalize). Required by strict NegationEncodingConsistent
+        // audit.
+        rewrite::Rule<mat::Shape<Add,
+                                 mat::Var<0>,
+                                 mat::Shape<Sub,
+                                            mat::Exactly<CanonRatZero>,
+                                            mat::Var<0>>>,
+                      act::Return<act::Canonical<CanonRatZero>>,
+                      met::Tag<"add_inverse">>,
         // Add(Sub(0, X), y) -> Sub(y, X). Two-form to cover both
         // commutative canonicalizations of Add's children — whether
         // Sub(0,X) ends up at position 0 or position 1 depends on
