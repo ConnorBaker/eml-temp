@@ -23,15 +23,26 @@
 
 namespace backend::gpu::eml {
 
-// TerminalEmit<Op>: fallback used when no declarative rule fires. Invokes
-// the Case specialization for (Op, ChildKinds...) — the residual runtime
-// behavior that hasn't yet been lifted into the theory's DSL.
+// TerminalEmit<Op>: fallback used when no declarative rule fires. Per
+// DESIGN step 6 (retire hand-coded Cases), the fallback is a direct
+// intern_for<Op>(s, children...) — every simplification is now a
+// declarative theory rule, so the only residual work at Terminal time
+// is "intern the node as written." If a framework rule is missing
+// for some (Op, Ks...) combination that previously had hand-coded
+// special logic, this path will produce a wrong canonical form
+// (intern the Build node rather than the simplified value).
 template <class Op>
 struct TerminalEmit {
-    template <class... Ks>
+    template <class A>
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, const ChildExprs<Ks...>& cs) {
-        return RuntimeDispatch<Op, Ks...>::run(s, cs);
+    static Decision run(backend::gpu::State* s, const ChildExprs<A>& cs) {
+        return done(backend::gpu::intern_unary<Op>(s, cs[0].idx()));
+    }
+
+    template <class A, class B>
+    [[nodiscard]] __forceinline__ __device__
+    static Decision run(backend::gpu::State* s, const ChildExprs<A, B>& cs) {
+        return done(backend::gpu::intern_binary<Op>(s, cs[0], cs[1]));
     }
 };
 
