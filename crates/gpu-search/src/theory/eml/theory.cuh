@@ -87,10 +87,74 @@ using AddUndefPropagation =
                       met::Tag<"add_undef_propagation">>>;
 
 // Mul
+//
+// Infinity rules fire after UndefPropagation and before the
+// finite-domain-scoped rules. Under semantic kind-priority canon
+// (commit 3e7f909), commutative Mul puts infinity kinds first, so
+// patterns match "Exactly<CanonInf>" at pos 0 only. The zero-Inf
+// rules precede the RatNegative/RatPositive sign rules, which
+// precede the Var<0> fallback for non-Rat compounds.
 template <>
 struct EmlTheory::ProgramFor<Mul> {
     using type = rewrite::Seq<
         MulUndefPropagation,
+        // Inf × Inf: same sign → PosInf, different → NegInf.
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Exactly<CanonNegInf>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"mul_neginf_neginf">>,
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"mul_neginf_posinf">>,
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonPosInf>,
+                                 mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"mul_posinf_posinf">>,
+        // Inf × 0 → Undef (indeterminate form).
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Exactly<CanonRatZero>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"mul_neginf_zero">>,
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonPosInf>,
+                                 mat::Exactly<CanonRatZero>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"mul_posinf_zero">>,
+        // Inf × Rat with known sign — Rat negative flips Inf's sign.
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Satisfies<1, pred::RatNegative>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"mul_neginf_ratneg">>,
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonNegInf>,
+                                 mat::Satisfies<1, pred::RatPositive>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"mul_neginf_ratpos">>,
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonPosInf>,
+                                 mat::Satisfies<1, pred::RatNegative>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"mul_posinf_ratneg">>,
+        rewrite::Rule<mat::Shape<Mul,
+                                 mat::Exactly<CanonPosInf>,
+                                 mat::Satisfies<1, pred::RatPositive>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"mul_posinf_ratpos">>,
+        // Inf × anything-else (Var/compound, assumed positive per EML
+        // convention). Follows the hand-coded MulCase behavior: non-Rat
+        // non-Inf operands treated as positive for sign propagation.
+        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonNegInf>, mat::Var<0>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"mul_neginf_x">>,
+        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonPosInf>, mat::Var<0>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"mul_posinf_x">>,
         rewrite::Rule<mat::Shape<Mul, RatVar<0>, RatVar<1>>,
                       act::Return<act::Compute<comp::RatMul, act::Ref<0>, act::Ref<1>>>,
                       met::Tag<"mul_rat_rat">>,
