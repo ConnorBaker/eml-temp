@@ -76,4 +76,26 @@ struct CircularHomomorphism {
         "homomorphism rule both exist for the same (Outer, Inner, Wrap).");
 };
 
+template <class Prim, class Property>
+struct ComputePrimitiveMalformed {
+    static_assert(sizeof(Prim) == 0,
+        "COMPUTE PRIMITIVE ERROR: a declared property is structurally "
+        "incompatible with the primitive's input_kinds / output_kind.");
+};
+
+template <class Prim, class TestCase>
+struct ComputeTestVectorFailed {
+    static_assert(sizeof(Prim) == 0,
+        "COMPUTE TEST ERROR: the primitive's `apply` returned a value "
+        "that disagrees with the declared property for this test vector. "
+        "See Prim and TestCase in the trace for specifics.");
+};
+
+template <class Plan1, class Plan2>
+struct DuplicatePlansInSupportedShapes {
+    static_assert(sizeof(Plan1) == 0,
+        "PLAN DUPLICATION ERROR: SupportedShapes contains two CallTree "
+        "entries whose Plans are structurally identical.");
+};
+
 }  // namespace rewrite::errors

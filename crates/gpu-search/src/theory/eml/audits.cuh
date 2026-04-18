@@ -13,23 +13,65 @@
 
 namespace theory::eml {
 
+// Each audit here is double-asserted: once on `::value` (human-readable
+// pass/fail), once on `std::is_same_v<diagnostic, void>` which, on
+// failure, surfaces the specific named error type (rewrite::errors::X)
+// in NVCC's compile trace per DESIGN Part VIII's grep-friendly
+// diagnostics.
+
 static_assert(rewrite::TheoryExhaustiveFor<EmlTheory::Sig, EmlTheory>::value,
               "Every op in EmlTheory::Sig must have a ProgramFor specialization.");
+static_assert(std::is_same_v<
+    typename rewrite::TheoryExhaustiveFor<EmlTheory::Sig, EmlTheory>::diagnostic,
+    void>, "See errors::MissingProgramFor in the compile trace");
+
 static_assert(rewrite::NoConflictingRules<EmlTheory, EmlTheory::Sig>::value,
               "No two rules may conflict under equivalent normalized match + overlapping scope.");
+static_assert(std::is_same_v<
+    typename rewrite::NoConflictingRules<EmlTheory, EmlTheory::Sig>::diagnostic,
+    void>, "See errors::ConflictingRules in the compile trace");
+
 static_assert(rewrite::NegationEncodingConsistent<EmlTheory>::value,
               "Negation encoding must have a consistent inverse-law rule.");
+static_assert(std::is_same_v<
+    typename rewrite::NegationEncodingConsistent<EmlTheory>::diagnostic,
+    void>, "See errors::NegationEncodingInverseLawMissing in the compile trace");
 
 static_assert(rewrite::CommutativeMonoid<EmlTheory, Mul>::value);
+static_assert(std::is_same_v<
+    typename rewrite::CommutativeMonoid<EmlTheory, Mul>::diagnostic,
+    void>, "See errors::MissingIdentity<_, Mul, _> in the compile trace");
 static_assert(rewrite::CommutativeMonoid<EmlTheory, Add>::value);
+static_assert(std::is_same_v<
+    typename rewrite::CommutativeMonoid<EmlTheory, Add>::diagnostic,
+    void>, "See errors::MissingIdentity<_, Add, _> in the compile trace");
+
 static_assert(rewrite::AbelianGroup<EmlTheory, Mul>::value);
+static_assert(std::is_same_v<
+    typename rewrite::AbelianGroup<EmlTheory, Mul>::diagnostic,
+    void>, "See errors::MissingInverseCancel<_, Mul> in the compile trace");
 static_assert(rewrite::AbelianGroup<EmlTheory, Add>::value);
+static_assert(std::is_same_v<
+    typename rewrite::AbelianGroup<EmlTheory, Add>::diagnostic,
+    void>, "See errors::MissingInverseCancel<_, Add> in the compile trace");
+
 static_assert(rewrite::DistinctIdentityAbsorber<EmlTheory, Mul>::value);
+static_assert(std::is_same_v<
+    typename rewrite::DistinctIdentityAbsorber<EmlTheory, Mul>::diagnostic,
+    void>, "See errors::IdentityAbsorberCollision<_, Mul, _> in the compile trace");
+
 static_assert(rewrite::NoCircularHomomorphisms<EmlTheory>::value);
+static_assert(std::is_same_v<
+    typename rewrite::NoCircularHomomorphisms<EmlTheory>::diagnostic,
+    void>, "See errors::CircularHomomorphism in the compile trace");
 
 static_assert(rewrite::BackendCoversTheory_v<
                   backend::gpu::eml::EmlBackend, EmlTheory, EmlTheory::Sig>,
               "Backend must cover every shape used by the theory's rules.");
+static_assert(std::is_same_v<
+    typename rewrite::BackendCoversTheory<
+        backend::gpu::eml::EmlBackend, EmlTheory, EmlTheory::Sig>::diagnostic,
+    void>, "See errors::BackendDoesNotSupportShape in the compile trace");
 
 // SupportedShapes must not contain structural duplicates. Catches
 // accidental hand-spec + metaprogram collisions that would bloat the

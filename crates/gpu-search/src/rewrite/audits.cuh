@@ -74,9 +74,27 @@ struct backend_covers_ops<Theory, Supported, std::tuple<Op, Rest...>> {
 }  // namespace detail
 
 // Every op in Sig has a `ProgramFor<Op>` specialization on `Theory`.
+//
+// Diagnostic: when the audit fails, `diagnostic` is
+// `errors::MissingProgramFor<Op>` for the FIRST Op missing a
+// ProgramFor; when it passes, `diagnostic` is `void`. Consumers can
+// static_assert on `std::is_same_v<diagnostic, void>` to surface the
+// specific missing Op in NVCC's template trace.
 template <class Sig, class Theory>
 struct TheoryExhaustiveFor {
     static constexpr bool value = detail::all_ops_have_program<Theory, typename Sig::ops>::value;
+
+private:
+    template <class OpsTuple> struct find_missing { using type = void; };
+    template <class Op, class... Rest>
+    struct find_missing<std::tuple<Op, Rest...>> {
+        using type = std::conditional_t<
+            detail::has_program_for<Theory, Op>::value,
+            typename find_missing<std::tuple<Rest...>>::type,
+            errors::MissingProgramFor<Op>>;
+    };
+public:
+    using diagnostic = typename find_missing<typename Sig::ops>::type;
 };
 
 // Backend's SupportedShapes covers every shape used by every rule in
@@ -85,6 +103,32 @@ template <class Backend, class Theory, class Sig>
 struct BackendCoversTheory {
     static constexpr bool value = detail::backend_covers_ops<
         Theory, typename Backend::SupportedShapes, typename Sig::ops>::value;
+
+private:
+    // Walk ops/shapes; at the first uncovered shape, emit
+    // errors::BackendDoesNotSupportShape<Op, void, MissingShape>.
+    // The middle Rule template arg is void — this audit doesn't
+    // pinpoint which rule produced the uncovered shape (would
+    // require threading rule identity through CollectShapes_t).
+    template <class Ops> struct find_missing { using type = void; };
+    template <class Op, class... Rest>
+    struct find_missing<std::tuple<Op, Rest...>> {
+        using shapes = CollectShapes_t<CanonicalProgramFor_t<Theory, Op>>;
+        template <class ShapesTup> struct first_uncovered { using type = void; };
+        template <class S, class... Ss>
+        struct first_uncovered<std::tuple<S, Ss...>> {
+            using type = std::conditional_t<
+                detail::tuple_contains_v<S, typename Backend::SupportedShapes>,
+                typename first_uncovered<std::tuple<Ss...>>::type,
+                errors::BackendDoesNotSupportShape<Op, void, S>>;
+        };
+        using this_op = typename first_uncovered<shapes>::type;
+        using type = std::conditional_t<std::is_same_v<this_op, void>,
+            typename find_missing<std::tuple<Rest...>>::type,
+            this_op>;
+    };
+public:
+    using diagnostic = typename find_missing<typename Sig::ops>::type;
 };
 
 template <class Backend, class Theory, class Sig>
@@ -325,6 +369,41 @@ template <class Theory, class Sig>
 struct NoConflictingRules {
     static constexpr bool value =
         detail::no_conflicts_across_ops<Theory, typename Sig::ops>::value;
+
+private:
+    // Walk ops/records; at the first conflict, emit
+    // errors::ConflictingRules<Op, Record1, Record2>.
+    template <class OpsTuple> struct find_conflict { using type = void; };
+    template <class Op, class... Rest>
+    struct find_conflict<std::tuple<Op, Rest...>> {
+        using program = CanonicalProgramFor_t<Theory, Op>;
+        using records = typename detail::collect_rule_records<
+            Theory, program, rewrite::domain::AnyDomain>::type;
+        template <class Tup> struct pair_conflict_in { using type = void; };
+        template <class Head, class... Tail>
+        struct pair_conflict_in<std::tuple<Head, Tail...>> {
+            template <class Rec> struct find_partner { using type = void; };
+            template <class P1, class... Ps>
+            struct find_partner<std::tuple<P1, Ps...>> {
+                using type = std::conditional_t<
+                    detail::records_conflict<Head, P1>::value,
+                    errors::ConflictingRules<Op, Head, P1>,
+                    typename find_partner<std::tuple<Ps...>>::type>;
+            };
+            using head_result = typename find_partner<std::tuple<Tail...>>::type;
+            using type = std::conditional_t<
+                std::is_same_v<head_result, void>,
+                typename pair_conflict_in<std::tuple<Tail...>>::type,
+                head_result>;
+        };
+        using this_op_result = typename pair_conflict_in<records>::type;
+        using type = std::conditional_t<
+            std::is_same_v<this_op_result, void>,
+            typename find_conflict<std::tuple<Rest...>>::type,
+            this_op_result>;
+    };
+public:
+    using diagnostic = typename find_conflict<typename Sig::ops>::type;
 };
 
 template <class Theory, class Sig>
@@ -345,6 +424,8 @@ private:
     using pred = typename detail::is_identity_of<Op>::template pred<C>;
 public:
     static constexpr bool value = detail::any_is<pred, classes>::value;
+    using diagnostic = std::conditional_t<value, void,
+        errors::MissingIdentity<Theory, Op, classification::LeftSide>>;
 };
 
 template <class Theory, class Op>
@@ -370,6 +451,8 @@ private:
         && std::is_same_v<detail::neg_inverse_op_t<Theory>, Op>;
 public:
     static constexpr bool value = cm && (direct_inv || via_neg_enc);
+    using diagnostic = std::conditional_t<value, void,
+        errors::MissingInverseCancel<Theory, Op>>;
 };
 
 template <class Theory, class Op>
@@ -392,6 +475,8 @@ public:
         std::is_same_v<id_seed, void>
         || std::is_same_v<abs_seed, void>
         || !std::is_same_v<id_seed, abs_seed>;
+    using diagnostic = std::conditional_t<value, void,
+        errors::IdentityAbsorberCollision<Theory, Op, id_seed>>;
 };
 
 template <class Theory, class Op>
@@ -501,6 +586,8 @@ template <class Theory>
 struct NegationEncodingConsistent {
     static constexpr bool value = detail::neg_consistent_impl<
         Theory, detail::has_neg_encoding<Theory>::value>::value;
+    using diagnostic = std::conditional_t<value, void,
+        errors::NegationEncodingInverseLawMissing<Theory>>;
 };
 
 template <class Theory>
@@ -850,9 +937,28 @@ template <class Theory>
 struct NoCircularHomomorphisms {
 private:
     using all_classes = detail::classifications_theory_t<Theory, typename Theory::Sig>;
+
+    // Diagnostic walker: for the first Inward hom whose Outward mate
+    // is also present, emit CircularHomomorphism<Outer, Inner, Wrap>.
+    template <class Tup> struct find_cycle { using type = void; };
+    template <class Head, class... Rest>
+    struct find_cycle<std::tuple<Head, Rest...>> {
+        using type = typename find_cycle<std::tuple<Rest...>>::type;
+    };
+    template <class O, class I, class W, class... Rest>
+    struct find_cycle<
+        std::tuple<classification::Homomorphism<O, I, W, classification::Inward>, Rest...>>
+    {
+        static constexpr bool has_outward =
+            detail::contains_hom<O, I, W, classification::Outward, all_classes>::value;
+        using type = std::conditional_t<has_outward,
+            errors::CircularHomomorphism<O, I, W>,
+            typename find_cycle<std::tuple<Rest...>>::type>;
+    };
 public:
     static constexpr bool value =
         detail::no_circular_impl<all_classes, all_classes>::value;
+    using diagnostic = typename find_cycle<all_classes>::type;
 };
 
 template <class Theory>
