@@ -1,0 +1,71 @@
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Deserialize)]
+struct SurveyArtifacts {
+    models: BTreeMap<String, StoredCostModel>,
+}
+
+#[derive(Deserialize)]
+struct StoredCostModel {
+    default: u32,
+    entries: BTreeMap<String, u32>,
+}
+
+fn main() {
+    let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    let survey_path = manifest_dir.join("../../survey/cost_models.json");
+    println!("cargo:rerun-if-changed={}", survey_path.display());
+
+    let json = fs::read_to_string(&survey_path).unwrap_or_else(|err| {
+        panic!("failed to read {}: {err}", survey_path.display());
+    });
+    let artifacts: SurveyArtifacts = serde_json::from_str(&json).unwrap_or_else(|err| {
+        panic!("failed to parse {}: {err}", survey_path.display());
+    });
+
+    let mut generated = String::new();
+    for model_name in ["uniform", "cpu", "gpu_f64", "gpu_f32_fast"] {
+        let model = artifacts.models.get(model_name).unwrap_or_else(|| {
+            panic!(
+                "model `{model_name}` missing from {}",
+                survey_path.display()
+            );
+        });
+        let ident = model_ident(model_name);
+        writeln!(
+            &mut generated,
+            "pub const {ident}_DEFAULT: u32 = {};",
+            model.default
+        )
+        .unwrap();
+        writeln!(
+            &mut generated,
+            "pub const {ident}_ENTRIES: &[(&str, u32)] = &["
+        )
+        .unwrap();
+        for (name, cost) in &model.entries {
+            writeln!(&mut generated, "    ({name:?}, {cost}),").unwrap();
+        }
+        writeln!(&mut generated, "];\n").unwrap();
+    }
+
+    let out_path =
+        PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("cost_models_generated.rs");
+    fs::write(&out_path, generated).unwrap_or_else(|err| {
+        panic!("failed to write {}: {err}", out_path.display());
+    });
+}
+
+fn model_ident(name: &str) -> String {
+    name.chars()
+        .map(|ch| match ch {
+            'a'..='z' => ch.to_ascii_uppercase(),
+            'A'..='Z' | '0'..='9' => ch,
+            _ => '_',
+        })
+        .collect()
+}

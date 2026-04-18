@@ -38,11 +38,14 @@ The `generate` command caches results in `reductions.csv`. Existing entries
 are preserved; only missing targets are searched. To force a full re-search,
 delete `reductions.csv` first.
 
-## Survey scripts
+## Survey regeneration
 
 ```
-nix develop --command -- bash survey/cpu/measure.sh          # CPU (writes survey/cpu/results.csv)
-nix develop .#cuda --command -- bash survey/gpu/measure.sh   # GPU (writes survey/gpu/results.csv)
+nix develop --command -- cargo run --release -p rewrite-tools -- survey \
+    --target cpu --out survey/cost_models.json
+
+nix develop .#cuda --command -- cargo run --release -p rewrite-tools -- survey \
+    --target gpu --gpu-arch sm_89 --out survey/cost_models.json
 ```
 
 ## Profiling and benchmarking
@@ -359,7 +362,7 @@ github.com/VA00/SymbolicRegressionPackage:
 - `bases/eml/rules.egg` — EML-specific lowering (Sub(Exp,Log)↔EML)
 - `bases/eml/layers/` — layer files for smoke testing (NOT used by reduce pipeline)
 - `bases/experimental/` — prototypes (Lift stratification, delayed union) + FINDINGS.md
-- `survey/` — CPU/GPU measurement scripts and data
+- `survey/` — normalized JSON cost-model artifact and survey metadata
 - `flake.nix` — Nix dev environment (cargo, rustc, gcc, valgrind, qcachegrind)
 
 ### Layers (in `bases/eml/layers/`)

@@ -2,6 +2,7 @@
 
 mod reduce;
 mod smoke;
+mod survey;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -56,6 +57,18 @@ enum Commands {
         #[arg(short, long)]
         targets: Option<String>,
     },
+    /// Regenerate normalized survey artifacts for cost models.
+    Survey {
+        /// Which survey target(s) to regenerate
+        #[arg(long, value_enum, default_value_t = survey::SurveyTarget::All)]
+        target: survey::SurveyTarget,
+        /// Output JSON artifact
+        #[arg(long, default_value = "survey/cost_models.json")]
+        out: String,
+        /// CUDA architecture to pass to nvcc when surveying the GPU
+        #[arg(long, default_value = "sm_89")]
+        gpu_arch: String,
+    },
 }
 
 pub fn run_egglog(program: &str) -> Result<(EGraph, Vec<String>)> {
@@ -86,5 +99,10 @@ fn main() -> Result<()> {
             reduce::cmd_reduce(base.as_ref(), &cost_model, rules, expr.as_deref())
         }
         Commands::Smoke { layer, targets } => smoke::cmd_smoke(layer, targets.as_deref()),
+        Commands::Survey {
+            target,
+            out,
+            gpu_arch,
+        } => survey::cmd_survey(*target, out, gpu_arch),
     }
 }

@@ -460,6 +460,8 @@ dependencies = [
  "egglog",
  "gungraun",
  "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -946,6 +948,8 @@ dependencies = [
  "egglog",
  "expr-dag",
  "mimalloc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

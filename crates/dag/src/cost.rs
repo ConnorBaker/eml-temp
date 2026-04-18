@@ -5,6 +5,10 @@
 
 use std::collections::HashMap;
 
+mod generated {
+    include!(concat!(env!("OUT_DIR"), "/cost_models_generated.rs"));
+}
+
 /// Maps constructor names to costs.
 pub struct CostModel {
     costs: HashMap<String, u32>,
@@ -28,133 +32,37 @@ impl CostModel {
         self.costs.get(name).copied().unwrap_or(self.default)
     }
 
+    fn from_generated(default: u32, entries: &[(&str, u32)]) -> Self {
+        let mut model = Self::new(default);
+        for &(name, cost) in entries {
+            model.set(name, cost);
+        }
+        model
+    }
+
     /// Uniform cost model: every constructor costs 1.
     /// Use for mathematical simplification (fewest nodes).
     pub fn uniform() -> Self {
-        let mut m = Self::new(1);
-        m.set("Lift", 0); // Lift is transparent coercion
-        m
+        Self::from_generated(generated::UNIFORM_DEFAULT, generated::UNIFORM_ENTRIES)
     }
 
-    /// CPU instruction cost model from survey data (survey/cpu/results.csv).
-    /// Costs approximate the effective x86-64 instruction count.
+    /// CPU instruction cost model generated from survey/cost_models.json.
     pub fn cpu_instructions() -> Self {
-        let mut m = Self::new(1);
-        // Constants and variables are free
-        m.set("One", 0);
-        m.set("Var", 0);
-        m.set("Num", 0);
-        m.set("E", 0);
-        m.set("PI", 0);
-        // Hardware arithmetic (1-2 instructions)
-        m.set("Add", 2);
-        m.set("Sub", 2);
-        m.set("Mul", 2);
-        m.set("Div", 2);
-        m.set("Neg", 2);
-        m.set("Fabs", 2);
-        // Hardware special
-        m.set("Sqrt", 6);
-        m.set("Fma", 2);
-        // Software transcendental (glibc FMA-optimized, f64)
-        m.set("Exp", 136);
-        m.set("Log", 157);
-        m.set("Exp2", 42);
-        m.set("Log2", 161);
-        m.set("Expm1", 278);
-        m.set("Log1p", 219);
-        m.set("Sin", 462);
-        m.set("Cos", 467);
-        m.set("Tan", 487);
-        m.set("Arcsin", 468);
-        m.set("Arccos", 469);
-        m.set("Arctan", 236);
-        m.set("Atan2", 647);
-        m.set("Sinh", 127);
-        m.set("Cosh", 36);
-        m.set("Tanh", 110);
-        m.set("Arcsinh", 102);
-        m.set("Arccosh", 15);
-        m.set("Arctanh", 76);
-        m.set("Pow", 454);
-        m.set("Cbrt", 102);
-        m.set("Erf", 372);
-        m.set("Erfc", 407);
-        // Library calls without survey data
-        m.set("Fmin", 23);
-        m.set("Fmax", 23);
-        m.set("Copysign", 2);
-        m.set("Remainder", 25);
-        m.set("Lift", 0);
-        m
+        Self::from_generated(generated::CPU_DEFAULT, generated::CPU_ENTRIES)
     }
 
-    /// GPU PTX instruction cost model (f64, from survey/gpu/results.csv).
+    /// GPU PTX instruction cost model (f64) generated from survey/cost_models.json.
     pub fn gpu_f64_instructions() -> Self {
-        let mut m = Self::new(1);
-        m.set("One", 0);
-        m.set("Var", 0);
-        m.set("Num", 0);
-        m.set("E", 0);
-        m.set("PI", 0);
-        m.set("Add", 5);
-        m.set("Sub", 5);
-        m.set("Mul", 5);
-        m.set("Div", 5);
-        m.set("Neg", 4);
-        m.set("Fabs", 4);
-        m.set("Sqrt", 4);
-        m.set("Fma", 6);
-        m.set("Exp", 62);
-        m.set("Log", 83);
-        m.set("Exp2", 64);
-        m.set("Log2", 86);
-        m.set("Expm1", 69);
-        m.set("Log1p", 116);
-        m.set("Sin", 61);
-        m.set("Cos", 62);
-        m.set("Tan", 84);
-        m.set("Arcsin", 99);
-        m.set("Arccos", 117);
-        m.set("Arctan", 65);
-        m.set("Atan2", 97);
-        m.set("Sinh", 93);
-        m.set("Cosh", 60);
-        m.set("Tanh", 87);
-        m.set("Arcsinh", 230);
-        m.set("Arccosh", 221);
-        m.set("Arctanh", 128);
-        m.set("Pow", 98);
-        m.set("Cbrt", 61);
-        m.set("Erf", 99);
-        m.set("Erfc", 147);
-        m.set("Fmin", 5);
-        m.set("Fmax", 5);
-        m.set("Lift", 0);
-        m
+        Self::from_generated(generated::GPU_F64_DEFAULT, generated::GPU_F64_ENTRIES)
     }
 
-    /// GPU PTX instruction cost model (f32, SFU fast-math).
+    /// GPU PTX instruction cost model (f32, SFU fast-math) generated from
+    /// survey/cost_models.json.
     pub fn gpu_f32_fast() -> Self {
-        let mut m = Self::new(1);
-        m.set("One", 0);
-        m.set("Var", 0);
-        m.set("Num", 0);
-        m.set("Add", 5);
-        m.set("Sub", 5);
-        m.set("Mul", 5);
-        m.set("Div", 5);
-        m.set("Neg", 4);
-        m.set("Sqrt", 4);
-        m.set("Fma", 6);
-        m.set("Exp", 5);
-        m.set("Log", 5);
-        m.set("Sin", 4);
-        m.set("Cos", 4);
-        m.set("Tan", 6);
-        m.set("Pow", 7);
-        m.set("Lift", 0);
-        m
+        Self::from_generated(
+            generated::GPU_F32_FAST_DEFAULT,
+            generated::GPU_F32_FAST_ENTRIES,
+        )
     }
 
     /// Generate the egglog datatype declaration with these costs.
