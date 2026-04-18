@@ -138,8 +138,8 @@ struct canonical_plan<backend::gpu::eml::RawSubLnLn> {
     using type = backend::gpu::eml::PlanSubLnLn;
 };
 
-// canonical_plan<RawRecipMul> intentionally not specialized —
-// PlanRecipMul is a demonstration of CarrySaved, not a wired Shape.
+// canonical_plan<RawRecipMul> intentionally not specialized while the
+// recip_mul rule is disabled. See theory/eml/theory.cuh.
 
 }  // namespace rewrite
 

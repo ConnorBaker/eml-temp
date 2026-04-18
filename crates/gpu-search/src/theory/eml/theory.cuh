@@ -169,13 +169,12 @@ struct EmlTheory::ProgramFor<Exp> {
 };
 
 // Recip
-// NOTE: recip_mul disabled. Even with the plan::Stage CarrySaved
-// extension (threading r_a through a new frame), the framework path
-// appears to produce different normal forms vs. the hand-coded
-// RecipCase<Mul> path under deep-search conditions — mul K=17 drops
-// from 8 hits to 0 when this rule is enabled. Root cause under
-// investigation; sub_ln_ln/add_ln_ln canonical plans work fine.
-// See project_framework_gap_closure.md for CPS framework details.
+// NOTE: recip_mul DISABLED pending investigation. The CarrySaved CPS
+// infrastructure is in place (see supported_shapes.cuh's PlanRecipMul
+// and plan.cuh's Stage<...CarrySaved>). sub_ln_ln / add_ln_ln work
+// correctly via CPS; recip_mul regresses mul K=17 from 8 hits to 0
+// hits despite semantic equivalence in minimal traces. See task #25
+// in the task system for the investigation scope.
 template <>
 struct EmlTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
