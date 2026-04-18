@@ -12,7 +12,7 @@ namespace theory::eml {
 
 static_assert(rewrite::TheoryExhaustiveFor<EmlTheory::Sig, EmlTheory>::value,
               "Every op in EmlTheory::Sig must have a ProgramFor specialization.");
-static_assert(rewrite::NoConflictingRules<EmlTheory>::value,
+static_assert(rewrite::NoConflictingRules<EmlTheory, EmlTheory::Sig>::value,
               "No two rules may conflict under equivalent normalized match + overlapping scope.");
 static_assert(rewrite::NegationEncodingConsistent<EmlTheory>::value,
               "Negation encoding must have a consistent inverse-law rule.");
