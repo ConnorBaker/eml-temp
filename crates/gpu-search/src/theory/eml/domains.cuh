@@ -10,35 +10,7 @@
 #include <type_traits>
 
 #include "../../syntax/eml/kinds.cuh"
-
-namespace rewrite::domain {
-
-// Forward declarations of the library's domain primitives. The real
-// definitions live in `rewrite/`, but the EML theory only needs to
-// specialize `Intersect`, so the trait shell is duplicated here.
-struct AnyDomain   { using tag = AnyDomain; template <class A, class K> static constexpr bool covers = true; };
-struct NeverDomain { using tag = NeverDomain; template <class A, class K> static constexpr bool covers = false; };
-
-template <class D1, class D2> struct Conjunction {
-    using tag = Conjunction;
-    template <class A, class K>
-    static constexpr bool covers =
-        D1::template covers<A, K> && D2::template covers<A, K>;
-};
-
-template <class D1, class D2> struct Intersect { using type = Conjunction<D1, D2>; };
-template <class D> struct Intersect<AnyDomain, D>    { using type = D; };
-template <class D> struct Intersect<D, AnyDomain>    { using type = D; };
-template <class D> struct Intersect<NeverDomain, D>  { using type = NeverDomain; };
-template <class D> struct Intersect<D, NeverDomain>  { using type = NeverDomain; };
-template <class D> struct Intersect<D, D>            { using type = D; };
-
-template <class D1, class D2> using Intersect_t = typename Intersect<D1, D2>::type;
-template <class D> inline constexpr bool is_empty_v = std::is_same_v<D, NeverDomain>;
-template <class S1, class S2>
-inline constexpr bool Overlaps_v = !is_empty_v<Intersect_t<S1, S2>>;
-
-}  // namespace rewrite::domain
+#include "../../rewrite/domain.cuh"
 
 namespace theory::eml::domain {
 

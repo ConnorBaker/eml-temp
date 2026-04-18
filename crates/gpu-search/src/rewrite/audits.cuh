@@ -26,6 +26,7 @@
 #include "classify.cuh"
 #include "normalize.cuh"
 #include "errors.cuh"
+#include "domain.cuh"
 
 namespace rewrite {
 
@@ -216,49 +217,86 @@ using neg_inverse_op_t = typename neg_inverse_op<Theory>::type;
 
 }  // namespace detail
 
-// ---------- NoConflictingRules ----------
-// Validates that within each operator's canonical program, no two
-// distinct rules carry the same Match pattern. Identical patterns on
-// sibling rules always conflict — the first-match Seq dispatch would
-// make the second unreachable.
+// ---------- Rule records with scope + classification ----------
+//
+// `RuleRecord<Match, Scope, Class>` carries the triple NoConflictingRules
+// needs to check. `collect_rule_records<Program, Scope>` walks the
+// Program, accumulating the enclosing scope at each Scoped<D, Inner>
+// descent (via `Intersect_t`), and emits one record per Rule leaf.
+// Guarded<G, Inner> is transparent (Guards are runtime predicates, not
+// scope).
 
 namespace detail {
 
-template <class P> struct collect_matches { using type = std::tuple<>; };
-
-template <class M, class A, class Me>
-struct collect_matches<Rule<M, A, Me>> { using type = std::tuple<M>; };
-
-template <class Op>
-struct collect_matches<Terminal<Op>> { using type = std::tuple<>; };
-
-template <class D, class Inner>
-struct collect_matches<Scoped<D, Inner>> : collect_matches<Inner> {};
-
-template <class G, class Inner>
-struct collect_matches<Guarded<G, Inner>> : collect_matches<Inner> {};
-
-template <class... Rs>
-struct collect_matches<Seq<Rs...>> {
-    using type = decltype(std::tuple_cat(
-        std::declval<typename collect_matches<Rs>::type>()...));
+template <class M, class Scope, class Class>
+struct RuleRecord {
+    using match          = M;
+    using scope          = Scope;
+    using classification = Class;
 };
 
-template <class T, class Tuple> struct count_in;
-template <class T> struct count_in<T, std::tuple<>> : std::integral_constant<size_t, 0> {};
-template <class T, class Head, class... Tail>
-struct count_in<T, std::tuple<Head, Tail...>>
-    : std::integral_constant<size_t,
-        (std::is_same_v<T, Head> ? 1 : 0)
-        + count_in<T, std::tuple<Tail...>>::value> {};
+template <class Theory, class Program, class Scope>
+struct collect_rule_records { using type = std::tuple<>; };
 
-template <class Tuple> struct has_duplicates;
-template <> struct has_duplicates<std::tuple<>> : std::false_type {};
-template <class Head, class... Tail>
-struct has_duplicates<std::tuple<Head, Tail...>>
+template <class Theory, class M, class A, class Me, class Scope>
+struct collect_rule_records<Theory, Rule<M, A, Me>, Scope> {
+    using type = std::tuple<
+        RuleRecord<M, Scope, ClassifyRule_t<Theory, Rule<M, A, Me>>>>;
+};
+
+template <class Theory, class Op, class Scope>
+struct collect_rule_records<Theory, Terminal<Op>, Scope> {
+    using type = std::tuple<>;
+};
+
+template <class Theory, class D, class Inner, class Scope>
+struct collect_rule_records<Theory, Scoped<D, Inner>, Scope>
+    : collect_rule_records<Theory, Inner, rewrite::domain::Intersect_t<Scope, D>> {};
+
+template <class Theory, class G, class Inner, class Scope>
+struct collect_rule_records<Theory, Guarded<G, Inner>, Scope>
+    : collect_rule_records<Theory, Inner, Scope> {};
+
+template <class Theory, class... Rs, class Scope>
+struct collect_rule_records<Theory, Seq<Rs...>, Scope> {
+    using type = decltype(std::tuple_cat(
+        std::declval<
+            typename collect_rule_records<Theory, Rs, Scope>::type>()...));
+};
+
+// ---------- Conflict check ----------
+//
+// Two records conflict when:
+//   1. Same normalized Match (structural equality),
+//   2. Overlapping scopes (Intersect_t != NeverDomain),
+//   3. Different classifications.
+// Matching-but-compatible classifications (same tag) are intentional
+// — e.g., two identical-match rules that both classify as Identity
+// would be a harmless duplicate, not a conflict.
+
+template <class R1, class R2> struct records_conflict {
+    static constexpr bool value =
+        std::is_same_v<typename R1::match, typename R2::match>
+        && rewrite::domain::Overlaps_v<typename R1::scope, typename R2::scope>
+        && !std::is_same_v<typename R1::classification, typename R2::classification>;
+};
+
+template <class R, class Tuple> struct any_conflict_with;
+template <class R>
+struct any_conflict_with<R, std::tuple<>> : std::false_type {};
+template <class R, class Head, class... Tail>
+struct any_conflict_with<R, std::tuple<Head, Tail...>>
     : std::bool_constant<
-        (count_in<Head, std::tuple<Tail...>>::value > 0)
-        || has_duplicates<std::tuple<Tail...>>::value> {};
+        records_conflict<R, Head>::value
+        || any_conflict_with<R, std::tuple<Tail...>>::value> {};
+
+template <class Tuple> struct any_pair_conflicts;
+template <> struct any_pair_conflicts<std::tuple<>> : std::false_type {};
+template <class Head, class... Tail>
+struct any_pair_conflicts<std::tuple<Head, Tail...>>
+    : std::bool_constant<
+        any_conflict_with<Head, std::tuple<Tail...>>::value
+        || any_pair_conflicts<std::tuple<Tail...>>::value> {};
 
 template <class Theory, class OpsTuple> struct no_conflicts_across_ops;
 template <class Theory>
@@ -266,14 +304,23 @@ struct no_conflicts_across_ops<Theory, std::tuple<>> : std::true_type {};
 template <class Theory, class Op, class... Rest>
 struct no_conflicts_across_ops<Theory, std::tuple<Op, Rest...>> {
     using program = CanonicalProgramFor_t<Theory, Op>;
-    using matches = typename collect_matches<program>::type;
+    using records = typename collect_rule_records<
+        Theory, program, rewrite::domain::AnyDomain>::type;
     static constexpr bool value =
-        !has_duplicates<matches>::value &&
+        !any_pair_conflicts<records>::value &&
         no_conflicts_across_ops<Theory, std::tuple<Rest...>>::value;
 };
 
 }  // namespace detail
 
+// NoConflictingRules: per DESIGN §"NoConflictingRules precision"
+// (lines 2460-2488). Two rules conflict iff their normalized matches
+// are structurally equal, their scopes overlap, and their
+// classifications differ. Under the semantic child-ordering
+// commitment (Part II), commutative operators canonicalize child
+// order at intern time, so "Mul(1, x)" and "Mul(x, 1)" collapse to
+// equal matches and this audit catches any classification
+// disagreement.
 template <class Theory, class Sig>
 struct NoConflictingRules {
     static constexpr bool value =
