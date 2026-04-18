@@ -13,12 +13,12 @@
 #include "../../../flat_pool_machine.cuh"
 #include "../../../theory/eml/seeds.cuh"
 #include "../../../theory/eml/theory.cuh"
+#include "../../../term_rewrite_dispatch.cuh"
 #include "../hylo.cuh"
 #include "alg.cuh"
 #include "rewrite_logic.cuh"
 #include "match_eval.cuh"
 #include "lower.cuh"
-#include "runtime_dispatch.cuh"
 #include "supported_shapes.cuh"
 
 namespace backend::gpu::eml {
@@ -68,7 +68,6 @@ struct EmlBackend {
     using TerminalEmit = backend::gpu::eml::TerminalEmit<Op>;
 
     using SupportedShapes = backend::gpu::eml::SupportedShapes;
-    using Konts           = backend::gpu::eml::Konts;
 };
 
 // ---------- Per-(Op, ChildKinds) dispatch via InterpretForRuntime ----------
@@ -209,13 +208,35 @@ struct AlgRecipEntry {
     }
 };
 
+struct AlgLnEntry {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(backend::gpu::State* s,
+                          syntax::eml::Expr a, syntax::eml::Expr b) {
+        syntax::eml::Expr target = (b == backend::gpu::EXPR_EMPTY)
+            ? backend::gpu::unary_child(*s, a.template as<syntax::eml::Ln>())
+            : a;
+        return visit_expr(target, detail_dispatch::DispatchUnOp<syntax::eml::Ln>{s});
+    }
+};
+
+struct AlgExpEntry {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(backend::gpu::State* s,
+                          syntax::eml::Expr a, syntax::eml::Expr b) {
+        syntax::eml::Expr target = (b == backend::gpu::EXPR_EMPTY)
+            ? backend::gpu::unary_child(*s, a.template as<syntax::eml::Exp>())
+            : a;
+        return visit_expr(target, detail_dispatch::DispatchUnOp<syntax::eml::Exp>{s});
+    }
+};
+
 template <class AlgTag> struct entry_handler_for;
 template <> struct entry_handler_for<AlgMul>   { using type = AlgMulEntry;   };
 template <> struct entry_handler_for<AlgSub>   { using type = AlgSubEntry;   };
 template <> struct entry_handler_for<AlgAdd>   { using type = AlgAddEntry;   };
 template <> struct entry_handler_for<AlgRecip> { using type = AlgRecipEntry; };
-template <> struct entry_handler_for<AlgLn>    { using type = AlgLnHandler;  };
-template <> struct entry_handler_for<AlgExp>   { using type = AlgExpHandler; };
+template <> struct entry_handler_for<AlgLn>    { using type = AlgLnEntry;    };
+template <> struct entry_handler_for<AlgExp>   { using type = AlgExpEntry;   };
 
 struct AlgDispatchEntry {
     template <class Head, class... Tail>

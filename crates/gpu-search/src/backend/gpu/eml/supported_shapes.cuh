@@ -534,22 +534,15 @@ using SupportedShapes = std::tuple<
         typename derive::build_to_plan<RawSubSubZeroYC>::type>
 >;
 
-// ---------- Unified Kont registry ----------
+// ---------- Kont registry ----------
 //
-// `Konts` (declared in rewrite_logic.cuh) holds the hand-coded Kont
-// types the residual Cases use. `SynthesizedKonts` holds TreeKont
-// instances enumerated from the theory's CallTree plans.
-// `AllKonts` concatenates them for the runtime kont-dispatch, putting
-// hand-coded Konts at the low indices so `kont_index_v<K>` defined
-// against Konts (hand-coded) and `all_kont_index_v<K>` defined
-// against AllKonts agree for hand-coded K.
+// With the hand-coded Cases retired (#35), all Konts are synthesized
+// TreeKont instances enumerated from the theory's CallTree plans.
+// `AllKonts` is just `SynthesizedKonts` — no more prefix of
+// hand-coded entries.
 
-using SynthesizedKonts =
+using AllKonts =
     typename backend::gpu::CollectKontsFromShapes<SupportedShapes>::type;
-
-using AllKonts = decltype(std::tuple_cat(
-    std::declval<Konts>(),
-    std::declval<SynthesizedKonts>()));
 
 template <class K>
 inline constexpr uint8_t all_kont_index_v =
@@ -558,16 +551,13 @@ inline constexpr uint8_t all_kont_index_v =
 static_assert(std::tuple_size_v<AllKonts> <= 256,
               "AllKonts registry exceeds uint8_t index range; widen Decision::cont");
 
-// The hand-coded `kont_index_v` in rewrite_logic.cuh is defined against
-// `Konts` (a prefix of AllKonts). For hand-coded K, both agree.
-
-// Generic KontDispatch over the unified tuple. Replaces the per-basis
-// hand-coded KontDispatch; invokes `K::handle<Decision, SavedFrame,
-// AllKonts>(s, result, frame)` via the generic trampoline.
+// Generic KontDispatch over the unified tuple. Invokes
+// `K::handle<Decision, SavedFrame, AllKonts>(s, result, frame)` via
+// the generic trampoline.
 struct KontDispatch {
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(State* s, uint8_t idx, syntax::eml::Expr result,
-                        const SavedFrame& frame) {
+    static Decision run(backend::gpu::State* s, uint8_t idx,
+                        syntax::eml::Expr result, const SavedFrame& frame) {
         return backend::gpu::detail::kont_dispatch_impl<
             0, AllKonts, Decision, SavedFrame>::run(s, idx, result, frame);
     }
