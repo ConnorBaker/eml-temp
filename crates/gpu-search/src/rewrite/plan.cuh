@@ -75,7 +75,26 @@ template <class... Elems> struct BuildArgs {};
 // next AlgRecip on that node triggers `recip_recip` → b, yielding
 // r_b = b instead of r_b = Recip(b)). With BuildOp=Identity the
 // combine forwards the single BArg's resolved Expr directly.
+//
+// Semantic equivalence contract: for an Op whose alg has NO
+// wrap-unwrap rule on pre-built Op nodes (no rule like
+// `Op(Op(x)) -> x`), `Stage<Alg, H, S, Identity, BArgs<Result>, CS>`
+// followed by `Tail<AlgFor<Op>, Result, ()>` is runtime-equivalent
+// to `Stage<Alg, H, S, Op, BArgs<Result>, CS>` followed by the same
+// Tail. Theories declare which Ops are unsafe via
+// `has_unwrap_rule<Op>`; the metaprogram consults this to decide
+// whether to emit Op or Identity. For EML only Recip has an unwrap
+// rule (recip_recip).
 struct Identity {};
+
+// Customization point: does the theory have a wrap-unwrap rule
+// (e.g., `Op(Op(x)) -> x`, `Ln(Exp(x)) -> x`) whose LHS matches a
+// pre-built Op node built during a plan stage's combine? If true,
+// use Identity BuildOp instead of Op to prevent the alg from
+// auto-unwrapping. Defaults to false (safe for most ops).
+template <class Op> struct has_unwrap_rule : std::false_type {};
+template <class Op>
+inline constexpr bool has_unwrap_rule_v = has_unwrap_rule<Op>::value;
 
 // Trait: does resolving this HeadExpr produce a pre-built node (one
 // interned by `intern_for<Op>`) vs. a raw binding value?
