@@ -112,6 +112,28 @@ struct EmlTheory::ProgramFor<Sub> {
                       act::Return<act::Ref<0>>,
                       met::Tag<"sub_x_zero">>,
         rewrite::Rule<mat::Shape<Sub,
+                                 mat::Exactly<CanonRatZero>,
+                                 mat::Shape<Ln, mat::Var<0>>>,
+                      act::Normalize<exp::Build<Ln,
+                          exp::Build<Recip, act::Ref<0>>>>,
+                      met::Tag<"sub_zero_ln">>,
+        // Sub(x, Sub(0, y)) -> Add(x, y). Fires BEFORE the non-linear
+        // sub_cancel rule below so Sub(0, Sub(0, Var<0>)) matches this
+        // (x = 0, y = Var<0>) and doesn't accidentally cancel.
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Var<0>,
+                                 mat::Shape<Sub,
+                                            mat::Exactly<CanonRatZero>,
+                                            mat::Var<1>>>,
+                      act::Normalize<exp::Build<Add, act::Ref<0>, act::Ref<1>>>,
+                      met::Tag<"sub_x_sub_zero_y">>,
+        // Sub(x, Sub(x, y)) -> y (non-linear: both Var<0>s must match).
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Var<0>,
+                                 mat::Shape<Sub, mat::Var<0>, mat::Var<1>>>,
+                      act::Return<act::Ref<1>>,
+                      met::Tag<"sub_x_sub_x_y">>,
+        rewrite::Rule<mat::Shape<Sub,
                                  mat::Shape<Ln, mat::Var<0>>,
                                  mat::Shape<Ln, mat::Var<1>>>,
                       act::Normalize<exp::Build<Ln,

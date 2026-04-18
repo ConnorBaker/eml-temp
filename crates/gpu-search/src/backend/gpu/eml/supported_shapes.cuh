@@ -63,6 +63,10 @@ using RawRecipMul =
         exp::Build<syntax::eml::Recip, exp::Ref<0>>,
         exp::Build<syntax::eml::Recip, exp::Ref<1>>>;
 
+using RawSubZeroLn =
+    exp::Build<syntax::eml::Ln,
+        exp::Build<syntax::eml::Recip, exp::Ref<0>>>;
+
 // ---------- Canonical plan::Seq forms ----------
 
 // PlanAddLnLn: Rule Add(Ln a, Ln b) -> Ln(Mul(a, b)).
@@ -126,6 +130,23 @@ using PlanRecipMul = pl::Seq<
     pl::Tail<AlgMul, pl::Result, std::tuple<>>
 >;
 
+// PlanSubZeroLn: Rule Sub(0, Ln a) -> Ln(Recip a). Migrates the
+// hand-coded SubCase<Rat 0, Ln> path into a declarative framework
+// rule.
+//   s0: CALL AlgRecip(Slot<0>=a) → r_a. combine forwards r_a raw
+//       (Identity) so Tail's AlgLn sees it directly.
+//   Tail: AlgLn simplifies sym_ln(r_a) — if r_a has kind Recip,
+//         LnCase<Recip> interns Ln(Recip(a)); if r_a is Exp-shaped,
+//         LnCase<Exp> unwraps; etc.
+using PlanSubZeroLn = pl::Seq<
+    pl::Stage<AlgRecip,
+              pl::Slot<0>,
+              std::tuple<>,
+              pl::Identity,
+              pl::BuildArgs<pl::Result>>,
+    pl::Tail<AlgLn, pl::Result, std::tuple<>>
+>;
+
 }  // namespace backend::gpu::eml
 
 // ---------- canonical_plan specializations (in rewrite:: per DESIGN) ----------
@@ -145,6 +166,11 @@ struct canonical_plan<backend::gpu::eml::RawSubLnLn> {
 template <>
 struct canonical_plan<backend::gpu::eml::RawRecipMul> {
     using type = backend::gpu::eml::PlanRecipMul;
+};
+
+template <>
+struct canonical_plan<backend::gpu::eml::RawSubZeroLn> {
+    using type = backend::gpu::eml::PlanSubZeroLn;
 };
 
 }  // namespace rewrite
@@ -168,7 +194,8 @@ using SupportedShapes = std::tuple<
 
     rewrite::shapes::CallTree<PlanSubLnLn>,
     rewrite::shapes::CallTree<PlanAddLnLn>,
-    rewrite::shapes::CallTree<PlanRecipMul>
+    rewrite::shapes::CallTree<PlanRecipMul>,
+    rewrite::shapes::CallTree<PlanSubZeroLn>
 >;
 
 // ---------- Unified Kont registry ----------
