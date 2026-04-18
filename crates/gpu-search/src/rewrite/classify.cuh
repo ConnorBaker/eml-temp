@@ -222,6 +222,51 @@ struct classify_homomorphism_outward<
     using type = classification::Homomorphism<Outer, Inner, Wrap, classification::Outward>;
 };
 
+// NegationInteraction via Rat-literal-(-1): Shape<Op, RatLit<K, -1>, Var<0>>
+// -> Normalize<Build<NegOp, Canonical<Seed>, Ref<0>>>. Classic for EML:
+// Mul(-1, x) -> Sub(0, x) encodes negation via Sub. The NegOp + Seed
+// pair implicitly names the theory's negation encoding.
+template <class M, class A> struct classify_neg_interaction_lit { };
+template <class OuterOp, class K, int V, class NegOp, class Seed>
+struct classify_neg_interaction_lit<
+    mat::Shape<OuterOp, mat::RatLit<K, V>, mat::Var<0>>,
+    act::Normalize<exp::Build<NegOp, exp::Canonical<Seed>, exp::Ref<0>>>> {
+    using type = classification::NegationInteraction<
+        /* encoding = */ void,
+        OuterOp,
+        rewrite::expr::Build<NegOp, rewrite::expr::Canonical<Seed>, rewrite::expr::Ref<0>>>;
+};
+
+// NegationInteraction via nested-form (LeftSide): Shape<Op, Shape<NegOp,
+// Exactly<Seed>, Var<0>>, Var<1>> -> Normalize<Build<NegOp, Ref<1>, Ref<0>>>.
+// E.g., add_neg_left: Add(Sub(0, x), y) -> Sub(y, x).
+template <class M, class A> struct classify_neg_interaction_left { };
+template <class OuterOp, class NegOp, class Seed>
+struct classify_neg_interaction_left<
+    mat::Shape<OuterOp,
+        mat::Shape<NegOp, mat::Exactly<Seed>, mat::Var<0>>,
+        mat::Var<1>>,
+    act::Normalize<exp::Build<NegOp, exp::Ref<1>, exp::Ref<0>>>> {
+    using type = classification::NegationInteraction<
+        void, OuterOp,
+        rewrite::expr::Build<NegOp, rewrite::expr::Ref<1>, rewrite::expr::Ref<0>>>;
+};
+
+// NegationInteraction via nested-form (RightSide): Shape<Op, Var<0>,
+// Shape<NegOp, Exactly<Seed>, Var<1>>> -> Normalize<Build<NegOp, Ref<0>, Ref<1>>>.
+// E.g., add_neg_right: Add(x, Sub(0, y)) -> Sub(x, y).
+template <class M, class A> struct classify_neg_interaction_right { };
+template <class OuterOp, class NegOp, class Seed>
+struct classify_neg_interaction_right<
+    mat::Shape<OuterOp,
+        mat::Var<0>,
+        mat::Shape<NegOp, mat::Exactly<Seed>, mat::Var<1>>>,
+    act::Normalize<exp::Build<NegOp, exp::Ref<0>, exp::Ref<1>>>> {
+    using type = classification::NegationInteraction<
+        void, OuterOp,
+        rewrite::expr::Build<NegOp, rewrite::expr::Ref<0>, rewrite::expr::Ref<1>>>;
+};
+
 // ---------- classifier selection ----------
 //
 // Chain of lazy fallbacks. `first_with_type<Probe, Fallback>::type` is
@@ -259,9 +304,12 @@ struct structural_classify {
     using s9  = first_with_type<classify_inverse_cancel_left<M, A>,        s8>;
     using s10 = first_with_type<classify_inverse_pair<M, A>,               s9>;
     using s11 = first_with_type<classify_self_result<M, A>,                s10>;
-    using s12 = first_with_type<classify_identity_right<M, A>,             s11>;
-    using s13 = first_with_type<classify_identity_left<M, A>,              s12>;
-    using type = typename s13::type;
+    using s12 = first_with_type<classify_neg_interaction_right<M, A>,      s11>;
+    using s13 = first_with_type<classify_neg_interaction_left<M, A>,       s12>;
+    using s14 = first_with_type<classify_neg_interaction_lit<M, A>,        s13>;
+    using s15 = first_with_type<classify_identity_right<M, A>,             s14>;
+    using s16 = first_with_type<classify_identity_left<M, A>,              s15>;
+    using type = typename s16::type;
 };
 
 }  // namespace detail

@@ -23,6 +23,7 @@
 #include "match.cuh"
 #include "action.cuh"
 #include "expr.cuh"
+#include "domain.cuh"
 
 namespace rewrite {
 
@@ -222,6 +223,15 @@ template <class... Rs>
 struct normalize_structure<Seq<Rs...>> {
     using flat = flatten_seq_t<Seq<normalize_structure_t<Rs>...>>;
     using type = flat;
+};
+
+// Scoped<AnyDomain, Inner>: AnyDomain is the identity scope; drop it
+// per DESIGN's normalization note. Nested Scoped<D, Scoped<AnyDomain,
+// Inner>> collapses to Scoped<D, Inner> via the inner branch firing
+// first.
+template <class Inner>
+struct normalize_structure<Scoped<rewrite::domain::AnyDomain, Inner>> {
+    using type = normalize_structure_t<Inner>;
 };
 
 template <class D, class Inner>
