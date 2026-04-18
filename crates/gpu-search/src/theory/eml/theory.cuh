@@ -365,10 +365,17 @@ struct EmlTheory::ProgramFor<Add> {
                       act::Normalize<exp::Build<Ln,
                           exp::Build<Mul, act::Ref<0>, act::Ref<1>>>>,
                       met::Tag<"add_ln_ln">>,
-        rewrite::Rule<mat::Shape<Add, mat::Var<0>, mat::Var<0>>,
-                      act::Normalize<exp::Build<Mul,
-                          act::Canonical<CanonRatOne>, act::Ref<0>>>,
-                      met::Tag<"add_self">>,
+        // add_self removed (#59) — the rule as previously written was
+        // incorrect: Add(x, x) normalized to Mul(1, x) which reduces
+        // via mul_identity to x, rather than the mathematically
+        // correct 2x. The hand-coded AddCase produced Mul(Rat 2, x)
+        // via intern_rat(2), which stays un-simplified (correct
+        // canonical form). Porting that to a framework rule needs
+        // either (a) a new Canonical<CanonRatTwo> seed or (b) a
+        // RatLit<N> action type. Neither is motivated by current
+        // hit-count needs; Add(x, x) falls through to Terminal
+        // (generic intern — stays as Add(x, x)), which is
+        // semantically safe. See #59 for the investigation.
         rewrite::Terminal<Add>
     >;
 };
