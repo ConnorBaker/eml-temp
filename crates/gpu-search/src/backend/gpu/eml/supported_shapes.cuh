@@ -54,17 +54,14 @@ using RawSubLnLn =
             exp::Ref<0>,
             exp::Build<syntax::eml::Recip, exp::Ref<1>>>>;
 
-// NOTE: RawRecipMul / PlanRecipMul intentionally omitted. The rule
-// `recip_mul` (Recip(Mul(a, b)) -> Mul(Recip(a), Recip(b))) has two
-// non-flat args in its action. DESIGN's CPS model (line 1625-1638)
-// threads only one Expr through the chain via `combined`; there is no
-// mechanism to carry BOTH r_a and r_b across stages. combine can
-// produce a Mul(r_a, Recip_literal(b)) node, but AlgMul's decode does
-// not descend into Recip_literal to simplify it. As a result, edge
-// cases like b=RatOne (where Recip(1)=1 should fire) are missed.
-//
-// Keeping `recip_mul` disabled in the theory until DESIGN adds a
-// multi-non-flat-args CPS extension. See theory/eml/theory.cuh.
+// RawRecipMul + PlanRecipMul retained as a DEMONSTRATION of the
+// plan::Stage CarrySaved extension, but not wired into SupportedShapes
+// because the corresponding theory rule (`recip_mul`) is disabled.
+// See theory/eml/theory.cuh for the gap investigation.
+using RawRecipMul =
+    exp::Build<syntax::eml::Mul,
+        exp::Build<syntax::eml::Recip, exp::Ref<0>>,
+        exp::Build<syntax::eml::Recip, exp::Ref<1>>>;
 
 // ---------- Canonical plan::Seq forms ----------
 
@@ -96,6 +93,35 @@ using PlanSubLnLn = pl::Seq<
     pl::Tail<AlgLn, pl::Result, std::tuple<>>
 >;
 
+// PlanRecipMul: Rule Recip(Mul a b) -> Mul(Recip a)(Recip b).
+// Outer Mul has two non-flat args. We extend DESIGN's CPS with the
+// optional `CarrySaved` stage field (6th template param) to thread r_a
+// across a second AlgRecip stage:
+//   s0: CALL AlgRecip(Slot<0>=a). Save Slot<1>=b. combine produces
+//       Recip_literal(SavedRef<0>=b) as the next head (for s1's
+//       AlgRecip to re-simplify). CarrySaved=<Result> carries r_a
+//       into new_frame.slots[0].
+//   s1: HeadExpr=Result (=Recip_literal(b)). AlgRecip decodes and
+//       simplifies → r_b. Saved=<> (nothing from bindings — none
+//       available at Kont-time). combine builds Mul(SavedRef<0>=r_a,
+//       Result=r_b) interned, forwarded to Tail. CarrySaved=<> (no
+//       further carry).
+//   Tail: AlgMul decodes the Mul node and simplifies.
+using PlanRecipMul = pl::Seq<
+    pl::Stage<AlgRecip,
+              pl::Slot<0>,
+              std::tuple<pl::Slot<1>>,
+              syntax::eml::Recip,
+              pl::BuildArgs<pl::SavedRef<0>>,
+              std::tuple<pl::Result>>,
+    pl::Stage<AlgRecip,
+              pl::Result,
+              std::tuple<>,
+              syntax::eml::Mul,
+              pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
+    pl::Tail<AlgMul, pl::Result, std::tuple<>>
+>;
+
 }  // namespace backend::gpu::eml
 
 // ---------- canonical_plan specializations (in rewrite:: per DESIGN) ----------
@@ -111,6 +137,9 @@ template <>
 struct canonical_plan<backend::gpu::eml::RawSubLnLn> {
     using type = backend::gpu::eml::PlanSubLnLn;
 };
+
+// canonical_plan<RawRecipMul> intentionally not specialized —
+// PlanRecipMul is a demonstration of CarrySaved, not a wired Shape.
 
 }  // namespace rewrite
 

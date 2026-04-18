@@ -158,7 +158,8 @@ struct resolve_barg<rewrite::expr::Build<Op, Cs...>> {
     }
 };
 
-// fill_saved<Saved>: populate a SavedFrame from Bindings.
+// fill_saved<Saved>: populate a SavedFrame from Bindings. Used at
+// CALL-time from Lower::emit.
 template <class Saved> struct fill_saved;
 
 template <class... Slots>
@@ -168,6 +169,26 @@ struct fill_saved<std::tuple<Slots...>> {
     call(SF& frame, const B& b) {
         size_t i = 0;
         ((frame.slots[i++] = b[slot_index_v<Slots>]), ...);
+    }
+};
+
+// fill_carry<CarrySaved>: populate the NEXT stage's SavedFrame at
+// Kont-time from (old frame, result). Used by Stage::carry to thread
+// intermediate results across stages for multi-non-flat-args plans
+// (e.g., PlanRecipMul needs to carry r_a alongside evaluating
+// Recip(b)). Reuses resolve_barg since CarrySaved grammar is the
+// same as BArg (SavedRef<I> | Result | Canonical<Seed>).
+template <class CarrySaved> struct fill_carry;
+
+template <class... Args>
+struct fill_carry<std::tuple<Args...>> {
+    template <class SF>
+    __forceinline__ __device__ static void
+    call(SF& new_frame, syntax::eml::Expr result, const SF& old_frame) {
+        size_t i = 0;
+        ((new_frame.slots[i++] =
+            resolve_barg<Args>::call(
+                static_cast<backend::gpu::State*>(nullptr), result, old_frame)), ...);
     }
 };
 
@@ -196,18 +217,26 @@ template <class Saved> inline constexpr size_t saved_size_v = saved_size<Saved>:
 // ---------- Plan structure ----------
 
 // A Stage is one non-terminal continuation level.
-//   Alg       — algorithm tag the stage CALLs
-//   HeadExpr  — expression to normalize (read from Bindings / forwarded)
-//   Saved     — tuple of Slots saved into SavedFrame for combine
-//   BuildOp   — operator combine builds when the continuation fires
-//   BArgs     — BuildArgs<BArg...> describing positional arguments
-template <class Alg_, class HeadExpr_, class Saved_, class BuildOp_, class BArgs_>
+//   Alg         — algorithm tag the stage CALLs
+//   HeadExpr    — expression to normalize (read from Bindings / forwarded)
+//   Saved       — tuple of Slots saved into SavedFrame for combine
+//   BuildOp     — operator combine builds when the continuation fires
+//   BArgs       — BuildArgs<BArg...> describing positional arguments
+//   CarrySaved  — tuple of (SavedRef<I>|Result|Canonical<Seed>) that
+//                 populate the NEXT stage's SavedFrame at Kont-time.
+//                 Defaults to empty (no carry). Used by multi-non-flat
+//                 plans that need to thread an intermediate result
+//                 across stages (e.g., PlanRecipMul carries r_a while
+//                 evaluating Recip(b)).
+template <class Alg_, class HeadExpr_, class Saved_, class BuildOp_, class BArgs_,
+          class CarrySaved_ = std::tuple<>>
 struct Stage {
-    using alg        = Alg_;
-    using head_expr  = HeadExpr_;
-    using saved      = Saved_;
-    using build_op   = BuildOp_;
-    using build_args = BArgs_;
+    using alg          = Alg_;
+    using head_expr    = HeadExpr_;
+    using saved        = Saved_;
+    using build_op     = BuildOp_;
+    using build_args   = BArgs_;
+    using carry_saved  = CarrySaved_;
 
     template <size_t N, class Bindings>
     [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
@@ -230,6 +259,18 @@ struct Stage {
     combine(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
         return detail::resolve_barg_list<BArgs_>::template intern_into<BuildOp_>(
             s, result, frame);
+    }
+
+    // Populate the next stage's SavedFrame at Kont-time. For stages
+    // with `CarrySaved = std::tuple<>` (the default), this returns an
+    // empty frame — matching DESIGN's baseline single-Expr-through-
+    // combined threading.
+    template <class SF>
+    [[nodiscard]] __forceinline__ __device__ static SF
+    carry(backend::gpu::State*, syntax::eml::Expr result, const SF& old_frame) {
+        SF new_frame{};
+        detail::fill_carry<CarrySaved_>::call(new_frame, result, old_frame);
+        return new_frame;
     }
 };
 
@@ -280,23 +321,30 @@ template <class P> struct plan_is_empty : std::false_type {};
 template <> struct plan_is_empty<Seq<>> : std::true_type {};
 template <class P> inline constexpr bool plan_is_empty_v = plan_is_empty<P>::value;
 
-// max_saved_size<Plan>: largest |Saved| across every Stage/Tail. Used
-// by the backend to size SavedFrameN.
+// max_saved_size<Plan>: largest frame size across every Stage (|Saved|
+// OR |CarrySaved|, whichever is larger per Stage) and every Tail
+// (|Saved|). Used by the backend to size SavedFrameN.
 template <class P> struct max_saved_size;
 template <>
 struct max_saved_size<Seq<>> : std::integral_constant<size_t, 0> {};
-template <class Alg_, class H_, class S_, class BO_, class BA_, class... Rest>
-struct max_saved_size<Seq<Stage<Alg_, H_, S_, BO_, BA_>, Rest...>>
+
+namespace helper {
+template <size_t A, size_t B>
+struct max2 : std::integral_constant<size_t, (A > B ? A : B)> {};
+}
+
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_, class... Rest>
+struct max_saved_size<Seq<Stage<Alg_, H_, S_, BO_, BA_, CS_>, Rest...>>
     : std::integral_constant<size_t,
-        (saved_size_v<S_> > max_saved_size<Seq<Rest...>>::value
-            ? saved_size_v<S_>
-            : max_saved_size<Seq<Rest...>>::value)> {};
+        helper::max2<
+            helper::max2<saved_size_v<S_>, saved_size_v<CS_>>::value,
+            max_saved_size<Seq<Rest...>>::value
+        >::value> {};
+
 template <class Alg_, class H_, class S_, class... Rest>
 struct max_saved_size<Seq<Tail<Alg_, H_, S_>, Rest...>>
     : std::integral_constant<size_t,
-        (saved_size_v<S_> > max_saved_size<Seq<Rest...>>::value
-            ? saved_size_v<S_>
-            : max_saved_size<Seq<Rest...>>::value)> {};
+        helper::max2<saved_size_v<S_>, max_saved_size<Seq<Rest...>>::value>::value> {};
 
 template <class P> inline constexpr size_t max_saved_size_v = max_saved_size<P>::value;
 

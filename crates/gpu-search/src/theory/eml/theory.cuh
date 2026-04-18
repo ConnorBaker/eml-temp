@@ -169,8 +169,13 @@ struct EmlTheory::ProgramFor<Exp> {
 };
 
 // Recip
-// NOTE: recip_mul TEMPORARILY DISABLED for CPS debugging. Re-enable once
-// the framework path is verified correct.
+// NOTE: recip_mul disabled. Even with the plan::Stage CarrySaved
+// extension (threading r_a through a new frame), the framework path
+// appears to produce different normal forms vs. the hand-coded
+// RecipCase<Mul> path under deep-search conditions — mul K=17 drops
+// from 8 hits to 0 when this rule is enabled. Root cause under
+// investigation; sub_ln_ln/add_ln_ln canonical plans work fine.
+// See project_framework_gap_closure.md for CPS framework details.
 template <>
 struct EmlTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<

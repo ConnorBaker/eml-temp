@@ -112,7 +112,8 @@ struct TreeKont {
             using Next = rewrite::plan::detail::plan_head_t<Rest>;
             if constexpr (detail::is_tail_v<Next>) {
                 // Next is a Tail — emit TAIL to its alg; alg's DONE is
-                // the plan's output. No Kont pushed.
+                // the plan's output. No Kont pushed, so carry is
+                // irrelevant.
                 Decision d{};
                 d.kind = Decision::TAIL;
                 d.alg  = backend::gpu::eml::alg_index_v<typename Next::alg>;
@@ -121,12 +122,21 @@ struct TreeKont {
                 return d;
             } else {
                 using NextRest = rewrite::plan::detail::plan_tail_t<Rest>;
+                // Carry intermediate state forward into the next
+                // stage's frame. For stages whose `CarrySaved` is
+                // empty (the default), this produces an empty frame —
+                // matching DESIGN's baseline. Non-empty CarrySaved
+                // (e.g., PlanRecipMul's first stage carrying r_a)
+                // populates the frame so the next stage's combine can
+                // reference the carried state via SavedRef<I>.
+                SF new_frame = Stage::template carry<SF>(s, result, frame);
                 Decision d{};
-                d.kind = Decision::CALL;
-                d.alg  = backend::gpu::eml::alg_index_v<typename Next::alg>;
-                d.cont = index_of_v<TreeKont<Next, NextRest>, KontsTuple>;
-                d.val  = combined;
-                d.arg2 = EXPR_EMPTY;
+                d.kind  = Decision::CALL;
+                d.alg   = backend::gpu::eml::alg_index_v<typename Next::alg>;
+                d.cont  = index_of_v<TreeKont<Next, NextRest>, KontsTuple>;
+                d.val   = combined;
+                d.arg2  = EXPR_EMPTY;
+                d.frame = new_frame;
                 return d;
             }
         }
@@ -166,14 +176,16 @@ struct plan_stage_konts<rewrite::plan::Seq<>, SoFar> {
     using type = SoFar;
 };
 
-// Stage at position 0, with rest = everything after.
-template <class Alg_, class H_, class S_, class BO_, class BA_,
+// Stage at position 0, with rest = everything after. Matches both
+// 5-arg (default CarrySaved) and 6-arg Stage forms via the CS_ template
+// parameter.
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_,
           class... Rest, class SoFar>
 struct plan_stage_konts<
-    rewrite::plan::Seq<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_>, Rest...>,
+    rewrite::plan::Seq<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>, Rest...>,
     SoFar>
 {
-    using this_stage = rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_>;
+    using this_stage = rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>;
     using this_kont  = TreeKont<this_stage, rewrite::plan::Seq<Rest...>>;
     using appended   = decltype(std::tuple_cat(
         std::declval<SoFar>(),
