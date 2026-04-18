@@ -114,6 +114,23 @@ fn main() {
                 "--extra-device-vectorization",
                 "-Xptxas",
                 "--allow-expensive-optimizations=true",
+                // Diagnostics: surface any silent nvcc warning early and
+                // print enough template backtrace to debug deep
+                // metaprogramming. __launch_bounds__ is suppressed because
+                // the batched kernels intentionally leave register/occupancy
+                // tuning to ptxas; re-enable (remove suppression) if those
+                // bounds ever become load-bearing.
+                "-Wreorder",
+                "-Wext-lambda-captures-this",
+                "-Xcompiler",
+                "-Wall,-Wextra",
+                "--display-error-number",
+                "--ftemplate-backtrace-limit",
+                "50",
+                "--ftemplate-depth",
+                "4096",
+                "-diag-suppress",
+                "20238", // __launch_bounds__ missing — intentional
                 "-o",
                 &ptx_path,
                 "src/kernel_rewrite.cu",

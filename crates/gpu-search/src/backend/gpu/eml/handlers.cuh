@@ -12,20 +12,34 @@
 #include "../../../rewrite/interpret_runtime.cuh"
 #include "../../../flat_pool_machine.cuh"
 #include "../../../theory/eml/seeds.cuh"
+#include "../../../theory/eml/theory.cuh"
 #include "../hylo.cuh"
 #include "alg.cuh"
 #include "rewrite_logic.cuh"
 #include "match_eval.cuh"
+#include "lower.cuh"
 #include "runtime_dispatch.cuh"
 #include "supported_shapes.cuh"
 
 namespace backend::gpu::eml {
 
+// TerminalEmit<Op>: fallback used when no declarative rule fires. Invokes
+// the Case specialization for (Op, ChildKinds...) — the residual runtime
+// behavior that hasn't yet been lifted into the theory's DSL.
+template <class Op>
+struct TerminalEmit {
+    template <class... Ks>
+    [[nodiscard]] __forceinline__ __device__
+    static Decision run(backend::gpu::State* s, const ChildExprs<Ks...>& cs) {
+        return RuntimeDispatch<Op, Ks...>::run(s, cs);
+    }
+};
+
 struct EmlBackend {
     using state_t    = backend::gpu::State;
     using decision_t = Decision;
     template <class... Ks> using child_exprs_t = ChildExprs<Ks...>;
-    template <size_t N>    using bindings_t    = ChildExprs<>;  // placeholder
+    template <size_t N>    using bindings_t    = Bindings<N>;
 
     template <class M, class Op, class... Ks>
     using MatchAppliesAt = backend::gpu::eml::MatchAppliesAt<M, Op, Ks...>;
@@ -36,40 +50,190 @@ struct EmlBackend {
     template <class M>
     using MatchValueCheck = backend::gpu::eml::MatchValueCheck<M>;
 
-    template <class Op, class... Ks>
-    using RuntimeDispatch = backend::gpu::eml::RuntimeDispatch<Op, Ks...>;
+    template <class ShapeTag>
+    using Lower = backend::gpu::eml::Lower<ShapeTag>;
+
+    template <class Op>
+    using TerminalEmit = backend::gpu::eml::TerminalEmit<Op>;
 
     using SupportedShapes = backend::gpu::eml::SupportedShapes;
     using Konts           = backend::gpu::eml::Konts;
 };
 
-// ---------- sym_* helpers (search-basis-facing) ----------
+// ---------- Per-(Op, ChildKinds) dispatch via InterpretForRuntime ----------
+
+namespace detail_dispatch {
+
+template <class Op, class A, class B>
+[[nodiscard]] __forceinline__ __device__
+Decision bin_dispatch(backend::gpu::State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
+    ChildExprs<A, B> cs{a, b};
+    using Entry = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory, Op, A, B>;
+    Decision out{};
+    if (Entry::try_fire(s, cs, out)) return out;
+    return TerminalEmit<Op>::run(s, cs);
+}
+
+template <class Op, class A>
+[[nodiscard]] __forceinline__ __device__
+Decision un_dispatch(backend::gpu::State* s, syntax::eml::Expr a) {
+    ChildExprs<A> cs{a};
+    using Entry = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory, Op, A>;
+    Decision out{};
+    if (Entry::try_fire(s, cs, out)) return out;
+    return TerminalEmit<Op>::run(s, cs);
+}
+
+// Visitor that materializes A (and B) at compile time, then dispatches.
+template <class Op, class A>
+struct DispatchBinRight {
+    backend::gpu::State* s;
+    syntax::eml::Expr lhs_e;
+    template <class B>
+    [[nodiscard]] __forceinline__ __device__
+    Decision operator()(syntax::eml::Id<B> rhs_id) const {
+        return bin_dispatch<Op, A, B>(s, lhs_e, rhs_id.erase());
+    }
+};
+
+template <class Op>
+struct DispatchBinOp {
+    backend::gpu::State* s;
+    syntax::eml::Expr rhs;
+    template <class A>
+    [[nodiscard]] __forceinline__ __device__
+    Decision operator()(syntax::eml::Id<A> lhs) const {
+        DispatchBinRight<Op, A> right{s, lhs.erase()};
+        return visit_expr(rhs, right);
+    }
+};
+
+template <class Op>
+struct DispatchUnOp {
+    backend::gpu::State* s;
+    template <class A>
+    [[nodiscard]] __forceinline__ __device__
+    Decision operator()(syntax::eml::Id<A> a) const {
+        return un_dispatch<Op, A>(s, a.erase());
+    }
+};
+
+template <class Op>
+struct DispatchUnExpr {
+    backend::gpu::State* s;
+    template <class A>
+    [[nodiscard]] __forceinline__ __device__
+    syntax::eml::Expr operator()(syntax::eml::Id<A> a) const {
+        auto d = un_dispatch<Op, A>(s, a.erase());
+        return d.val;  // Ln/Exp never TAIL/CALL — always DONE
+    }
+};
+
+}  // namespace detail_dispatch
+
+// ---------- Replacement alg handlers that drive InterpretForRuntime ----------
+
+struct AlgMulEntry {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(backend::gpu::State* s,
+                          syntax::eml::Expr a, syntax::eml::Expr b) {
+        return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Mul>{s, b});
+    }
+};
+
+struct AlgSubEntry {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(backend::gpu::State* s,
+                          syntax::eml::Expr a, syntax::eml::Expr b) {
+        return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Sub>{s, b});
+    }
+};
+
+struct AlgAddEntry {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(backend::gpu::State* s,
+                          syntax::eml::Expr a, syntax::eml::Expr b) {
+        return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Add>{s, b});
+    }
+};
+
+struct AlgRecipEntry {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision apply(backend::gpu::State* s,
+                          syntax::eml::Expr a, syntax::eml::Expr /*b*/) {
+        return visit_expr(a, detail_dispatch::DispatchUnOp<syntax::eml::Recip>{s});
+    }
+};
+
+template <class AlgTag> struct entry_handler_for;
+template <> struct entry_handler_for<AlgMul>   { using type = AlgMulEntry;   };
+template <> struct entry_handler_for<AlgSub>   { using type = AlgSubEntry;   };
+template <> struct entry_handler_for<AlgAdd>   { using type = AlgAddEntry;   };
+template <> struct entry_handler_for<AlgRecip> { using type = AlgRecipEntry; };
+template <> struct entry_handler_for<AlgLn>    { using type = AlgLnHandler;  };
+template <> struct entry_handler_for<AlgExp>   { using type = AlgExpHandler; };
+
+struct AlgDispatchEntry {
+    template <class Head, class... Tail>
+    [[nodiscard]] __forceinline__ __device__
+    static Decision impl(backend::gpu::State* s, uint8_t a,
+                         syntax::eml::Expr x, syntax::eml::Expr y,
+                         std::tuple<Head, Tail...>) {
+        if (a == alg_index_v<Head>) return entry_handler_for<Head>::type::apply(s, x, y);
+        if constexpr (sizeof...(Tail) > 0)
+            return impl(s, a, x, y, std::tuple<Tail...>{});
+        __builtin_unreachable();
+    }
+
+    [[nodiscard]] __forceinline__ __device__
+    static Decision run(backend::gpu::State* s, uint8_t a,
+                        syntax::eml::Expr x, syntax::eml::Expr y) {
+        return impl(s, a, x, y, Algs{});
+    }
+};
+
+// ---------- sym_* helpers ----------
+// sym_mul/sub/add/recip go through hylo + AlgDispatchEntry; sym_ln/exp
+// dispatch directly via InterpretForRuntime (no continuation stack needed).
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_recip(backend::gpu::State* s, syntax::eml::Expr x) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatch, KontDispatch>(
+syntax::eml::Expr sym_recip_eval(backend::gpu::State* s, syntax::eml::Expr x) {
+    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgRecip>, x);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_mul(backend::gpu::State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatch, KontDispatch>(
+syntax::eml::Expr sym_mul_eval(backend::gpu::State* s,
+                               syntax::eml::Expr a, syntax::eml::Expr b) {
+    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgMul>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_sub(backend::gpu::State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatch, KontDispatch>(
+syntax::eml::Expr sym_sub_eval(backend::gpu::State* s,
+                               syntax::eml::Expr a, syntax::eml::Expr b) {
+    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgSub>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_add(backend::gpu::State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatch, KontDispatch>(
+syntax::eml::Expr sym_add_eval(backend::gpu::State* s,
+                               syntax::eml::Expr a, syntax::eml::Expr b) {
+    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgAdd>, a, b);
 }
 
-// ---------- EmlRuntime: the struct the search basis consumes as its runtime ----------
+[[nodiscard]] __forceinline__ __device__
+syntax::eml::Expr sym_ln_eval(backend::gpu::State* s, syntax::eml::Expr x) {
+    return visit_expr(x, detail_dispatch::DispatchUnExpr<syntax::eml::Ln>{s});
+}
+
+[[nodiscard]] __forceinline__ __device__
+syntax::eml::Expr sym_exp_eval(backend::gpu::State* s, syntax::eml::Expr x) {
+    return visit_expr(x, detail_dispatch::DispatchUnExpr<syntax::eml::Exp>{s});
+}
+
+// ---------- EmlRuntime ----------
 
 struct EmlRuntime {
     using state_type = backend::gpu::State;
@@ -88,22 +252,17 @@ struct EmlRuntime {
     static void init(state_type* s) { backend::gpu::init_state(s); }
 
     [[nodiscard]] __forceinline__ __device__
-    static expr_type ln(state_type* s, expr_type x) { return sym_ln(s, x); }
-
+    static expr_type ln(state_type* s, expr_type x)  { return sym_ln_eval(s, x); }
     [[nodiscard]] __forceinline__ __device__
-    static expr_type exp(state_type* s, expr_type x) { return sym_exp(s, x); }
-
+    static expr_type exp(state_type* s, expr_type x) { return sym_exp_eval(s, x); }
     [[nodiscard]] __forceinline__ __device__
-    static expr_type recip(state_type* s, expr_type x) { return sym_recip(s, x); }
-
+    static expr_type recip(state_type* s, expr_type x) { return sym_recip_eval(s, x); }
     [[nodiscard]] __forceinline__ __device__
-    static expr_type sub(state_type* s, expr_type a, expr_type b) { return sym_sub(s, a, b); }
-
+    static expr_type sub(state_type* s, expr_type a, expr_type b) { return sym_sub_eval(s, a, b); }
     [[nodiscard]] __forceinline__ __device__
-    static expr_type add(state_type* s, expr_type a, expr_type b) { return sym_add(s, a, b); }
-
+    static expr_type add(state_type* s, expr_type a, expr_type b) { return sym_add_eval(s, a, b); }
     [[nodiscard]] __forceinline__ __device__
-    static expr_type mul(state_type* s, expr_type a, expr_type b) { return sym_mul(s, a, b); }
+    static expr_type mul(state_type* s, expr_type a, expr_type b) { return sym_mul_eval(s, a, b); }
 };
 
 }  // namespace backend::gpu::eml

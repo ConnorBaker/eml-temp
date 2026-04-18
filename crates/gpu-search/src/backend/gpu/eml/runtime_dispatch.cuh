@@ -1,32 +1,24 @@
 #pragma once
 
-// backend::gpu::eml  — per-(Op, ChildKinds...) runtime dispatch.
-//
-// `RuntimeDispatch<Op, Ks...>::run(state, cs)` produces the Decision the
-// InterpretForRuntime scaffold demands. Internally it dispatches to the
-// per-kind Case specialization defined in `rewrite_logic.cuh`.
+// backend::gpu::eml  — per-(Op, ChildKinds...) runtime dispatch to the
+// hand-coded Case specializations in `rewrite_logic.cuh`. This is the
+// residual behavior invoked by `TerminalEmit<Op>` when the theory's
+// declarative rules do not cover a given kind combination.
 
 #include <type_traits>
 
-#include "../../../rewrite/match.cuh"
 #include "../../../syntax/eml/kinds.cuh"
 #include "../../../syntax/eml/expr.cuh"
 #include "../../../flat_pool_machine.cuh"
 #include "rewrite_logic.cuh"
+#include "match_eval.cuh"  // ChildExprs
 
 namespace backend::gpu::eml {
-
-// ChildExprs aggregate used by InterpretForRuntime.
-template <class... ChildKinds>
-struct ChildExprs {
-    syntax::eml::Expr values[sizeof...(ChildKinds)];
-    __device__ syntax::eml::Expr& operator[](size_t i)       { return values[i]; }
-    __device__ syntax::eml::Expr  operator[](size_t i) const { return values[i]; }
-};
 
 template <class Op, class... ChildKinds>
 struct RuntimeDispatch;
 
+// Binary ops.
 template <class A, class B>
 struct RuntimeDispatch<syntax::eml::Mul, A, B> {
     [[nodiscard]] __forceinline__ __device__
@@ -51,6 +43,7 @@ struct RuntimeDispatch<syntax::eml::Add, A, B> {
     }
 };
 
+// Unary ops.
 template <class A>
 struct RuntimeDispatch<syntax::eml::Recip, A> {
     [[nodiscard]] __forceinline__ __device__

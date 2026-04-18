@@ -1,8 +1,10 @@
 #pragma once
 
-// rewrite::match  — Match AST.
+// rewrite::match  — Match AST + compile-time helpers.
 
 #include <cstdint>
+#include <cstddef>
+#include <tuple>
 #include <type_traits>
 
 namespace rewrite::match {
@@ -51,6 +53,30 @@ template <class T> inline constexpr bool is_same_id_v   = is_same_id<T>::value;
 template <class T> inline constexpr bool is_where_v     = is_where<T>::value;
 template <class T> inline constexpr bool is_satisfies_v = is_satisfies<T>::value;
 
+// bound_var_count<M>::value — one plus the largest N used in Var<N> /
+// Satisfies<N, _> anywhere in the pattern tree. Counts implicit binding:
+// positions bound by Var<N> or Satisfies<N, _> are the "named" positions.
+template <class M> struct bound_var_count : std::integral_constant<size_t, 0> {};
+
+template <int N>
+struct bound_var_count<Var<N>> : std::integral_constant<size_t, N + 1> {};
+
+template <int N, class P>
+struct bound_var_count<Satisfies<N, P>> : std::integral_constant<size_t, N + 1> {};
+
+template <class Op, class... Ps>
+struct bound_var_count<Shape<Op, Ps...>> {
+    static constexpr size_t _max(size_t a, size_t b) { return a > b ? a : b; }
+    static constexpr size_t value = [] {
+        size_t r = 0;
+        ((r = _max(r, bound_var_count<Ps>::value)), ...);
+        return r;
+    }();
+};
+
 }  // namespace detail
+
+template <class M>
+inline constexpr size_t bound_var_count_v = detail::bound_var_count<M>::value;
 
 }  // namespace rewrite::match

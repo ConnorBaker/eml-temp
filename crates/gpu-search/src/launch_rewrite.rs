@@ -107,11 +107,18 @@ pub fn gpu_search_rewrite_at_k(
 
     let stream = ctx.default_stream();
 
-    // Load PTX
-    let ptx = Ptx::from_src(include_str!(concat!(
-        env!("OUT_DIR"),
-        "/kernel_rewrite.ptx"
-    )));
+    // Load PTX — honor KERNEL_PTX env var for rapid iteration
+    // (overrides the compile-time embedded PTX).
+    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX") {
+        let src = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read KERNEL_PTX={path}: {e}"))?;
+        Ptx::from_src(src)
+    } else {
+        Ptx::from_src(include_str!(concat!(
+            env!("OUT_DIR"),
+            "/kernel_rewrite.ptx"
+        )))
+    };
     let module = ctx
         .load_module(ptx)
         .map_err(|e| format!("Failed to load rewrite kernel PTX: {e}"))?;
