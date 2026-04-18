@@ -747,6 +747,45 @@ struct first_measure_violation<Theory, Seq<>> { using found = void; };
 template <class Theory, class Sig>
 inline constexpr bool MeasureConsistency_v = MeasureConsistency<Theory, Sig>::value;
 
+// ---------- NoDuplicateShapes<SupportedShapes> ----------
+// Checks that `SupportedShapes` contains no pair of structurally
+// identical shapes. Catches accidental duplicates (a hand-spec plan +
+// a metaprogram-derived plan that ended up identical) which would
+// inflate the TreeKont registry and the runtime dispatch tables.
+//
+// A semantic-equivalence check (two structurally-different Plans that
+// behave identically at runtime, e.g., Identity BuildOp vs Op
+// BuildOp) is deferred — the static_asserts in supported_shapes.cuh
+// that compare hand-specs to metaprogram output serve the concrete
+// case.
+
+namespace detail {
+
+template <class Seen, class Rest> struct shape_dedupe_check;
+template <class Seen>
+struct shape_dedupe_check<Seen, std::tuple<>> : std::true_type {};
+template <class Seen, class Head, class... Rest>
+struct shape_dedupe_check<Seen, std::tuple<Head, Rest...>> {
+    static constexpr bool head_fresh = !tuple_contains_v<Head, Seen>;
+    static constexpr bool value = head_fresh && shape_dedupe_check<
+        decltype(std::tuple_cat(std::declval<Seen>(),
+                                std::declval<std::tuple<Head>>())),
+        std::tuple<Rest...>>::value;
+};
+
+}  // namespace detail
+
+template <class SupportedShapes> struct NoDuplicateShapes;
+template <class... Shapes>
+struct NoDuplicateShapes<std::tuple<Shapes...>> {
+    static constexpr bool value =
+        detail::shape_dedupe_check<std::tuple<>, std::tuple<Shapes...>>::value;
+};
+
+template <class SupportedShapes>
+inline constexpr bool NoDuplicateShapes_v =
+    NoDuplicateShapes<SupportedShapes>::value;
+
 // ---------- NoCircularHomomorphisms<Theory> ----------
 // Detects (Inward, Outward) classification pairs over the same
 // (Outer, Inner, Wrap) triple — a structural fixed-point cycle, since

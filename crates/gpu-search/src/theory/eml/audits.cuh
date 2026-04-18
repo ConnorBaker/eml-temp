@@ -31,6 +31,13 @@ static_assert(rewrite::BackendCoversTheory_v<
                   backend::gpu::eml::EmlBackend, EmlTheory, EmlTheory::Sig>,
               "Backend must cover every shape used by the theory's rules.");
 
+// SupportedShapes must not contain structural duplicates. Catches
+// accidental hand-spec + metaprogram collisions that would bloat the
+// TreeKont registry.
+static_assert(rewrite::NoDuplicateShapes_v<
+                  backend::gpu::eml::EmlBackend::SupportedShapes>,
+              "SupportedShapes contains a duplicate shape.");
+
 // Each rule's classification-implied reduction measure must be
 // consistent with its (Match, Action) AST node-count delta. Enforces
 // StrictDecrease for Identity / Absorber / SelfResult / InverseCancel /
