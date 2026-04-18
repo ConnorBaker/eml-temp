@@ -38,10 +38,29 @@ namespace rewrite::plan {
 
 // ---------- Placeholder grammar ----------
 //
-// HeadExpr  ::= Slot<N> | Canonical<Seed> | Build<Op, HeadExpr...>
-// Saved     ::= std::tuple<Slot<N>...>
-// BArg      ::= SavedRef<I> | Canonical<Seed> | Result | Build<Op, BArg...>
-// BArgs     ::= BuildArgs<BArg...>
+// Three placeholder types carry different meanings depending on the
+// Stage field that contains them. The library's resolver rejects
+// misuse statically — writing SavedRef<I> in a HeadExpr context or
+// Slot<N> in a BArg context fails to compile (no resolver
+// specialization matches).
+//
+//   Slot<N>       — read bindings[N]. Valid in HeadExpr (which is
+//                   resolved against the CALL-site Bindings) and in
+//                   the Saved tuple (where it names which bindings
+//                   positions to stash at CALL time).
+//   SavedRef<I>   — read frame.slots[I]. Valid in BArgs and
+//                   CarrySaved (where the frame has been populated
+//                   by the previous stage's Saved / prior CarrySaved).
+//   Result        — the prior alg's DONE value (forwarded by the
+//                   trampoline). Valid in BArgs, CarrySaved, and
+//                   HeadExpr (only for non-first stages).
+//
+// Grammar:
+//   HeadExpr   ::= Slot<N> | Result | Canonical<Seed> | Build<Op, HeadExpr...>
+//   Saved      ::= std::tuple<Slot<N>...>
+//   BArg       ::= SavedRef<I> | Result | Canonical<Seed> | Build<Op, BArg...>
+//   BArgs      ::= BuildArgs<BArg...>
+//   CarrySaved ::= std::tuple<(SavedRef<I> | Result | Canonical<Seed>)...>
 
 template <size_t N> struct Slot     {};
 template <size_t I> struct SavedRef {};
