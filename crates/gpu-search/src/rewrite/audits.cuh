@@ -713,6 +713,64 @@ template <class A> struct action_nodes;
 template <class E> struct action_nodes<action::Return<E>>    : expr_nodes<E> {};
 template <class E> struct action_nodes<action::Normalize<E>> : expr_nodes<E> {};
 
+// ---------- Secondary measure: AST depth ----------
+//
+// Tree-depth metric. Leaves have depth 0; Shape/Build/Compute have
+// depth = 1 + max(child depths). Used by PreserveWithSecondary which
+// tolerates equal node counts when depth strictly decreases.
+
+template <class M> struct match_depth : std::integral_constant<size_t, 0> {};
+template <class Op> struct match_depth<match::Shape<Op>>
+    : std::integral_constant<size_t, 1> {};
+template <class Op, class P, class... Ps>
+struct match_depth<match::Shape<Op, P, Ps...>> {
+private:
+    static constexpr size_t _max(size_t a, size_t b) { return a > b ? a : b; }
+    static constexpr size_t child_max = [] {
+        size_t m = match_depth<P>::value;
+        ((m = _max(m, match_depth<Ps>::value)), ...);
+        return m;
+    }();
+public:
+    static constexpr size_t value = 1 + child_max;
+};
+
+template <class E> struct expr_depth : std::integral_constant<size_t, 0> {};
+template <int N>   struct expr_depth<expr::Ref<N>> : std::integral_constant<size_t, 0> {};
+template <class S> struct expr_depth<expr::Canonical<S>> : std::integral_constant<size_t, 0> {};
+template <class Op> struct expr_depth<expr::Build<Op>>
+    : std::integral_constant<size_t, 1> {};
+template <class Op, class C, class... Cs>
+struct expr_depth<expr::Build<Op, C, Cs...>> {
+private:
+    static constexpr size_t _max(size_t a, size_t b) { return a > b ? a : b; }
+    static constexpr size_t child_max = [] {
+        size_t m = expr_depth<C>::value;
+        ((m = _max(m, expr_depth<Cs>::value)), ...);
+        return m;
+    }();
+public:
+    static constexpr size_t value = 1 + child_max;
+};
+template <class F> struct expr_depth<expr::Compute<F>>
+    : std::integral_constant<size_t, 1> {};
+template <class F, class A, class... As>
+struct expr_depth<expr::Compute<F, A, As...>> {
+private:
+    static constexpr size_t _max(size_t a, size_t b) { return a > b ? a : b; }
+    static constexpr size_t child_max = [] {
+        size_t m = expr_depth<A>::value;
+        ((m = _max(m, expr_depth<As>::value)), ...);
+        return m;
+    }();
+public:
+    static constexpr size_t value = 1 + child_max;
+};
+
+template <class A> struct action_depth;
+template <class E> struct action_depth<action::Return<E>>    : expr_depth<E> {};
+template <class E> struct action_depth<action::Normalize<E>> : expr_depth<E> {};
+
 // Apply ExpectedMeasureClass and compare to actual node-count delta.
 template <class Rule_, class Expected> struct rule_measure_ok : std::true_type {};
 
@@ -723,17 +781,25 @@ struct rule_measure_ok<Rule<M, A, Me>, measure::StrictDecrease> {
     static constexpr bool value = a_nodes < m_nodes;
 };
 
-// PreserveWithSecondary: action_nodes <= match_nodes. Secondary
-// measure check (depth, encoding size) deferred.
+// PreserveWithSecondary: primary bound is action_nodes <= match_nodes,
+// AND secondary (tree depth) strictly decreases when primary is equal.
+// For strict primary decrease, secondary can stay equal.
 template <class M, class A, class Me>
 struct rule_measure_ok<Rule<M, A, Me>, measure::PreserveWithSecondary> {
     static constexpr size_t m_nodes = match_nodes<M>::value;
     static constexpr size_t a_nodes = action_nodes<A>::value;
-    static constexpr bool value = a_nodes <= m_nodes;
+    static constexpr size_t m_depth = match_depth<M>::value;
+    static constexpr size_t a_depth = action_depth<A>::value;
+    static constexpr bool primary_ok = a_nodes <= m_nodes;
+    static constexpr bool strict_primary = a_nodes < m_nodes;
+    static constexpr bool secondary_ok = a_depth < m_depth;
+    static constexpr bool value = primary_ok && (strict_primary || secondary_ok);
 };
 
 // PreserveEncoding: action_nodes <= match_nodes. Encoding-cycle check
-// deferred.
+// (non-cyclic through negation encoding) is deferred — checking
+// cyclicity requires NegationEncoding analysis that goes beyond
+// per-rule measure.
 template <class M, class A, class Me>
 struct rule_measure_ok<Rule<M, A, Me>, measure::PreserveEncoding> {
     static constexpr size_t m_nodes = match_nodes<M>::value;
