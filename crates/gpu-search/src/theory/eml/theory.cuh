@@ -192,6 +192,24 @@ struct EmlTheory::ProgramFor<Ln> {
         rewrite::Rule<mat::Shape<Ln, mat::Shape<Exp, mat::Var<0>>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"ln_exp">>,
+        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonUndef>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"ln_undef">>,
+        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonNegInf>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"ln_neginf">>,
+        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"ln_posinf">>,
+        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonRatOne>>,
+                      act::Return<act::Canonical<CanonRatZero>>,
+                      met::Tag<"ln_one">>,
+        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonRatZero>>,
+                      act::Return<act::Canonical<CanonNegInf>>,
+                      met::Tag<"ln_zero">>,
+        rewrite::Rule<mat::Shape<Ln, mat::Satisfies<0, pred::RatNegative>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"ln_rat_negative">>,
         rewrite::Terminal<Ln>
     >;
 };
@@ -203,6 +221,18 @@ struct EmlTheory::ProgramFor<Exp> {
         rewrite::Rule<mat::Shape<Exp, mat::Shape<Ln, mat::Var<0>>>,
                       act::Return<act::Ref<0>>,
                       met::Tag<"exp_ln">>,
+        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonUndef>>,
+                      act::Return<act::Canonical<CanonUndef>>,
+                      met::Tag<"exp_undef">>,
+        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonNegInf>>,
+                      act::Return<act::Canonical<CanonRatZero>>,
+                      met::Tag<"exp_neginf">>,
+        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonPosInf>>,
+                      act::Return<act::Canonical<CanonPosInf>>,
+                      met::Tag<"exp_posinf">>,
+        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonRatZero>>,
+                      act::Return<act::Canonical<CanonRatOne>>,
+                      met::Tag<"exp_zero">>,
         rewrite::Terminal<Exp>
     >;
 };
