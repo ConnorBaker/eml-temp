@@ -20,6 +20,8 @@
 #include "match.cuh"
 #include "action.cuh"
 #include "expr.cuh"
+#include "concepts.cuh"
+#include "signature.cuh"  // IsCommutative trait
 
 namespace rewrite::classification {
 
@@ -62,9 +64,14 @@ namespace exp = rewrite::expr;
 // `structural_classify` consults them in priority order.
 
 // Identity: Shape<Op, Exactly<Seed>, Var<0>> -> Return<Ref<0>>
-// (LeftSide). Covers the canonical form for commutative Ops.
+// (LeftSide). Covers the canonical form for commutative Ops; for
+// non-commutative Ops, left-identity is semantically wrong (e.g.,
+// `Sub(0, x)` ≠ x), so the classifier requires `IsCommutative<Op>`
+// (the library-level trait theories specialize). Non-commutative
+// right-identity lives in classify_identity_right.
 template <class M, class A> struct classify_identity_left { };
 template <class Op, class Seed>
+    requires IsCommutative_v<Op>
 struct classify_identity_left<
     mat::Shape<Op, mat::Exactly<Seed>, mat::Var<0>>,
     act::Return<exp::Ref<0>>> {
@@ -72,7 +79,7 @@ struct classify_identity_left<
 };
 
 // Identity: Shape<Op, Var<0>, Exactly<Seed>> -> Return<Ref<0>>
-// (RightSide). Non-commutative Ops can declare a right identity.
+// (RightSide). Valid for any op — `x ⋄ Seed = x` is a one-sided law.
 template <class M, class A> struct classify_identity_right { };
 template <class Op, class Seed>
 struct classify_identity_right<
@@ -209,11 +216,58 @@ struct classify_homomorphism_inward<
     using type = classification::Homomorphism<Outer, Inner, Wrap, classification::Inward>;
 };
 
+// Distribution (unary outer): Shape<Outer, Shape<Inner, Var<0>, Var<1>>>
+// -> Normalize<Build<Inner, Build<Outer, Ref<0>>, Build<Outer, Ref<1>>>>.
+// Distinct from Homomorphism-Outward by Wrap == Inner (the outer
+// result op equals the inner pattern op). EML example: recip_mul
+// (Recip(Mul(a, b)) -> Mul(Recip(a), Recip(b))).
+template <class M, class A> struct classify_distribution { };
+template <class Outer, class Inner, class InnerArg0, class InnerArg1>
+struct classify_distribution<
+    mat::Shape<Outer, mat::Shape<Inner, mat::Var<0>, mat::Var<1>>>,
+    act::Normalize<exp::Build<Inner,
+        exp::Build<Outer, InnerArg0>,
+        exp::Build<Outer, InnerArg1>>>> {
+    using type = classification::Distribution<Outer, Inner>;
+};
+
+// Distribution (binary outer, left-distributive):
+//   Shape<Outer, Var<0>, Shape<Inner, Var<1>, Var<2>>>
+//   -> Normalize<Build<Inner,
+//          Build<Outer, Ref<0>, Ref<1>>,
+//          Build<Outer, Ref<0>, Ref<2>>>>
+// E.g., Mul(x, Add(y, z)) -> Add(Mul(x, y), Mul(x, z)). Not currently
+// used by EML but listed in the shape vocabulary per DESIGN §622.
+template <class Outer, class Inner>
+struct classify_distribution<
+    mat::Shape<Outer, mat::Var<0>, mat::Shape<Inner, mat::Var<1>, mat::Var<2>>>,
+    act::Normalize<exp::Build<Inner,
+        exp::Build<Outer, exp::Ref<0>, exp::Ref<1>>,
+        exp::Build<Outer, exp::Ref<0>, exp::Ref<2>>>>> {
+    using type = classification::Distribution<Outer, Inner>;
+};
+
+// Distribution (binary outer, right-distributive):
+//   Shape<Outer, Shape<Inner, Var<0>, Var<1>>, Var<2>>
+//   -> Normalize<Build<Inner,
+//          Build<Outer, Ref<0>, Ref<2>>,
+//          Build<Outer, Ref<1>, Ref<2>>>>
+// Mirror of the left case for non-commutative operators.
+template <class Outer, class Inner>
+struct classify_distribution<
+    mat::Shape<Outer, mat::Shape<Inner, mat::Var<0>, mat::Var<1>>, mat::Var<2>>,
+    act::Normalize<exp::Build<Inner,
+        exp::Build<Outer, exp::Ref<0>, exp::Ref<2>>,
+        exp::Build<Outer, exp::Ref<1>, exp::Ref<2>>>>> {
+    using type = classification::Distribution<Outer, Inner>;
+};
+
 // Homomorphism (Outward direction): Shape<Outer, Shape<Inner, Var<0>, Var<1>>>
-// -> Normalize<Build<OuterWrapped, Build<Wrap, Ref<0>>, Build<Wrap, Ref<1>>>>.
-// (e.g., recip_mul: Recip(Mul(a, b)) -> Mul(Recip(a), Recip(b)).)
+// -> Normalize<Build<Wrap, Build<Outer, Ref<0>>, Build<Outer, Ref<1>>>>
+// where Wrap != Inner (distinguishing from Distribution above).
 template <class M, class A> struct classify_homomorphism_outward { };
 template <class Outer, class Inner, class Wrap, class InnerArg0, class InnerArg1>
+    requires (!std::is_same_v<Wrap, Inner>)
 struct classify_homomorphism_outward<
     mat::Shape<Outer, mat::Shape<Inner, mat::Var<0>, mat::Var<1>>>,
     act::Normalize<exp::Build<Wrap,
@@ -222,49 +276,140 @@ struct classify_homomorphism_outward<
     using type = classification::Homomorphism<Outer, Inner, Wrap, classification::Outward>;
 };
 
+// HomomorphismWithInv: Shape<Outer, Shape<Wrap, Var<0>>, Shape<Wrap, Var<1>>>
+// -> Normalize<Build<Wrap, Build<Inner, Ref<0>, Build<InvOp, Ref<1>>>>>.
+// The homomorphism exists only up to an inverse applied to the
+// second operand — EML's Sub(Ln(a), Ln(b)) -> Ln(Mul(a, Recip(b))).
+// Classifies as HomomorphismWithInv<Outer, Inner, Wrap, InvOp>.
+template <class M, class A> struct classify_hom_with_inv { };
+template <class Outer, class Wrap, class Inner, class InvOp>
+struct classify_hom_with_inv<
+    mat::Shape<Outer, mat::Shape<Wrap, mat::Var<0>>, mat::Shape<Wrap, mat::Var<1>>>,
+    act::Normalize<exp::Build<Wrap,
+        exp::Build<Inner, exp::Ref<0>,
+            exp::Build<InvOp, exp::Ref<1>>>>>> {
+    using type = classification::HomomorphismWithInv<Outer, Inner, Wrap, InvOp>;
+};
+
+// Detect whether Theory carries a NegationEncoding. Used by the
+// neg_interaction / neg_compose classifiers both to name the real Enc
+// and — via `has_neg_encoding_v` below — to gate firing at all.
+template <class Theory, class = void> struct theory_neg_encoding { using type = void; };
+template <class Theory>
+struct theory_neg_encoding<Theory,
+    std::void_t<typename Theory::NegationEncoding>> {
+    using type = typename Theory::NegationEncoding;
+};
+template <class Theory>
+using theory_neg_encoding_t = typename theory_neg_encoding<Theory>::type;
+
+template <class Theory>
+inline constexpr bool has_neg_encoding_v =
+    !std::is_same_v<theory_neg_encoding_t<Theory>, void>;
+
+// Extract the encoding's form outer op and declared inverse op. Only
+// well-formed when has_neg_encoding_v<Theory>; the fallback primary
+// returns void so callers can check `is_same_v<..., void>`.
+template <class Theory, bool HasEnc = has_neg_encoding_v<Theory>>
+struct theory_neg_form_op { using type = void; };
+
+template <class Theory>
+struct theory_neg_form_op<Theory, true> {
+private:
+    using Enc = typename Theory::NegationEncoding;
+    template <class F> struct outer_op_of { using type = void; };
+    template <class Op, class... Ps>
+    struct outer_op_of<mat::Shape<Op, Ps...>> { using type = Op; };
+public:
+    using type = typename outer_op_of<typename Enc::form>::type;
+};
+
+template <class Theory>
+using theory_neg_form_op_t = typename theory_neg_form_op<Theory>::type;
+
+template <class Theory, bool HasEnc = has_neg_encoding_v<Theory>>
+struct theory_neg_inverse_op { using type = void; };
+
+template <class Theory>
+struct theory_neg_inverse_op<Theory, true> {
+    using type = typename Theory::NegationEncoding::inverse_op;
+};
+
+template <class Theory>
+using theory_neg_inverse_op_t = typename theory_neg_inverse_op<Theory>::type;
+
 // NegationInteraction via Rat-literal-(-1): Shape<Op, RatLit<K, -1>, Var<0>>
 // -> Normalize<Build<NegOp, Canonical<Seed>, Ref<0>>>. Classic for EML:
-// Mul(-1, x) -> Sub(0, x) encodes negation via Sub. The NegOp + Seed
-// pair implicitly names the theory's negation encoding.
-template <class M, class A> struct classify_neg_interaction_lit { };
-template <class OuterOp, class K, int V, class NegOp, class Seed>
-struct classify_neg_interaction_lit<
+// Mul(-1, x) -> Sub(0, x) encodes negation via Sub. Pinned: NegOp
+// MUST equal the encoding's Form outer op (e.g., Sub for EML) — a rule
+// whose RHS doesn't flow through the declared encoding falls to
+// Rearrangement, preventing structural coincidence from classifying.
+template <class Theory, class M, class A> struct classify_neg_interaction_lit { };
+template <class Theory, class OuterOp, class K, int V, class NegOp, class Seed>
+    requires (has_neg_encoding_v<Theory>
+              && std::is_same_v<NegOp, theory_neg_form_op_t<Theory>>)
+struct classify_neg_interaction_lit<Theory,
     mat::Shape<OuterOp, mat::RatLit<K, V>, mat::Var<0>>,
     act::Normalize<exp::Build<NegOp, exp::Canonical<Seed>, exp::Ref<0>>>> {
     using type = classification::NegationInteraction<
-        /* encoding = */ void,
-        OuterOp,
+        theory_neg_encoding_t<Theory>, OuterOp,
         rewrite::expr::Build<NegOp, rewrite::expr::Canonical<Seed>, rewrite::expr::Ref<0>>>;
 };
 
 // NegationInteraction via nested-form (LeftSide): Shape<Op, Shape<NegOp,
 // Exactly<Seed>, Var<0>>, Var<1>> -> Normalize<Build<NegOp, Ref<1>, Ref<0>>>.
-// E.g., add_neg_left: Add(Sub(0, x), y) -> Sub(y, x).
-template <class M, class A> struct classify_neg_interaction_left { };
-template <class OuterOp, class NegOp, class Seed>
-struct classify_neg_interaction_left<
+// E.g., add_neg_left: Add(Sub(0, x), y) -> Sub(y, x). Pins NegOp to
+// the encoding's Form outer op.
+template <class Theory, class M, class A> struct classify_neg_interaction_left { };
+template <class Theory, class OuterOp, class NegOp, class Seed>
+    requires (has_neg_encoding_v<Theory>
+              && !std::is_same_v<OuterOp, NegOp>
+              && std::is_same_v<NegOp, theory_neg_form_op_t<Theory>>)
+struct classify_neg_interaction_left<Theory,
     mat::Shape<OuterOp,
         mat::Shape<NegOp, mat::Exactly<Seed>, mat::Var<0>>,
         mat::Var<1>>,
     act::Normalize<exp::Build<NegOp, exp::Ref<1>, exp::Ref<0>>>> {
     using type = classification::NegationInteraction<
-        void, OuterOp,
+        theory_neg_encoding_t<Theory>, OuterOp,
         rewrite::expr::Build<NegOp, rewrite::expr::Ref<1>, rewrite::expr::Ref<0>>>;
 };
 
 // NegationInteraction via nested-form (RightSide): Shape<Op, Var<0>,
 // Shape<NegOp, Exactly<Seed>, Var<1>>> -> Normalize<Build<NegOp, Ref<0>, Ref<1>>>.
-// E.g., add_neg_right: Add(x, Sub(0, y)) -> Sub(x, y).
-template <class M, class A> struct classify_neg_interaction_right { };
-template <class OuterOp, class NegOp, class Seed>
-struct classify_neg_interaction_right<
+// E.g., add_neg_right: Add(x, Sub(0, y)) -> Sub(x, y). Constrained so
+// OuterOp != NegOp (NegationCompose case) AND NegOp == encoding's Form
+// outer op.
+template <class Theory, class M, class A> struct classify_neg_interaction_right { };
+template <class Theory, class OuterOp, class NegOp, class Seed>
+    requires (has_neg_encoding_v<Theory>
+              && !std::is_same_v<OuterOp, NegOp>
+              && std::is_same_v<NegOp, theory_neg_form_op_t<Theory>>)
+struct classify_neg_interaction_right<Theory,
     mat::Shape<OuterOp,
         mat::Var<0>,
         mat::Shape<NegOp, mat::Exactly<Seed>, mat::Var<1>>>,
     act::Normalize<exp::Build<NegOp, exp::Ref<0>, exp::Ref<1>>>> {
     using type = classification::NegationInteraction<
-        void, OuterOp,
+        theory_neg_encoding_t<Theory>, OuterOp,
         rewrite::expr::Build<NegOp, rewrite::expr::Ref<0>, rewrite::expr::Ref<1>>>;
+};
+
+// NegationCompose: Shape<Op, Var<0>, Shape<Op, Exactly<Seed>, Var<1>>>
+// -> Normalize<Build<InverseOp, Ref<0>, Ref<1>>>. Pinned: Op ==
+// encoding's Form outer op AND InverseOp == encoding's inverse_op.
+// This forecloses the "structurally-looks-like-NegationCompose but
+// doesn't touch the encoding" case — e.g., a rule with mismatched
+// InverseOp is legitimately Rearrangement, not NegationCompose.
+template <class Theory, class M, class A> struct classify_neg_compose { };
+template <class Theory, class Op, class Seed, class InverseOp>
+    requires (has_neg_encoding_v<Theory>
+              && std::is_same_v<Op, theory_neg_form_op_t<Theory>>
+              && std::is_same_v<InverseOp, theory_neg_inverse_op_t<Theory>>)
+struct classify_neg_compose<Theory,
+    mat::Shape<Op, mat::Var<0>, mat::Shape<Op, mat::Exactly<Seed>, mat::Var<1>>>,
+    act::Normalize<exp::Build<InverseOp, exp::Ref<0>, exp::Ref<1>>>> {
+    using type = classification::NegationCompose<theory_neg_encoding_t<Theory>, Op>;
 };
 
 // ---------- classifier selection ----------
@@ -274,6 +419,24 @@ struct classify_neg_interaction_right<
 // `typename Fallback::type`. Because each Fallback has a `type` alias
 // that itself may be a lazy chain, evaluation is deferred — unlike
 // `std::conditional_t` which eagerly names both branches.
+//
+// Evaluation order vs DESIGN §636. DESIGN shows an `if constexpr` /
+// `else if constexpr` chain with terminal first, most-specific next,
+// Rearrangement last. This file builds the equivalent via
+// `s16 -> s15 -> ... -> s1 -> s0=Rearrangement`.
+//
+// `type` resolution starts at `s16`, so the LAST-ADDED probe
+// (classify_identity_left, at s16) is checked FIRST. If it doesn't
+// supply a `type`, resolution falls back to s15 (classify_identity_right),
+// then s14, ..., terminating at s0 = Rearrangement. So the source
+// reads bottom-up but evaluates top-down relative to the chain.
+//
+// This is functionally equivalent to DESIGN's stated order because
+// the classifier predicates are MUTUALLY EXCLUSIVE: a given
+// (Match, Action) pair matches at most one category. If a future
+// category overlaps an existing one, the first-match-in-chain order
+// matters; add it at the right position below and extend the
+// classifier coverage audit.
 template <class, class = void> struct has_type : std::false_type {};
 template <class T> struct has_type<T, std::void_t<typename T::type>> : std::true_type {};
 
@@ -287,11 +450,12 @@ struct fallback_rearrangement {
     using type = classification::Rearrangement<M, A>;
 };
 
-template <class M, class A>
+template <class Theory, class M, class A>
 struct structural_classify {
-    // Probes listed most-specific to most-general; the final fallback
-    // is Rearrangement. Chained right-to-left so each step only names
-    // the next lazy `type` alias.
+    // Probes listed most-general LAST so the last-added probe (s_last)
+    // is evaluated FIRST under lazy resolution; fallthrough terminates
+    // at `fallback_rearrangement`. Adding a category that overlaps an
+    // existing probe requires slotting it at the correct position.
     using s0  = fallback_rearrangement<M, A>;
     using s1  = first_with_type<classify_constant_eval<M, A>,              s0>;
     using s2  = first_with_type<classify_unary_propagation<M, A>,          s1>;
@@ -299,17 +463,23 @@ struct structural_classify {
     using s4  = first_with_type<classify_absorb_left<M, A>,                s3>;
     using s5  = first_with_type<classify_homomorphism_outward<M, A>,       s4>;
     using s6  = first_with_type<classify_homomorphism_inward<M, A>,        s5>;
-    using s7  = first_with_type<classify_inverse_cancel_enc_left<M, A>,    s6>;
-    using s8  = first_with_type<classify_inverse_cancel_right<M, A>,       s7>;
-    using s9  = first_with_type<classify_inverse_cancel_left<M, A>,        s8>;
-    using s10 = first_with_type<classify_inverse_pair<M, A>,               s9>;
-    using s11 = first_with_type<classify_self_result<M, A>,                s10>;
-    using s12 = first_with_type<classify_neg_interaction_right<M, A>,      s11>;
-    using s13 = first_with_type<classify_neg_interaction_left<M, A>,       s12>;
-    using s14 = first_with_type<classify_neg_interaction_lit<M, A>,        s13>;
-    using s15 = first_with_type<classify_identity_right<M, A>,             s14>;
-    using s16 = first_with_type<classify_identity_left<M, A>,              s15>;
-    using type = typename s16::type;
+    using s7  = first_with_type<classify_hom_with_inv<M, A>,               s6>;
+    using s8  = first_with_type<classify_distribution<M, A>,               s7>;
+    using s9  = first_with_type<classify_inverse_cancel_enc_left<M, A>,    s8>;
+    using s10 = first_with_type<classify_inverse_cancel_right<M, A>,       s9>;
+    using s11 = first_with_type<classify_inverse_cancel_left<M, A>,        s10>;
+    using s12 = first_with_type<classify_inverse_pair<M, A>,               s11>;
+    using s13 = first_with_type<classify_self_result<M, A>,                s12>;
+    // Theory-parameterized negation probes. neg_compose fires when
+    // outer op == inner op (distinct from neg_interaction where they
+    // differ — hence the requires-clause gates on the left/right probes).
+    using s14 = first_with_type<classify_neg_compose<Theory, M, A>,        s13>;
+    using s15 = first_with_type<classify_neg_interaction_right<Theory, M, A>, s14>;
+    using s16 = first_with_type<classify_neg_interaction_left<Theory, M, A>,  s15>;
+    using s17 = first_with_type<classify_neg_interaction_lit<Theory, M, A>,   s16>;
+    using s18 = first_with_type<classify_identity_right<M, A>,             s17>;
+    using s19 = first_with_type<classify_identity_left<M, A>,              s18>;
+    using type = typename s19::type;
 };
 
 }  // namespace detail
@@ -324,8 +494,9 @@ struct ClassifyRule {
 };
 
 template <class Theory, class M, class A, class Me>
+    requires RuleC<Rule<M, A, Me>>
 struct ClassifyRule<Theory, Rule<M, A, Me>> {
-    using type = typename detail::structural_classify<M, A>::type;
+    using type = typename detail::structural_classify<Theory, M, A>::type;
 };
 
 template <class Theory, class Op>

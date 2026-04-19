@@ -372,52 +372,55 @@ struct walk<rewrite::match::Where<P>, N> {
 };
 
 // Nested Shape: walk the pool to get children, recurse into each position.
+// The unary specialization requires `is_unary_v<Op>`; binary requires
+// `is_binary_v<Op>`. A Shape template arg count that doesn't match the
+// Op's arity is a compile error, not a silent runtime false. This
+// forecloses the case where a future nullary op (e.g., a valued Kind)
+// slips into a Shape<...> pattern and silently matches.
+
 template <class Op, class P0, size_t N>
 struct walk<rewrite::match::Shape<Op, P0>, N> {
+    static_assert(syntax::eml::is_unary_v<Op>,
+                  "Shape<Op, P0> requires Op to be a unary Kind. "
+                  "For binary Ops, use Shape<Op, P0, P1>. For nullary "
+                  "Ops (leaf kinds), use Exactly<Seed> or AnyKind<K>.");
+
     __device__ __forceinline__ static bool
     extract(backend::gpu::State* s, syntax::eml::Expr e, Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
-        if constexpr (syntax::eml::is_unary_v<Op>) {
-            syntax::eml::Expr c = read_unary_child<Op>(s, e);
-            return walk<P0, N>::extract(s, c, b);
-        }
-        return true;
+        syntax::eml::Expr c = read_unary_child<Op>(s, e);
+        return walk<P0, N>::extract(s, c, b);
     }
     __device__ __forceinline__ static bool
     check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
-        if constexpr (syntax::eml::is_unary_v<Op>) {
-            syntax::eml::Expr c = read_unary_child<Op>(s, e);
-            return walk<P0, N>::check(s, c, b);
-        }
-        return true;
+        syntax::eml::Expr c = read_unary_child<Op>(s, e);
+        return walk<P0, N>::check(s, c, b);
     }
 };
 
 template <class Op, class P0, class P1, size_t N>
 struct walk<rewrite::match::Shape<Op, P0, P1>, N> {
+    static_assert(syntax::eml::is_binary_v<Op>,
+                  "Shape<Op, P0, P1> requires Op to be a binary Kind. "
+                  "For unary Ops, use Shape<Op, P0>.");
+
     __device__ __forceinline__ static bool
     extract(backend::gpu::State* s, syntax::eml::Expr e, Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
-        if constexpr (syntax::eml::is_binary_v<Op>) {
-            auto p = read_binary_children<Op>(s, e);
-            syntax::eml::Expr c0 = backend::gpu::pool_to_expr(*s, p.lhs);
-            syntax::eml::Expr c1 = backend::gpu::pool_to_expr(*s, p.rhs);
-            if (!walk<P0, N>::extract(s, c0, b)) return false;
-            return walk<P1, N>::extract(s, c1, b);
-        }
-        return true;
+        auto p = read_binary_children<Op>(s, e);
+        syntax::eml::Expr c0 = backend::gpu::pool_to_expr(*s, p.lhs);
+        syntax::eml::Expr c1 = backend::gpu::pool_to_expr(*s, p.rhs);
+        if (!walk<P0, N>::extract(s, c0, b)) return false;
+        return walk<P1, N>::extract(s, c1, b);
     }
     __device__ __forceinline__ static bool
     check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
-        if constexpr (syntax::eml::is_binary_v<Op>) {
-            auto p = read_binary_children<Op>(s, e);
-            syntax::eml::Expr c0 = backend::gpu::pool_to_expr(*s, p.lhs);
-            syntax::eml::Expr c1 = backend::gpu::pool_to_expr(*s, p.rhs);
-            return walk<P0, N>::check(s, c0, b) && walk<P1, N>::check(s, c1, b);
-        }
-        return true;
+        auto p = read_binary_children<Op>(s, e);
+        syntax::eml::Expr c0 = backend::gpu::pool_to_expr(*s, p.lhs);
+        syntax::eml::Expr c1 = backend::gpu::pool_to_expr(*s, p.rhs);
+        return walk<P0, N>::check(s, c0, b) && walk<P1, N>::check(s, c1, b);
     }
 };
 

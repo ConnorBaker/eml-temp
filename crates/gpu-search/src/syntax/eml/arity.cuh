@@ -15,6 +15,13 @@ template <> struct ArityOf<syntax::eml::Ln>    { using type = unary_t;  };
 template <> struct ArityOf<syntax::eml::Exp>   { using type = unary_t;  };
 template <> struct ArityOf<syntax::eml::Recip> { using type = unary_t;  };
 
+// Commutativity declarations. Sub is non-commutative; Mul/Add are.
+// Unary ops are trivially non-commutative. Theories declare the
+// subset that is commutative; everything else inherits the library
+// default (false).
+template <> struct IsCommutative<syntax::eml::Mul> : std::true_type {};
+template <> struct IsCommutative<syntax::eml::Add> : std::true_type {};
+
 // Every operator can take a child of every EML kind. Per-op narrowing is a
 // future refinement; the library audits tolerate the broad universe.
 template <class Op>

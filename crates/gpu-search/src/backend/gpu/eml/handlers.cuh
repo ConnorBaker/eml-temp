@@ -9,19 +9,34 @@
 // It's defined here, next to the sym_* helpers, because everything it
 // needs lives in `backend::gpu::eml`.
 
+#include "../../../rewrite/errors.cuh"
 #include "../../../rewrite/interpret_runtime.cuh"
 #include "../../../flat_pool_machine.cuh"
 #include "../../../theory/eml/seeds.cuh"
 #include "../../../theory/eml/theory.cuh"
-#include "../../../term_rewrite_dispatch.cuh"
+#include "../../../syntax/eml/dispatch.cuh"
 #include "../hylo.cuh"
 #include "alg.cuh"
+#include "supported_shapes.cuh"  // MUST precede rewrite_logic.cuh
 #include "rewrite_logic.cuh"
 #include "match_eval.cuh"
 #include "lower.cuh"
-#include "supported_shapes.cuh"
 
 namespace backend::gpu::eml {
+
+// KontDispatch lives here (not in supported_shapes.cuh) because it
+// depends on `Decision` + `SavedFrame` which are defined in
+// rewrite_logic.cuh, which in turn derives `kMaxSavedSlots` from
+// supported_shapes.cuh's tuple — the ordering above keeps the
+// dependency chain acyclic.
+struct KontDispatch {
+    [[nodiscard]] __forceinline__ __device__
+    static Decision run(backend::gpu::State* s, uint8_t idx,
+                        syntax::eml::Expr result, const SavedFrame& frame) {
+        return backend::gpu::detail::kont_dispatch_impl<
+            0, AllKonts, Decision, SavedFrame>::run(s, idx, result, frame);
+    }
+};
 
 // TerminalEmit<Op>: fallback used when no declarative rule fires. Per
 // DESIGN step 6 (retire hand-coded Cases), the fallback is a direct
@@ -157,92 +172,98 @@ Decision dispatch_prebuilt_binary(backend::gpu::State* s, syntax::eml::Expr a) {
 
 // ---------- Replacement alg handlers that drive InterpretForRuntime ----------
 //
-// Binary alg handlers accept two conventions (per DESIGN.md), signalled
-// by the Decision's `prebuilt` bit threaded through the trampoline:
+// `AlgEntry<Op>` implements both binary and unary dispatch via
+// `if constexpr` on `is_binary_v<Op>`. It accepts two conventions (per
+// DESIGN.md), signalled by the Decision's `prebuilt` bit threaded
+// through the trampoline:
 //   * prebuilt == false — (a, b) is an operand pair; dispatch on
-//     (a.kind, b.kind) directly. Used by TAIL.
-//   * prebuilt == true  — `a` is a pre-built binary Op expression
-//     interned by a plan stage's combine. Decode `a`'s children
-//     from the pool and dispatch as in the operand case. Used by
-//     DESIGN's single-arg CALL model (lines 1218-1219) flowing through
-//     TreeKont::handle's next-stage CALL emission.
+//     a.kind (and b.kind for binary) directly. Used by TAIL.
+//   * prebuilt == true  — `a` is a pre-built Op expression interned
+//     by a plan stage's combine. Binary: decode children via the pool.
+//     Unary: decode to the child, unless `has_unwrap_rule<Op>` (in
+//     which case plans are required never to pre-build the node).
+//     Used by DESIGN's single-arg CALL model (lines 1218-1219) flowing
+//     through TreeKont::handle's next-stage CALL emission.
 
-struct AlgMulEntry {
+template <class Op>
+struct AlgEntry {
     [[nodiscard]] __forceinline__ __device__
     static Decision apply(backend::gpu::State* s,
                           syntax::eml::Expr a, syntax::eml::Expr b,
                           bool prebuilt) {
-        if (prebuilt) {
-            return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Mul>(s, a);
+        if constexpr (syntax::eml::is_binary_v<Op>) {
+            if (prebuilt) {
+                return detail_dispatch::dispatch_prebuilt_binary<Op>(s, a);
+            }
+            return visit_expr(a, detail_dispatch::DispatchBinOp<Op>{s, b});
+        } else {
+            syntax::eml::Expr target =
+                (prebuilt && !rewrite::plan::has_unwrap_rule<Op>::value)
+                    ? backend::gpu::unary_child(*s, a.template as<Op>())
+                    : a;
+            return visit_expr(target, detail_dispatch::DispatchUnOp<Op>{s});
         }
-        return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Mul>{s, b});
-    }
-};
-
-struct AlgSubEntry {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b,
-                          bool prebuilt) {
-        if (prebuilt) {
-            return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Sub>(s, a);
-        }
-        return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Sub>{s, b});
-    }
-};
-
-struct AlgAddEntry {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b,
-                          bool prebuilt) {
-        if (prebuilt) {
-            return detail_dispatch::dispatch_prebuilt_binary<syntax::eml::Add>(s, a);
-        }
-        return visit_expr(a, detail_dispatch::DispatchBinOp<syntax::eml::Add>{s, b});
-    }
-};
-
-struct AlgRecipEntry {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr /*b*/,
-                          bool /*prebuilt*/) {
-        return visit_expr(a, detail_dispatch::DispatchUnOp<syntax::eml::Recip>{s});
-    }
-};
-
-struct AlgLnEntry {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr /*b*/,
-                          bool prebuilt) {
-        syntax::eml::Expr target = prebuilt
-            ? backend::gpu::unary_child(*s, a.template as<syntax::eml::Ln>())
-            : a;
-        return visit_expr(target, detail_dispatch::DispatchUnOp<syntax::eml::Ln>{s});
-    }
-};
-
-struct AlgExpEntry {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr /*b*/,
-                          bool prebuilt) {
-        syntax::eml::Expr target = prebuilt
-            ? backend::gpu::unary_child(*s, a.template as<syntax::eml::Exp>())
-            : a;
-        return visit_expr(target, detail_dispatch::DispatchUnOp<syntax::eml::Exp>{s});
     }
 };
 
 template <class AlgTag> struct entry_handler_for;
-template <> struct entry_handler_for<AlgMul>   { using type = AlgMulEntry;   };
-template <> struct entry_handler_for<AlgSub>   { using type = AlgSubEntry;   };
-template <> struct entry_handler_for<AlgAdd>   { using type = AlgAddEntry;   };
-template <> struct entry_handler_for<AlgRecip> { using type = AlgRecipEntry; };
-template <> struct entry_handler_for<AlgLn>    { using type = AlgLnEntry;    };
-template <> struct entry_handler_for<AlgExp>   { using type = AlgExpEntry;   };
+template <> struct entry_handler_for<AlgMul>   { using type = AlgEntry<syntax::eml::Mul>;   };
+template <> struct entry_handler_for<AlgSub>   { using type = AlgEntry<syntax::eml::Sub>;   };
+template <> struct entry_handler_for<AlgAdd>   { using type = AlgEntry<syntax::eml::Add>;   };
+template <> struct entry_handler_for<AlgRecip> { using type = AlgEntry<syntax::eml::Recip>; };
+template <> struct entry_handler_for<AlgLn>    { using type = AlgEntry<syntax::eml::Ln>;    };
+template <> struct entry_handler_for<AlgExp>   { using type = AlgEntry<syntax::eml::Exp>;   };
+
+// Enforce: every AlgEntry<Op> has Op ∈ syntax::eml::Kinds. AlgEntry
+// branches on `is_binary_v<Op>`, which is only defined for Kinds.
+// A future Alg tag with an Op outside Kinds would silently hit the
+// unary branch; the concept check surfaces it as a hard compile error.
+static_assert(syntax::eml::Kind<syntax::eml::Mul>,   "AlgMul Op not a Kind");
+static_assert(syntax::eml::Kind<syntax::eml::Sub>,   "AlgSub Op not a Kind");
+static_assert(syntax::eml::Kind<syntax::eml::Add>,   "AlgAdd Op not a Kind");
+static_assert(syntax::eml::Kind<syntax::eml::Recip>, "AlgRecip Op not a Kind");
+static_assert(syntax::eml::Kind<syntax::eml::Ln>,    "AlgLn Op not a Kind");
+static_assert(syntax::eml::Kind<syntax::eml::Exp>,   "AlgExp Op not a Kind");
+
+// Enforce: every Alg in `Algs` has an `entry_handler_for` specialization.
+// Missing handler should surface at the declaration boundary, not at
+// the dispatch site inside AlgDispatchEntry::impl. Uses a SFINAE probe
+// to detect whether entry_handler_for<Alg>::type is well-formed; on
+// miss, the first offending Alg is named via
+// `rewrite::errors::MissingAlgHandler<Alg>`.
+namespace detail_entry_handler_audit {
+
+template <class Alg, class = void>
+struct has_entry_handler : std::false_type {};
+template <class Alg>
+struct has_entry_handler<Alg, std::void_t<typename entry_handler_for<Alg>::type>>
+    : std::true_type {};
+
+template <class AlgsTuple> struct all_have_handlers;
+template <class... A>
+struct all_have_handlers<std::tuple<A...>>
+    : std::bool_constant<(has_entry_handler<A>::value && ...)> {};
+
+// Find-first-missing walker; yields `void` if every Alg has a handler,
+// otherwise names the first broken Alg inside a MissingAlgHandler.
+template <class AlgsTuple> struct find_missing_handler { using type = void; };
+template <class A, class... Rest>
+struct find_missing_handler<std::tuple<A, Rest...>> {
+    using type = std::conditional_t<has_entry_handler<A>::value,
+        typename find_missing_handler<std::tuple<Rest...>>::type,
+        rewrite::errors::MissingAlgHandler<A>>;
+};
+
+}  // namespace detail_entry_handler_audit
+
+static_assert(detail_entry_handler_audit::all_have_handlers<Algs>::value,
+              "Some Alg tag in the Algs tuple lacks an entry_handler_for "
+              "specialization. Add one in handlers.cuh below the primary "
+              "declaration, or remove the tag from Algs.");
+static_assert(std::is_same_v<
+                  typename detail_entry_handler_audit::find_missing_handler<Algs>::type,
+                  void>,
+              "See rewrite::errors::MissingAlgHandler in the compile trace");
 
 struct AlgDispatchEntry {
     template <class Head, class... Tail>

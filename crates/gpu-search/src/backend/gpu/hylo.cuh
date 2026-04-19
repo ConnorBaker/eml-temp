@@ -36,8 +36,7 @@ syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
                 break;
             case Decision::CALL: {
                 if (sp >= HYLO_STACK_SIZE) [[unlikely]] {
-                    s->overflow = true;
-                    return theory::eml::EXPR_UNDEF;
+                    return set_overflow(s, OverflowReason::HyloStack);
                 }
                 conts[sp++] = {d.cont, d.frame};
                 d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);

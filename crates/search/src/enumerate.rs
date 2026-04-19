@@ -5,6 +5,12 @@
 
 use expr_dag::{Base, ExprDag, Leaf, NodeId};
 
+/// Maximum number of leaves for stack-allocated enumeration. Binary
+/// tree with `MAX_STACK_LEAVES` leaves has `K = 2 * MAX_STACK_LEAVES - 1`
+/// nodes, so this bounds search to K ≤ 31. Raising this forces a heap
+/// allocation path (`leaf_code_to_array`) or a larger array constant.
+pub const MAX_STACK_LEAVES: usize = 16;
+
 pub fn catalan_table(max_n: usize) -> Vec<u64> {
     let mut c = vec![0u64; max_n + 1];
     c[0] = 1;
@@ -28,14 +34,19 @@ pub fn leaf_code_to_array(num_leaves: u32, mut code: u64, num_types: u64) -> Vec
 }
 
 /// Decode leaf code into a stack-allocated array (no heap allocation).
-/// Supports up to 16 leaves (K≤31). Panics if num_leaves > 16.
-pub fn leaf_code_to_stack(num_leaves: u32, mut code: u64, num_types: u64) -> ([u8; 16], usize) {
+/// Supports up to `MAX_STACK_LEAVES` leaves (K≤31). Panics if
+/// `num_leaves > MAX_STACK_LEAVES`.
+pub fn leaf_code_to_stack(
+    num_leaves: u32,
+    mut code: u64,
+    num_types: u64,
+) -> ([u8; MAX_STACK_LEAVES], usize) {
     let n = num_leaves as usize;
     assert!(
-        n <= 16,
-        "leaf_code_to_stack supports at most 16 leaves (K≤31), got {n}"
+        n <= MAX_STACK_LEAVES,
+        "leaf_code_to_stack supports at most {MAX_STACK_LEAVES} leaves (K≤31), got {n}"
     );
-    let mut leaves = [0u8; 16];
+    let mut leaves = [0u8; MAX_STACK_LEAVES];
     for i in (0..n).rev() {
         leaves[i] = (code % num_types) as u8;
         code /= num_types;

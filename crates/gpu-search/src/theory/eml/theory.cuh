@@ -25,20 +25,7 @@
 #include "seeds.cuh"
 #include "domains.cuh"
 #include "compute_properties.cuh"  // OverflowPolicy + theory_properties_of specializations
-
-namespace rewrite::plan {
-// Recip has the `recip_recip: Recip(Recip(x)) -> x` unwrap rule.
-// Plans whose stages produce pre-built Recip nodes would trigger
-// this rule and lose a level. The metaprogram emits Identity
-// BuildOp for such stages so no pre-built Recip node is created.
-template <> struct has_unwrap_rule<syntax::eml::Recip> : std::true_type {};
-
-// Ln has `ln_exp: Ln(Exp(x)) -> x`; Exp has `exp_ln: Exp(Ln(x)) -> x`.
-// These unwrap when the INNER op matches — pre-building Ln(Exp(x)) is
-// fine in general since the pre-built node's child decides. Only
-// recip_recip is problematic at the outer-Op-equals-BuildOp level.
-// Leave Ln/Exp with default (false) — they're safe to pre-build.
-}  // namespace rewrite::plan
+#include "plan_properties.cuh"     // rewrite::plan::has_unwrap_rule specializations
 
 namespace theory::eml {
 

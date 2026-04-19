@@ -6,9 +6,22 @@
 
 namespace rewrite::expr {
 
-template <int N>                   struct Ref       {};
-template <class Seed>              struct Canonical {};
-template <class Op, class... Args> struct Build     {};
+template <int N>      struct Ref       {};
+template <class Seed> struct Canonical {};
+
+// Build<Op, Args...> constructs a rewrite-time expression invoking Op
+// on the resolved Args. Current EML theory uses only unary (1-arg)
+// and binary (2-arg) Ops; the static_assert surfaces typos like
+// Build<Op, A, B, C> as a direct error rather than a missing
+// specialization deep in the plan metaprogram.
+template <class Op, class... Args>
+struct Build {
+    static_assert(sizeof...(Args) == 1 || sizeof...(Args) == 2,
+                  "Build<Op, Args...>: Op must be applied with 1 or 2 args. "
+                  "Nullary/ternary+ forms are not part of the current "
+                  "vocabulary; add support deliberately in the plan "
+                  "metaprogram before using them.");
+};
 template <class Prim, class... Args> struct Compute {};
 
 namespace detail {

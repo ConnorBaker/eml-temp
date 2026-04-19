@@ -8,35 +8,20 @@
 use std::fs;
 
 fn ptx_text() -> String {
-    // Walk target/*/build/gpu-search-*/out/kernel_rewrite.ptx — the
-    // build.rs-generated file. Prefer release; fall back to debug.
-    let candidates = [
-        "../../target/release/build",
-        "../../target/debug/build",
-        "target/release/build",
-        "target/debug/build",
-    ];
-    for root in &candidates {
-        let Ok(entries) = fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with("gpu-search-") {
-                continue;
-            }
-            let ptx = entry.path().join("out/kernel_rewrite.ptx");
-            if let Ok(s) = fs::read_to_string(&ptx) {
-                return s;
-            }
-        }
-    }
-    panic!(
-        "kernel_rewrite.ptx not found under target/release/build or \
-         target/debug/build. Run `cargo build --release -p tree-search \
-         --features gpu` first."
-    );
+    // The exact PTX path for THIS build's feature set is piped in via
+    // `cargo:rustc-env=GPU_SEARCH_KERNEL_PTX=...` from build.rs. Using
+    // `env!` (compile-time) guarantees we read the PTX that the build
+    // script for this specific test binary's crate variant produced —
+    // walking the directory at runtime can pick up stale sibling
+    // variants (e.g., a rule-tracing-enabled build under a different
+    // feature hash).
+    let ptx = env!("GPU_SEARCH_KERNEL_PTX");
+    fs::read_to_string(ptx).unwrap_or_else(|e| {
+        panic!(
+            "failed to read kernel_rewrite.ptx at {ptx}: {e}. Was the \
+             gpu-search build.rs run?"
+        )
+    })
 }
 
 /// The default (no `rule-tracing` feature) build must NOT contain any

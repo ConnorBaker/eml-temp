@@ -14,27 +14,68 @@
 // (HeadExpr grammar forbids it); `resolve_barg` never sees Slot (BArg
 // grammar forbids it).
 //
+// Layering. The library's resolvers are duck-typed over three
+// backend-provided types (StateT, ExprT, and the Bindings/SavedFrame
+// aggregates). The only qualified backend reference is through the
+// `BackendInternFor<StateT>` customization point — theories specialize
+// it to wire the resolver's `intern_for<Op>` call into their concrete
+// `intern` function. See `theory/eml/compute_properties.cuh` for EML's
+// specialization.
+//
 // Backend requirements:
-//   * `backend::gpu::intern_for<Op>(State*, Expr...)`: arity-polymorphic
-//     intern. Used by `resolve_head` / `resolve_barg` to build nested
-//     Build<Op, ...> forms.
-//   * Bindings-like aggregate supplying `operator[](size_t) -> Expr`.
-//   * SavedFrame-like aggregate supplying `.slots[I] -> Expr`.
+//   * `BackendInternFor<StateT>::template for_op<Op>(StateT*, ExprT...)`
+//     — arity-polymorphic intern. Used by `resolve_head` / `resolve_barg`
+//     to build nested Build<Op, ...> forms.
+//   * Bindings-like aggregate supplying `operator[](size_t) -> ExprT`.
+//   * SavedFrame-like aggregate supplying `.slots[I] -> ExprT`.
 
 #include <cstddef>
 #include <tuple>
 #include <type_traits>
 
 #include "expr.cuh"
-#include "../syntax/eml/expr.cuh"
-
-// `backend::gpu::State` + `backend::gpu::intern_for<Op>(State*, Expr...)`
-// are declared in `flat_pool_machine.cuh`. Resolvers below reference
-// them via qualified dependent-name lookup; they resolve at template
-// instantiation time, which occurs after the backend layer is included.
-namespace backend::gpu { struct State; }
 
 namespace rewrite::plan {
+
+// Customization point: theories specialize to bridge the library's
+// abstract "intern an Op with these args" call to their backend.
+// Primary template is unsatisfiable to force the theory to opt in.
+//
+// Contract for the theory's specialization:
+//
+//   struct BackendInternFor<TheoryState> {
+//     template <class Op, class... ExprT>
+//     [[nodiscard]] __device__ static TheoryExpr
+//     for_op(TheoryState* s, ExprT... args);
+//   };
+//
+// Required semantics:
+//   1. Call-site:
+//      - `for_op<Op>(s, a)` instantiates only when `Op` is unary; the
+//        library never constructs a one-arg resolver call for a binary
+//        Op (arity is deduced from `Build<Op, Args...>`).
+//      - `for_op<Op>(s, a, b)` instantiates only when `Op` is binary.
+//      - ExprT must be the theory's Expr handle type; all args share it.
+//   2. Canonicalization: for commutative Ops, `for_op` is required to
+//      produce the same interned Expr regardless of argument order. The
+//      library depends on this for `resolve_barg`'s post-CALL
+//      reassembly.
+//   3. Overflow: on interning failure (pool exhausted, per-disc cap),
+//      `for_op` must set the theory's overflow signal on `s` and return
+//      the theory's Undef sentinel Expr. `hylo_run` will detect the
+//      `overflow` flag and unwind.
+//   4. Device-only is fine; `for_op` is called only from `__device__`
+//      contexts (Lower / TreeKont handlers). Host-callability is not
+//      required.
+//
+// See `theory/eml/compute_properties.cuh` for EML's specialization.
+template <class StateT>
+struct BackendInternFor {
+    static_assert(sizeof(StateT) == 0,
+                  "Theory must specialize rewrite::plan::BackendInternFor "
+                  "to wire intern_for<Op>(StateT*, ExprT...) -> ExprT. "
+                  "See plan.cuh's docstring for the full contract.");
+};
 
 // ---------- Placeholder grammar ----------
 //
@@ -137,7 +178,7 @@ template <class S> inline constexpr size_t saved_ref_index_v =
 
 // ---------- Resolver library ----------
 //
-// resolve_head<E>: HeadExpr → Expr.
+// resolve_head<E>: HeadExpr → ExprT.
 // `forwarded` is only read for `E = Result`. The canonical CPS
 // transform guarantees first-stage HeadExprs never use `Result`, so
 // Lower::emit can pass a zero Expr placeholder.
@@ -145,74 +186,74 @@ template <class E> struct resolve_head;
 
 template <size_t K>
 struct resolve_head<Slot<K>> {
-    template <class B>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State*, syntax::eml::Expr, const B& b) { return b[K]; }
+    template <class StateT, class ExprT, class B>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT*, ExprT, const B& b) { return b[K]; }
 };
 
 template <class Seed>
 struct resolve_head<rewrite::expr::Canonical<Seed>> {
-    template <class B>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State*, syntax::eml::Expr, const B&) { return Seed::expr(); }
+    template <class StateT, class ExprT, class B>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT*, ExprT, const B&) { return Seed::expr(); }
 };
 
 template <>
 struct resolve_head<Result> {
-    template <class B>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State*, syntax::eml::Expr forwarded, const B&) {
+    template <class StateT, class ExprT, class B>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT*, ExprT forwarded, const B&) {
         return forwarded;
     }
 };
 
 template <class Op, class... Cs>
 struct resolve_head<rewrite::expr::Build<Op, Cs...>> {
-    template <class B>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State* s, syntax::eml::Expr forwarded, const B& b) {
-        return backend::gpu::intern_for<Op>(s,
-            resolve_head<Cs>::call(s, forwarded, b)...);
+    template <class StateT, class ExprT, class B>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT* s, ExprT forwarded, const B& b) {
+        return BackendInternFor<StateT>::template for_op<Op>(s,
+            resolve_head<Cs>::template call<StateT, ExprT>(s, forwarded, b)...);
     }
 };
 
-// resolve_barg<A>: BArg → Expr.
+// resolve_barg<A>: BArg → ExprT.
 template <class A> struct resolve_barg;
 
 template <size_t I>
 struct resolve_barg<SavedRef<I>> {
-    template <class SF>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State*, syntax::eml::Expr, const SF& frame) {
+    template <class StateT, class ExprT, class SF>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT*, ExprT, const SF& frame) {
         return frame.slots[I];
     }
 };
 
 template <>
 struct resolve_barg<Result> {
-    template <class SF>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State*, syntax::eml::Expr result, const SF&) {
+    template <class StateT, class ExprT, class SF>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT*, ExprT result, const SF&) {
         return result;
     }
 };
 
 template <class Seed>
 struct resolve_barg<rewrite::expr::Canonical<Seed>> {
-    template <class SF>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State*, syntax::eml::Expr, const SF&) {
+    template <class StateT, class ExprT, class SF>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT*, ExprT, const SF&) {
         return Seed::expr();
     }
 };
 
 template <class Op, class... Cs>
 struct resolve_barg<rewrite::expr::Build<Op, Cs...>> {
-    template <class SF>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    call(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
-        return backend::gpu::intern_for<Op>(s,
-            resolve_barg<Cs>::call(s, result, frame)...);
+    template <class StateT, class ExprT, class SF>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    call(StateT* s, ExprT result, const SF& frame) {
+        return BackendInternFor<StateT>::template for_op<Op>(s,
+            resolve_barg<Cs>::template call<StateT, ExprT>(s, result, frame)...);
     }
 };
 
@@ -240,35 +281,35 @@ template <class CarrySaved> struct fill_carry;
 
 template <class... Args>
 struct fill_carry<std::tuple<Args...>> {
-    template <class SF>
+    template <class StateT, class ExprT, class SF>
     __forceinline__ __device__ static void
-    call(SF& new_frame, syntax::eml::Expr result, const SF& old_frame) {
+    call(SF& new_frame, ExprT result, const SF& old_frame) {
         size_t i = 0;
         ((new_frame.slots[i++] =
-            resolve_barg<Args>::call(
-                static_cast<backend::gpu::State*>(nullptr), result, old_frame)), ...);
+            resolve_barg<Args>::template call<StateT, ExprT>(
+                static_cast<StateT*>(nullptr), result, old_frame)), ...);
     }
 };
 
 // resolve_barg_list<BArgs>: delegate unpacker used by Stage::combine.
 // For BuildOp=Identity, forwards the single resolved BArg without
 // interning (requires exactly one BArg). Otherwise, interns via
-// intern_for<Op>.
+// BackendInternFor<StateT>::for_op<Op>.
 template <class BA> struct resolve_barg_list;
 
 template <class... Es>
 struct resolve_barg_list<BuildArgs<Es...>> {
-    template <class Op, class SF>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    intern_into(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
+    template <class Op, class StateT, class ExprT, class SF>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    intern_into(StateT* s, ExprT result, const SF& frame) {
         if constexpr (std::is_same_v<Op, Identity>) {
             static_assert(sizeof...(Es) == 1,
                 "plan::Identity BuildOp requires BuildArgs with exactly one entry.");
             using OnlyArg = std::tuple_element_t<0, std::tuple<Es...>>;
-            return resolve_barg<OnlyArg>::call(s, result, frame);
+            return resolve_barg<OnlyArg>::template call<StateT, ExprT>(s, result, frame);
         } else {
-            return backend::gpu::intern_for<Op>(s,
-                resolve_barg<Es>::call(s, result, frame)...);
+            return BackendInternFor<StateT>::template for_op<Op>(s,
+                resolve_barg<Es>::template call<StateT, ExprT>(s, result, frame)...);
         }
     }
 };
@@ -306,38 +347,38 @@ struct Stage {
     using build_args   = BArgs_;
     using carry_saved  = CarrySaved_;
 
-    template <size_t N, class Bindings>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    prepare_head(backend::gpu::State* s,
-                 syntax::eml::Expr forwarded,
-                 const Bindings& b) {
-        return detail::resolve_head<HeadExpr_>::call(s, forwarded, b);
+    template <class StateT, class ExprT, size_t N, class Bindings>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    prepare_head(StateT* s, ExprT forwarded, const Bindings& b) {
+        return detail::resolve_head<HeadExpr_>::template call<StateT, ExprT>(
+            s, forwarded, b);
     }
 
-    template <size_t N, class SF, class Bindings>
+    template <class StateT, size_t N, class SF, class Bindings>
     [[nodiscard]] __forceinline__ __device__ static SF
-    prepare_saved(backend::gpu::State*, const Bindings& b) {
+    prepare_saved(StateT*, const Bindings& b) {
         SF frame{};
         detail::fill_saved<Saved_>::call(frame, b);
         return frame;
     }
 
-    template <class SF>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    combine(backend::gpu::State* s, syntax::eml::Expr result, const SF& frame) {
-        return detail::resolve_barg_list<BArgs_>::template intern_into<BuildOp_>(
-            s, result, frame);
+    template <class StateT, class ExprT, class SF>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    combine(StateT* s, ExprT result, const SF& frame) {
+        return detail::resolve_barg_list<BArgs_>::template
+            intern_into<BuildOp_, StateT, ExprT>(s, result, frame);
     }
 
     // Populate the next stage's SavedFrame at Kont-time. For stages
     // with `CarrySaved = std::tuple<>` (the default), this returns an
     // empty frame — matching DESIGN's baseline single-Expr-through-
     // combined threading.
-    template <class SF>
+    template <class StateT, class ExprT, class SF>
     [[nodiscard]] __forceinline__ __device__ static SF
-    carry(backend::gpu::State*, syntax::eml::Expr result, const SF& old_frame) {
+    carry(StateT*, ExprT result, const SF& old_frame) {
         SF new_frame{};
-        detail::fill_carry<CarrySaved_>::call(new_frame, result, old_frame);
+        detail::fill_carry<CarrySaved_>::template call<StateT, ExprT>(
+            new_frame, result, old_frame);
         return new_frame;
     }
 };
@@ -350,17 +391,16 @@ struct Tail {
     using head_expr  = HeadExpr_;
     using saved      = Saved_;
 
-    template <size_t N, class Bindings>
-    [[nodiscard]] __forceinline__ __device__ static syntax::eml::Expr
-    prepare_head(backend::gpu::State* s,
-                 syntax::eml::Expr forwarded,
-                 const Bindings& b) {
-        return detail::resolve_head<HeadExpr_>::call(s, forwarded, b);
+    template <class StateT, class ExprT, size_t N, class Bindings>
+    [[nodiscard]] __forceinline__ __device__ static ExprT
+    prepare_head(StateT* s, ExprT forwarded, const Bindings& b) {
+        return detail::resolve_head<HeadExpr_>::template call<StateT, ExprT>(
+            s, forwarded, b);
     }
 
-    template <size_t N, class SF, class Bindings>
+    template <class StateT, size_t N, class SF, class Bindings>
     [[nodiscard]] __forceinline__ __device__ static SF
-    prepare_saved(backend::gpu::State*, const Bindings& b) {
+    prepare_saved(StateT*, const Bindings& b) {
         SF frame{};
         detail::fill_saved<Saved_>::call(frame, b);
         return frame;
@@ -416,6 +456,100 @@ struct max_saved_size<Seq<Tail<Alg_, H_, S_>, Rest...>>
 
 template <class P> inline constexpr size_t max_saved_size_v = max_saved_size<P>::value;
 
+// stage_count<Plan>: number of Stage entries (excludes Tail). Ties
+// the HYLO_STACK_SIZE runtime bound to the theory's deepest plan —
+// each Stage produces one CALL, which pushes one Frame onto the
+// trampoline's stack before the subsequent Tail/DONE unwinds it.
+template <class P> struct stage_count;
+template <>
+struct stage_count<Seq<>> : std::integral_constant<size_t, 0> {};
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_, class... Rest>
+struct stage_count<Seq<Stage<Alg_, H_, S_, BO_, BA_, CS_>, Rest...>>
+    : std::integral_constant<size_t, 1 + stage_count<Seq<Rest...>>::value> {};
+template <class Alg_, class H_, class S_, class... Rest>
+struct stage_count<Seq<Tail<Alg_, H_, S_>, Rest...>>
+    : std::integral_constant<size_t, stage_count<Seq<Rest...>>::value> {};
+
+template <class P> inline constexpr size_t stage_count_v = stage_count<P>::value;
+
 }  // namespace detail
 
+// Public re-export: per-Plan stage count.
+template <class P>
+inline constexpr size_t stage_count_v = detail::stage_count_v<P>;
+
 }  // namespace rewrite::plan
+
+// ---------- max_saved_slots_v<SupportedShapes> aggregator ----------
+//
+// DESIGN §1700-1718: the backend's SavedFrame must size to the max
+// `max_saved_size_v<Plan>` across every CallTree plan in the theory.
+// This lets the backend derive `kMaxSavedSlots` from `SupportedShapes`
+// instead of hand-tuning a constant.
+
+namespace rewrite {
+
+namespace detail {
+
+template <class T>
+struct saved_size_if_calltree : std::integral_constant<size_t, 0> {};
+
+template <class Plan>
+struct saved_size_if_calltree<rewrite::shapes::CallTree<Plan>>
+    : std::integral_constant<size_t, rewrite::plan::detail::max_saved_size_v<Plan>> {};
+
+template <class Shapes> struct max_saved_slots_over;
+
+template <>
+struct max_saved_slots_over<std::tuple<>>
+    : std::integral_constant<size_t, 0> {};
+
+template <class H, class... Rest>
+struct max_saved_slots_over<std::tuple<H, Rest...>>
+    : std::integral_constant<size_t,
+        (saved_size_if_calltree<H>::value
+         > max_saved_slots_over<std::tuple<Rest...>>::value)
+        ? saved_size_if_calltree<H>::value
+        : max_saved_slots_over<std::tuple<Rest...>>::value> {};
+
+}  // namespace detail
+
+template <class SupportedShapes>
+inline constexpr size_t max_saved_slots_v =
+    detail::max_saved_slots_over<SupportedShapes>::value;
+
+// max_plan_stages_v<SupportedShapes>: max `stage_count_v<Plan>` across
+// every CallTree plan. Parallels max_saved_slots_v and gives the
+// theory-level bound on HYLO_STACK_SIZE. Consolidates the per-theory
+// duplicate that used to live in theory/eml/audits.cuh.
+
+namespace detail {
+
+template <class T>
+struct stages_if_calltree : std::integral_constant<size_t, 0> {};
+
+template <class Plan>
+struct stages_if_calltree<rewrite::shapes::CallTree<Plan>>
+    : std::integral_constant<size_t, rewrite::plan::detail::stage_count_v<Plan>> {};
+
+template <class Shapes> struct max_plan_stages_over;
+
+template <>
+struct max_plan_stages_over<std::tuple<>>
+    : std::integral_constant<size_t, 0> {};
+
+template <class H, class... Rest>
+struct max_plan_stages_over<std::tuple<H, Rest...>>
+    : std::integral_constant<size_t,
+        (stages_if_calltree<H>::value
+         > max_plan_stages_over<std::tuple<Rest...>>::value)
+        ? stages_if_calltree<H>::value
+        : max_plan_stages_over<std::tuple<Rest...>>::value> {};
+
+}  // namespace detail
+
+template <class SupportedShapes>
+inline constexpr size_t max_plan_stages_v =
+    detail::max_plan_stages_over<SupportedShapes>::value;
+
+}  // namespace rewrite

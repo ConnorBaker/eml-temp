@@ -24,6 +24,7 @@
 #include "action.cuh"
 #include "expr.cuh"
 #include "domain.cuh"
+#include "errors.cuh"
 
 namespace rewrite {
 
@@ -226,12 +227,33 @@ struct normalize_structure<Seq<Rs...>> {
 };
 
 // Scoped<AnyDomain, Inner>: AnyDomain is the identity scope; drop it
-// per DESIGN's normalization note. Nested Scoped<D, Scoped<AnyDomain,
-// Inner>> collapses to Scoped<D, Inner> via the inner branch firing
-// first.
+// per DESIGN §822. Normalization recurses into Inner first.
 template <class Inner>
 struct normalize_structure<Scoped<rewrite::domain::AnyDomain, Inner>> {
     using type = normalize_structure_t<Inner>;
+};
+
+// Scoped<NeverDomain, Inner>: empty scope. The rule/subtree can never
+// fire; drop to Seq<> so it vanishes from dispatch. Keeps the
+// normalized program minimal and lets downstream audits skip
+// impossible branches.
+template <class Inner>
+struct normalize_structure<Scoped<rewrite::domain::NeverDomain, Inner>> {
+    using type = Seq<>;
+};
+
+// Nested Scoped<D1, Scoped<D2, Inner>> folds into
+// Scoped<Intersect<D1, D2>, Inner>. Constrained so D1 is neither
+// AnyDomain nor NeverDomain (those are handled by the outer-specific
+// specializations above — otherwise both partials match). D2 can be
+// anything: Intersect handles Any/Never, and the re-entry into
+// normalize_structure_t picks the correct single-layer specialization.
+template <class D1, class D2, class Inner>
+    requires (!std::is_same_v<D1, rewrite::domain::AnyDomain>
+              && !std::is_same_v<D1, rewrite::domain::NeverDomain>)
+struct normalize_structure<Scoped<D1, Scoped<D2, Inner>>> {
+    using type = normalize_structure_t<
+        Scoped<rewrite::domain::Intersect_t<D1, D2>, Inner>>;
 };
 
 template <class D, class Inner>
@@ -252,16 +274,180 @@ struct normalize_structure<Rule<M, A, Me>> {
 template <class Op>
 struct normalize_structure<Terminal<Op>> { using type = Terminal<Op>; };
 
+// ---------- Terminal-last structural invariants (DESIGN §550-559) ----
+//
+// After structural normalization, the outermost Seq must contain
+// exactly one `Terminal<Op>` and it must be the final element. These
+// helpers inspect the normalized Program; `ProgramC<Program>` applies
+// them via static_assert so a malformed theory trips
+// `errors::TerminalNotLast<Op, Program>` at concept-check time.
+
+template <class P> struct count_terminals : std::integral_constant<int, 0> {};
+template <class Op>
+struct count_terminals<Terminal<Op>> : std::integral_constant<int, 1> {};
+template <class D, class Inner>
+struct count_terminals<Scoped<D, Inner>> : count_terminals<Inner> {};
+template <class G, class Inner>
+struct count_terminals<Guarded<G, Inner>> : count_terminals<Inner> {};
+template <class... Rs>
+struct count_terminals<Seq<Rs...>>
+    : std::integral_constant<int, (count_terminals<Rs>::value + ... + 0)> {};
+template <class P> inline constexpr int count_terminals_v = count_terminals<P>::value;
+
+// terminal_is_last<P>: true iff P's outermost Seq has Terminal<Op> as
+// its last element, OR P is itself Terminal<Op>. Non-Seq / non-Terminal
+// Programs are "not last" (must be embedded in a Seq ending with
+// Terminal).
+template <class P> struct terminal_is_last : std::false_type {};
+template <class Op>
+struct terminal_is_last<Terminal<Op>> : std::true_type {};
+template <class Op>
+struct terminal_is_last<Seq<Terminal<Op>>> : std::true_type {};
+template <class First, class Second, class... Rest>
+struct terminal_is_last<Seq<First, Second, Rest...>>
+    : terminal_is_last<Seq<Second, Rest...>> {};
+template <class D, class Inner>
+struct terminal_is_last<Scoped<D, Inner>> : terminal_is_last<Inner> {};
+template <class G, class Inner>
+struct terminal_is_last<Guarded<G, Inner>> : terminal_is_last<Inner> {};
+template <class P> inline constexpr bool terminal_is_last_v = terminal_is_last<P>::value;
+
+// terminal_outside_scopes<P>: true iff no Terminal<Op> appears inside
+// a `Scoped<D, ...>` or `Guarded<G, ...>` wrapper. Terminal placement
+// under a potentially-empty scope (NeverDomain via Intersect) risks
+// dropping the entire op's fallback at normalize time — a subtle
+// silent failure. Theories should put Terminal at the outermost Seq.
+// `ProgramC<P>` enforces this alongside terminal_is_last.
+template <class P> struct terminal_outside_scopes : std::true_type {};
+template <class Op>
+struct terminal_outside_scopes<Terminal<Op>> : std::true_type {};
+template <class... Rs>
+struct terminal_outside_scopes<Seq<Rs...>>
+    : std::bool_constant<(terminal_outside_scopes<Rs>::value && ...)> {};
+template <class M, class A, class Me>
+struct terminal_outside_scopes<Rule<M, A, Me>> : std::true_type {};
+// Scoped/Guarded inside: walk the inner; if a Terminal shows up there,
+// it's misplaced.
+namespace has_terminal_detail {
+template <class P> struct has_terminal : std::false_type {};
+template <class Op> struct has_terminal<Terminal<Op>> : std::true_type {};
+template <class M, class A, class Me> struct has_terminal<Rule<M, A, Me>> : std::false_type {};
+template <class... Rs>
+struct has_terminal<Seq<Rs...>>
+    : std::bool_constant<(has_terminal<Rs>::value || ...)> {};
+template <class D, class Inner>
+struct has_terminal<Scoped<D, Inner>> : has_terminal<Inner> {};
+template <class G, class Inner>
+struct has_terminal<Guarded<G, Inner>> : has_terminal<Inner> {};
+}  // namespace has_terminal_detail
+template <class D, class Inner>
+struct terminal_outside_scopes<Scoped<D, Inner>>
+    : std::bool_constant<!has_terminal_detail::has_terminal<Inner>::value> {};
+template <class G, class Inner>
+struct terminal_outside_scopes<Guarded<G, Inner>>
+    : std::bool_constant<!has_terminal_detail::has_terminal<Inner>::value> {};
+template <class P>
+inline constexpr bool terminal_outside_scopes_v = terminal_outside_scopes<P>::value;
+
+// terminal_op_of<P>: the Op of the (first) Terminal inside P. Assumes
+// count_terminals_v<P> >= 1 (caller checks). Used to populate the
+// TerminalNotLast error template with a useful Op.
+template <class P> struct terminal_op_of { using type = void; };
+template <class Op>
+struct terminal_op_of<Terminal<Op>> { using type = Op; };
+template <class D, class Inner>
+struct terminal_op_of<Scoped<D, Inner>> : terminal_op_of<Inner> {};
+template <class G, class Inner>
+struct terminal_op_of<Guarded<G, Inner>> : terminal_op_of<Inner> {};
+template <class First, class... Rest>
+struct terminal_op_of<Seq<First, Rest...>> {
+    using head = typename terminal_op_of<First>::type;
+    using type = std::conditional_t<std::is_same_v<head, void>,
+        typename terminal_op_of<Seq<Rest...>>::type, head>;
+};
+template <> struct terminal_op_of<Seq<>> { using type = void; };
+template <class P> using terminal_op_of_t = typename terminal_op_of<P>::type;
+
+// program_well_formed_v<P>: exactly one Terminal, it is last, AND
+// it doesn't sit inside a Scoped/Guarded wrapper that could make it
+// conditionally disappear after normalization.
+template <class P>
+inline constexpr bool program_well_formed_v =
+    (count_terminals_v<P> == 1)
+    && terminal_is_last_v<P>
+    && terminal_outside_scopes_v<P>;
+
 }  // namespace detail
+
+// ---------- Public program-structure helpers ----------
+//
+// These lift the analysis primitives out of `detail::` so callers
+// (ProgramC, audits, static interpreters) reference them without
+// reaching into library internals. Implementations stay in detail.
+
+template <class P>
+inline constexpr int count_terminals_v = detail::count_terminals_v<P>;
+
+template <class P>
+inline constexpr bool terminal_is_last_v = detail::terminal_is_last_v<P>;
+
+template <class P>
+inline constexpr bool terminal_outside_scopes_v = detail::terminal_outside_scopes_v<P>;
+
+template <class P>
+using terminal_op_of_t = detail::terminal_op_of_t<P>;
+
+template <class P>
+inline constexpr bool program_well_formed_v = detail::program_well_formed_v<P>;
 
 template <class R>
 using NormalizeRule_t = detail::normalize_rule_t<R>;
 
+// NormalizeProgram: purely structural. Flattens nested Seq, drops
+// AnyDomain/NeverDomain Scopes, folds nested Scopes via Intersect.
+// The Terminal-last invariant check (DESIGN §550-559) lives separately
+// in `ProgramC<P>` (concepts.cuh) and in `CanonicalProgramFor_t`'s
+// static_assert, so algebra-law scaffolding can normalize
+// sub-fragments without a Terminal.
 template <class P>
 using NormalizeProgram_t = detail::normalize_structure_t<P>;
 
+template <class P>
+struct NormalizeProgram { using type = NormalizeProgram_t<P>; };
+
+// CanonicalProgramFor_t: Theory-level entry point. Applies the
+// Terminal-last invariant — every operator's canonical program MUST
+// have exactly one Terminal<Op> and it MUST be the last element of
+// the outermost Seq. `TerminalNotLast<Op, Program>` surfaces the
+// failing theory in the compile trace.
+//
+// The wrapper fires two parallel checks:
+//   * A dependent-on-P static_assert emitting the named error via
+//     template-argument trail.
+//   * A requires-clause via `rewrite::ProgramC<P>` (declared in
+//     concepts.cuh) that prevents the alias from instantiating at
+//     all if P is malformed — catches the error at the concept
+//     boundary before any downstream interpreter sees the type.
+// concepts.cuh is included at the bottom via `concepts_adapter.cuh`
+// to avoid a circular include (ProgramC's concept body references
+// program_well_formed_v defined in THIS file).
+namespace detail {
+template <class P>
+struct canonical_check {
+    static_assert(program_well_formed_v<P>,
+                  "CanonicalProgramFor_t: the theory's ProgramFor<Op> must "
+                  "normalize to a Program with exactly one Terminal<Op> as "
+                  "the last element of the outermost Seq. See "
+                  "errors::TerminalNotLast in the template trace.");
+    using type = P;
+    using diagnostic = std::conditional_t<program_well_formed_v<P>, void,
+        errors::TerminalNotLast<terminal_op_of_t<P>, P>>;
+};
+}  // namespace detail
+
 template <class Theory, class Op>
 using CanonicalProgramFor_t =
-    NormalizeProgram_t<typename Theory::template ProgramFor<Op>::type>;
+    typename detail::canonical_check<
+        NormalizeProgram_t<typename Theory::template ProgramFor<Op>::type>>::type;
 
 }  // namespace rewrite

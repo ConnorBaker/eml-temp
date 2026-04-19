@@ -114,7 +114,8 @@ struct Lower<rewrite::shapes::CallTree<Plan>> {
         // would only read it if HeadExpr = Result, which the canonical
         // transform forbids at the head).
         syntax::eml::Expr head =
-            HeadStage::template prepare_head<N>(s, syntax::eml::Expr{}, b);
+            HeadStage::template prepare_head<backend::gpu::State, syntax::eml::Expr, N>(
+                s, syntax::eml::Expr{}, b);
 
         // `prebuilt` flags whether `head` is a pre-built Op node (from
         // a Build<Op, ...> HeadExpr) or a raw binding arg (from a
@@ -141,21 +142,16 @@ struct Lower<rewrite::shapes::CallTree<Plan>> {
             d.cont     = all_kont_index_v<backend::gpu::TreeKont<HeadStage, Rest>>;
             d.prebuilt = head_pre_built;
             d.val      = head;
-            d.frame    = HeadStage::template prepare_saved<N, SavedFrame>(s, b);
+            d.frame    = HeadStage::template prepare_saved<backend::gpu::State, N, SavedFrame>(s, b);
             return d;
         }
     }
 };
 
-// ---------- CallChain<Ops...>: unused in current rule set ----------
-template <class... Ops>
-struct Lower<rewrite::shapes::CallChain<Ops...>> {
-    template <class Action, size_t N>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision emit(backend::gpu::State* s, const Bindings<N>& b) {
-        using Inner = typename rewrite::action::detail::inner_of_t<Action>;
-        return done(resolve_value<Inner>::run(s, b));
-    }
-};
+// CallChain<Ops...> is reserved shape vocabulary (see shape.cuh). No
+// Lower specialization is provided here — the current rule set uses
+// only CallTree (which subsumes CallChain with zero saved frames). If a
+// rule whose Action classifies to CallChain ever appears, the compiler
+// error points exactly here; add the specialization at that point.
 
 }  // namespace backend::gpu::eml

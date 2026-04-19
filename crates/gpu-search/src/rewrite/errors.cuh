@@ -39,7 +39,26 @@ template <class Theory>
 struct NegationEncodingInverseLawMissing {
     static_assert(sizeof(Theory) == 0,
         "NEGATION ENCODING ERROR: the theory declares a "
-        "NegationEncoding but the inverse law rule is not present.");
+        "NegationEncoding but the InverseOp's ProgramFor lacks an "
+        "InverseCancel-classified rule (e.g., Add(x, Sub(0, x)) -> 0). "
+        "See DESIGN §Negation encoding §2, criterion (2).");
+};
+
+template <class Theory>
+struct NegationEncodingDoubleNegationMissing {
+    static_assert(sizeof(Theory) == 0,
+        "NEGATION ENCODING ERROR: the theory declares a "
+        "NegationEncoding but the Form's outer-op ProgramFor lacks the "
+        "double-negation rule (e.g., Sub(0, Sub(0, x)) -> x). See "
+        "DESIGN §Negation encoding §2, criterion (3).");
+};
+
+template <class Theory>
+struct NegationEncodingInverseOpMissingProgram {
+    static_assert(sizeof(Theory) == 0,
+        "NEGATION ENCODING ERROR: the theory declares a "
+        "NegationEncoding but the declared InverseOp has no "
+        "ProgramFor. See DESIGN §Negation encoding §2, criterion (1).");
 };
 
 template <class Rule, class Expected, class Actual>
@@ -80,7 +99,8 @@ template <class Prim, class Property>
 struct ComputePrimitiveMalformed {
     static_assert(sizeof(Prim) == 0,
         "COMPUTE PRIMITIVE ERROR: a declared property is structurally "
-        "incompatible with the primitive's input_kinds / output_kind.");
+        "incompatible with the primitive's input_kinds / output_kind. "
+        "See Prim and Property in the trace for specifics.");
 };
 
 template <class Prim, class TestCase>
@@ -91,11 +111,80 @@ struct ComputeTestVectorFailed {
         "See Prim and TestCase in the trace for specifics.");
 };
 
-template <class Plan1, class Plan2>
-struct DuplicatePlansInSupportedShapes {
-    static_assert(sizeof(Plan1) == 0,
-        "PLAN DUPLICATION ERROR: SupportedShapes contains two CallTree "
-        "entries whose Plans are structurally identical.");
+template <class Shape>
+struct DuplicateSupportedShape {
+    static_assert(sizeof(Shape) == 0,
+        "SUPPORTED-SHAPES DUPLICATION ERROR: the backend's "
+        "SupportedShapes tuple contains two structurally identical "
+        "entries. Common cause: a hand-written Plan spec plus a "
+        "metaprogram-derived spec that reduced to the same type. "
+        "Remove the duplicate to deflate the TreeKont registry.");
+};
+
+template <class Theory, class Op, bool DeclaredUnwrap, bool HasSelfInverseRule>
+struct UnwrapRuleMismatch {
+    static_assert(sizeof(Theory) == 0,
+        "UNWRAP RULE CONSISTENCY ERROR: `rewrite::plan::has_unwrap_rule<Op>` "
+        "disagrees with the ProgramFor<Op>. The trait must be `true` iff "
+        "ProgramFor<Op> contains a rule classified `InversePair<Op, Op>` "
+        "(a self-inverse rule like `Op(Op(x)) -> x`). See the DeclaredUnwrap "
+        "and HasSelfInverseRule booleans in the trace to identify which "
+        "side is wrong: add the specialization, remove it, or fix the rule. "
+        "Contract documented in plan.cuh's has_unwrap_rule docstring.");
+};
+
+template <class Alg>
+struct MissingAlgHandler {
+    static_assert(sizeof(Alg) == 0,
+        "ALG DISPATCH ERROR: an entry in the backend's Algs tuple has no "
+        "`entry_handler_for<Alg>` specialization. Every algorithm tag used "
+        "by the plan metaprogram must have a concrete handler (e.g., a "
+        "`backend::gpu::eml::AlgEntry<Op>`). Add one, or remove the tag "
+        "from Algs.");
+};
+
+template <class Build>
+struct UnsupportedPlanShape {
+    static_assert(sizeof(Build) == 0,
+        "PLAN SHAPE ERROR: the theory's `rewrite::canonical_plan<Build>` "
+        "primary was instantiated for this action tree — no specialization "
+        "covers it. Add a specialization in the theory's supported_shapes "
+        "layer delegating to that theory's `derive::build_to_plan` "
+        "metaprogram, or extend the metaprogram to cover this Build "
+        "shape. See shape.cuh's canonical_plan docstring.");
+};
+
+template <class Op, class... Args>
+struct InvalidBuildArity {
+    static_assert(sizeof(Op) == 0,
+        "BUILD ARITY ERROR: a `rewrite::expr::Build<Op, Args...>` node "
+        "inside a rule's Action has a child count that disagrees with "
+        "`rewrite::ArityOf<Op>`. Typical causes: a unary Op (Ln/Exp/Recip) "
+        "built with two args, or a binary Op (Mul/Add/Sub) built with one. "
+        "Fix the action tree to match the declared arity.");
+};
+
+template <class Stage, size_t Index, size_t SavedSize>
+struct PlanSavedRefOutOfBounds {
+    static_assert(sizeof(Stage) == 0,
+        "PLAN INVARIANT ERROR: a `SavedRef<I>` in a Stage's BArgs or "
+        "CarrySaved references an index I >= the Stage's |Saved| size. "
+        "The Saved tuple is loaded into the SavedFrame at CALL time, so "
+        "SavedRef<I> with I >= |Saved| would read past the frame. Check "
+        "the hand-written canonical_plan spec, or derive::build_to_plan's "
+        "output for this plan.");
+};
+
+template <class Rule>
+struct RuleMissingName {
+    static_assert(sizeof(Rule) == 0,
+        "RULE NAMING ERROR: a rule in a ProgramFor<Op> carries "
+        "`meta::DefaultMeta` (Meta::name = \"<anonymous>\"). Every rule "
+        "should declare a Tag<\"..\"> with a human-readable name — the "
+        "rule-tracing build path emits `printf(\"rule fired: %s\", "
+        "Meta::name)` and anonymous firings are unattributable. Add a "
+        "meta::Tag<\"some_descriptive_name\"> as the Rule's third "
+        "template argument.");
 };
 
 }  // namespace rewrite::errors

@@ -262,7 +262,7 @@ crates/gpu-search/src/
 ├── backend/                        # namespace: backend::
 │   └── gpu/                        # namespace: backend::gpu::
 │       │  [generic GPU runtime templates: DecisionT, SavedFrameN,
-│       │   ChainKont, TreeKont, generic dispatch machinery —
+│       │   TreeKont, generic dispatch machinery —
 │       │   theory-independent; consumes rewrite::]
 │       └── eml/                    # namespace: backend::gpu::eml::
 │           [EML-specific: Algs registry, SupportedShapes, concrete
@@ -286,15 +286,26 @@ crates/gpu-search/src/
 ### Layer responsibilities
 
 **`rewrite::` library** owns the algebra, normalization, classification,
-shape extraction, and audit machinery. It is basis-agnostic and
-backend-agnostic. No reference to `Expr`, `State*`, `Decision`, or any
-GPU-specific machinery appears in `rewrite::`. The library is the
+shape extraction, and audit machinery. It is **backend-agnostic**:
+no reference to `State*`, `Decision`, `hylo`, or any GPU-specific
+machinery appears in `rewrite::`. Two customization points bridge to
+concrete backends without naming them: `BackendRatIntern<StateT>`
+(theory supplies `intern_rat`) and `BackendInternFor<StateT>` (theory
+supplies an arity-polymorphic `for_op<Op>`). The library is a
 candidate for extraction to a standalone crate once a second consumer
 materializes.
 
+Syntax-layer references (kind tags like `syntax::eml::Rat` as
+`input_kinds` / `output_kind` aliases on Compute primitives) ARE
+permitted: "which kinds a primitive consumes" is inherent syntax
+information. What's forbidden is function-signature dependence on
+specific `ExprT` or `StateT` types — those always flow as deduced or
+explicit template parameters so the library stays basis-neutral. A
+fully syntax-decoupled library would require per-theory kind
+universes and is out of scope for the initial drop.
+
 **`backend::gpu::`** owns the generic GPU runtime: `Decision`, `hylo`,
-`Alg` dispatch, the generic continuation machinery (`ChainKont`,
-`TreeKont`), and the generic `kont_dispatch`. It consumes `rewrite::`
+`Alg` dispatch, the generic continuation machinery (`TreeKont`), and the generic `kont_dispatch`. It consumes `rewrite::`
 AST and shape-tag types but names no theory-specific types. This layer
 is (mostly) theory-portable: a second basis using the same GPU runtime
 would reuse it.
@@ -673,6 +684,16 @@ generic fallback. A library-internal coverage audit confirms the
 vocabulary is exhaustive for every synthetic (Op, seed-combo, ref-combo)
 pattern up to a bound.
 
+**Implementation note.** `src/rewrite/classify.cuh` implements this
+dispatch via a lazy `first_with_type<Probe, Fallback>` chain that
+resolves the OUTERMOST matching probe — functionally equivalent to
+the `if constexpr` form above because the classifier predicates are
+mutually exclusive. The `else` branches in the source read from
+`classify_identity_*` (outermost) down to `classify_constant_eval`
+(innermost), terminating at `fallback_rearrangement`. Adding a
+category that overlaps an existing one requires inserting the probe
+at the correct position in the chain.
+
 #### Classification under scope
 
 Classification captures the algebraic role of `(Match, Action)`; it does
@@ -937,10 +958,32 @@ namespace rewrite::shapes {
     struct PureReturn {};                               // Return<Ref<N>> or Return<Canonical<S>>
     template <class F>          struct ReturnCompute{}; // Return<Compute<F, flat-args>>
     template <class Op>         struct TailInto     {}; // Normalize<Build<Op, flat-args>>
-    template <class... OpChain> struct CallChain    {}; // linear Normalize-chain
     template <class Plan>       struct CallTree     {}; // CPS-transformed tree
 }
 ```
+
+`CallChain<OpChain...>` was part of the initial vocabulary but no EML
+rule ever classified to it — `CallTree` with zero saved frames is
+strictly more general. Deleted from the library (`shape.cuh`,
+`konts.cuh`, `lower.cuh`) along with its associated `ChainKont`
+synthesis. Restore if a future theory needs linear Normalize-chains as
+a distinct shape.
+
+#### Terminal placement invariant
+
+The `Terminal<Op>` element in every `ProgramFor<Op>` MUST sit at the
+outermost `Seq`, not inside any `Scoped<D, ...>` or `Guarded<G, ...>`
+wrapper. The reason is structural: `NormalizeProgram` folds
+`Scoped<D1, Scoped<D2, ...>>` through `Intersect<D1, D2>` and drops
+`Scoped<NeverDomain, ...>` to `Seq<>`. A Terminal nested in such a
+scope would silently disappear when the scope reduces to empty,
+leaving the op's ProgramFor without its Terminal fallback.
+
+The `program_well_formed_v<P>` predicate — consumed by
+`ProgramC<P>` (concepts.cuh) and by `CanonicalProgramFor_t`'s
+internal `static_assert` — enforces this: a malformed placement
+surfaces `errors::TerminalNotLast<Op, Program>` at the theory's
+concept-check or canonical-form site.
 
 `ShapeOf<NormalizedAction>` maps a normalized action to a shape tag via
 structural pattern dispatch. `CallTree<Plan>` covers actions with multiple
@@ -1031,10 +1074,6 @@ struct RatAdd     {};   // (Rat, Rat) → Rat
 struct RatSub     {};   // (Rat, Rat) → Rat
 struct RatMul     {};   // (Rat, Rat) → Rat
 struct RatNeg     {};   // (Rat) → Rat
-struct RatRecip   {};   // (Rat) → Rat
-struct RatAbs     {};   // (Rat) → Rat
-struct RatFromInt {};   // (IntLit) → Rat
-struct RatCompare {};   // (Rat, Rat) → SignKind  (returns -1/0/1)
 
 // Composition: Compose<Outer, Inner0, Inner1, ...> applies Outer to the
 // outputs of Inner0, Inner1, ... each of which is itself a Compute primitive
@@ -1044,6 +1083,14 @@ template <class Outer, class... Inners> struct Compose {};
 
 }
 ```
+
+Current EML theory only needs the four rational arithmetic primitives
+above. Future primitives considered but not shipped at landing:
+`RatRecip` (Rat → Rat), `RatAbs` (Rat → Rat), `RatFromInt`
+(IntLit → Rat), `RatCompare` (Rat, Rat → SignKind returning -1/0/1).
+Each added primitive must land a `properties_of<Prim>` specialization
+and a `tests/compute_primitives.rs` case — the library audit machinery
+is set up for them, they just aren't needed yet.
 
 Concept:
 
@@ -1198,7 +1245,7 @@ struct SavedFrameN {
     Expr slots[N];
 };
 
-// Decision is also templated over SavedFrame so ChainKont / TreeKont /
+// Decision is also templated over SavedFrame so TreeKont /
 // kont_dispatch_impl can operate without knowing the concrete slot count.
 template <class SavedFrame>
 struct DecisionT {
@@ -1320,21 +1367,6 @@ struct Lower<rewrite::shapes::TailInto<Op>> {
     template <class Args, class Bindings>
     __device__ static Decision emit(State* s, const Bindings& b) {
         return tail<alg_tag_for<Op>>(resolve_flat<Args>(s, b)...);
-    }
-};
-
-template <class... OpChain>
-struct Lower<rewrite::shapes::CallChain<OpChain...>> {
-    template <class Args, class Bindings>
-    __device__ static Decision emit(State* s, const Bindings& b) {
-        using Head = std::tuple_element_t<0, std::tuple<OpChain...>>;
-        using Rest = detail::tuple_tail_t<std::tuple<OpChain...>>;
-        Decision d;
-        d.kind = Decision::CALL;
-        d.alg  = alg_index_v<alg_tag_for<Head>>;
-        d.cont = kont_index_v<ChainKont<Rest>>;
-        d.val  = resolve_first<Args>(s, b);
-        return d;
     }
 };
 
@@ -1695,10 +1727,9 @@ For EML, `max_saved_slots_v` evaluates to 2 (the `Sub(Ln, Ln)` rule
 saves one Ref across its Recip stage; no current rule saves more).
 The EML-specific `kMaxSavedSlots` alias (declared alongside
 `SupportedShapes` below) pins the generic `backend::gpu::SavedFrameN<N>`
-template to this concrete size. For plans with no saved data (all
-`ChainKont<Ops>` and degenerate tree plans), the `SavedFrame` bytes
-are unused — two Expr slots of overhead per continuation, negligible
-on sm_89.
+template to this concrete size. For degenerate tree plans with no
+saved data, the `SavedFrame` bytes are unused — two Expr slots of
+overhead per continuation, negligible on sm_89.
 
 ### `ChildExprs` and `Bindings`
 
@@ -1771,24 +1802,12 @@ the Match's structural depth (constant per rule).
 
 ### Synthesized continuations
 
-`ChainKont` and `TreeKont` are library-parameterized type constructors
-defined in the backend:
+`TreeKont` is the sole library-parameterized continuation constructor
+defined in the backend (`ChainKont` was removed along with
+`CallChain`; see §Shape tags).
 
 ```cpp
 namespace backend::gpu {
-
-template <class Ops>
-struct ChainKont {
-    __device__ static Decision handle(State* s, Expr result, const SavedFrame&) {
-        using First = std::tuple_element_t<0, Ops>;
-        if constexpr (std::tuple_size_v<Ops> == 1) {
-            return tail<alg_tag_for<First>>(result);
-        } else {
-            using Rest = detail::tuple_tail_t<Ops>;
-            return call<alg_tag_for<First>, ChainKont<Rest>>(result);
-        }
-    }
-};
 
 template <class Stage, class Rest>
 struct TreeKont {
@@ -1829,18 +1848,6 @@ namespace backend::gpu {
 
 template <class ShapeTag>
 struct KontsFor { using type = std::tuple<>; };
-
-template <class Head, class Second, class... Rest>
-struct KontsFor<rewrite::shapes::CallChain<Head, Second, Rest...>> {
-    using type = rewrite::detail::type_list_cat_t<
-        std::tuple<ChainKont<std::tuple<Second, Rest...>>>,
-        typename KontsFor<rewrite::shapes::CallChain<Second, Rest...>>::type>;
-};
-
-template <class Only>
-struct KontsFor<rewrite::shapes::CallChain<Only>> {
-    using type = std::tuple<>;  // degenerate; equivalent to TailInto<Only>
-};
 
 template <class Plan>
 struct KontsFor<rewrite::shapes::CallTree<Plan>> {
@@ -1905,10 +1912,6 @@ using SupportedShapes = std::tuple<
     rewrite::shapes::TailInto<theory::eml::Ln>,
     rewrite::shapes::TailInto<theory::eml::Exp>,
     rewrite::shapes::TailInto<theory::eml::Recip>,
-
-    rewrite::shapes::CallChain<theory::eml::Mul, theory::eml::Ln>,
-    rewrite::shapes::CallChain<theory::eml::Recip, theory::eml::Mul>,
-    // ... other chains the theory uses
 
     rewrite::shapes::CallTree<plan_for_sub_of_lns_rule>,
     rewrite::shapes::CallTree<plan_for_add_of_lns_rule>
@@ -2537,11 +2540,49 @@ report. Deferred but API-reserved.
 | `DistinctIdentityAbsorber<Theory, Op>` | Identity seed ≠ Absorber seed | `IdentityAbsorberCollision<Theory, Op, Seed>` |
 | `NoCircularHomomorphisms<Theory>` | No Inward + Outward pair for same (Outer, Inner, Wrap) | `CircularHomomorphism<Outer, Inner, Wrap>` |
 | `BackendCoversTheory_v<Backend, Theory, Sig>` | Every origin shape is in `SupportedShapes` | `BackendDoesNotSupportShape<Op, Rule, Shape>` |
+| `NoDuplicateShapes_v<SupportedShapes>` | No structural duplicates in the backend's shape tuple (catches hand-spec + metaprogram collisions that would bloat the `TreeKont` registry) | static_assert message (no dedicated error type — structural property) |
 | `ComputeC<F>` (implicit) | `F::apply` passes all `F::test_vectors`; properties hold | `ComputeTestVectorFailed<F, TestCase>` |
-| `MeasureConsistency<Theory>` (deferred) | Every rule's classification-implied measure matches its node-count delta | `MeasureMismatch<Rule, Expected, Actual>` |
+| `ComputePrimitiveConsistent<F>` | Well-formedness audit over a primitive's declared `properties_of<F>` (commutativity, identity, absorber, inverse) against `F::apply` over a bounded rational domain; theory-level specializations live in `theory/eml/compute_properties.cuh` | `ComputeTestVectorFailed<F, TestCase>` |
+| `MeasureConsistency<Theory>` | Every rule's classification-implied measure matches its AST node-count delta. Classes: `StrictDecrease` (Identity / Absorber / SelfResult / InverseCancel / InversePair / ConstantEval / Propagation), `PreserveWithSecondary` (Homomorphism / HomomorphismWithInv — preserves node count, decreases a secondary measure), `PreserveEncoding` (NegationCompose / NegationInteraction), `Unknown` (skipped: Rearrangement, Distribution, Terminal) | `MeasureMismatch<Rule, Expected, Actual>` |
 
 All errors carry specific types in their template arguments so
 diagnostics are grep-friendly.
+
+### Audit negative-tests (scaffold)
+
+Each audit's correctness requires that it FAILS when given a theory
+that breaks its invariant — silent-pass is the most dangerous failure
+mode for compile-time static_asserts. The audits ship with no
+negative-test harness in the initial drop. When one is added, it
+would live at `crates/gpu-search/tests/audit_negatives.cu` and follow
+this shape:
+
+```cpp
+// Compile each fragment with `#if AUDIT_NEG_<tag>` and assert that the
+// expected error template appears in the compile output. Runs under
+// `cargo test --features audit-negatives` (a feature that exposes the
+// failing compilations as expected-fail build steps).
+
+#if AUDIT_NEG_MISSING_PROGRAM_FOR
+struct BadTheory { using Sig = Signature<Foo>; /* no ProgramFor<Foo> */ };
+static_assert(TheoryExhaustiveFor<BadTheory::Sig, BadTheory>::value);
+// expected: errors::MissingProgramFor<Foo>
+#endif
+
+#if AUDIT_NEG_CONFLICTING_RULES
+// Two rules with equivalent normalized matches + overlapping scope +
+// different classifications.
+#endif
+
+// ... one fragment per audit, one per named error type.
+```
+
+Per-audit negative fragments needed: `MissingProgramFor`,
+`ConflictingRules`, `TerminalNotLast`, `NegationEncodingInverseLawMissing`,
+`MissingIdentity`, `MissingInverseCancel`, `IdentityAbsorberCollision`,
+`CircularHomomorphism`, `BackendDoesNotSupportShape`,
+`ComputeTestVectorFailed`, `MeasureMismatch`, plus the duplicate-shapes
+`static_assert` message.
 
 ---
 
@@ -2815,7 +2856,7 @@ everything ships.
 2. **Write `backend/gpu/` files (generic runtime):**
    - `decision.cuh` — generic `SavedFrameN<N>` template, `DecisionT<SF>`
      template, helper constructors.
-   - `konts.cuh` — `ChainKont`, `TreeKont`, `KontsFor`,
+   - `konts.cuh` — `TreeKont`, `KontsFor`,
      `CollectKontsFromShapes`, generic `kont_dispatch_impl`.
    - `lower.cuh` — generic `Lower<ShapeTag>` specializations (shape
      families only; no theory-specific types).
@@ -2915,7 +2956,6 @@ Re-open this doc and update Part X if any of these happen post-landing:
 | Canonical form | The normal form an expression rewrites to, given the theory's rules. |
 | Canonical seed | A declared fixed pool slot for a canonical value (`EXPR_RAT_ZERO`, `EXPR_VAR0`, etc.). |
 | Catamorphism | A structural recursion over an algebraic data type. `InterpretForRuntime` and `InterpretForStatic` are catamorphisms over the Program AST. |
-| `ChainKont<Ops>` | Synthesized continuation type for linear `CallChain<OpChain...>` shapes; handles the chain-suffix `Ops`. |
 | `ChildExprs<Ks...>` | Aggregate of operand Exprs with their compile-time kinds; populated by the alg-dispatch bridge, consumed by `InterpretForRuntime`. |
 | Classification | Library-computed tag naming a rule's algebraic role, derived from normalized (Match, Action). |
 | `ClassifyRule` | Priority template that returns the classification tag for a rule. |
@@ -2958,7 +2998,7 @@ Re-open this doc and update Part X if any of these happen post-landing:
 | Rule | The leaf of the rewrite AST: `Rule<Match, Action, Meta>`. |
 | `SavedFrame` | Fixed-size `Expr` array carrying a continuation's saved operands; sized by `max_saved_slots_v`. |
 | Scope | A rule's effective domain: the `Intersect` of every enclosing `Scoped<D, ...>`. Computed by `ScopeOf<Program, Rule>`. |
-| Shape | Lowering-time classification of an Action (`PureReturn`, `TailInto<Op>`, `CallChain<...>`, `CallTree<Plan>`, etc.). |
+| Shape | Lowering-time classification of an Action (`PureReturn`, `TailInto<Op>`, `CallTree<Plan>`, etc.). |
 | `ShapeOf` | Library trait returning the shape tag for a normalized Action. |
 | Signature | Minimal operator declaration: `Signature<Op...>` + `ArityOf<Op>` + `KindsAllowed<Op>` specializations. |
 | `SavedRef<I>` | Placeholder in a `Plan` `BArg` standing for position I in the `SavedFrame`. Valid only in BArgs (read at continuation-fire time). |
@@ -2983,13 +3023,21 @@ Re-open this doc and update Part X if any of these happen post-landing:
 
 ### Files to relocate or retire
 
-- `src/eml_rewrite_language.cuh` — split: the kind tags move to
-  `src/syntax/eml/kinds.cuh`; the `ArityOf` specializations move to
-  `src/syntax/eml/arity.cuh`. No content change; pure relocation.
+- `src/eml_rewrite_language.cuh` — split across `src/syntax/eml/`:
+  `kinds.cuh` (kind tags + `Kind` concept + `KindPriority`), `expr.cuh`
+  (runtime `Expr` / `Id` / `Node` handles), and `arity.cuh` (`ArityOf` /
+  `KindsAllowed` specializations). No content change; pure relocation.
 - `src/eml_rewrite_theory.cuh` — retired. `*Case` specializations are
   replaced by the `InterpretForRuntime` delegator in
   `src/backend/gpu/eml/handlers.cuh`. Hand-coded `Alg` / `Kont` tag
   definitions are retired in favor of the synthesized registry.
+- `src/term_rewrite_core.cuh` — moved to `src/syntax/core.cuh`. Holds
+  the basis-agnostic kind-options vocabulary (`NullaryKind`, `UnaryKind`,
+  `BinaryKind`, `ValueKind`, arity/finiteness/commutativity tags,
+  `index_of_v`, `tuple_head_t`).
+- `src/term_rewrite_dispatch.cuh` — moved to `src/syntax/eml/dispatch.cuh`.
+  The `visit_expr` dispatch is EML-specific (operates on
+  `syntax::eml::Expr`) and lives with the rest of the syntax layer.
 
 ### Files to create
 
@@ -3007,18 +3055,27 @@ Re-open this doc and update Part X if any of these happen post-landing:
 - `rewrite/shape.cuh` — Shape tags, `ShapeOf`, `CollectShapes`,
   `CollectShapeOrigins`.
 - `rewrite/concepts.cuh` — `RuleC`, `ProgramC`, `MatchC`, `ActionC`,
-  `ComputeC`, `PredicateC`, `DomainC`, `SignatureC`.
+  `ComputeC`, `PredicateC`, `DomainC`, `SignatureC`, `TheoryC`.
+- `rewrite/scope.cuh` — `ScopeOf_t<Program, Rule>` walker and
+  `CollectShapeOrigins_t<Theory, Sig>` (`ShapeOrigin<Op, Rule, Shape>`).
 - `rewrite/audits.cuh` — `TheoryExhaustiveFor`, `NoConflictingRules`,
-  `CommutativeMonoid`, `AbelianGroup`, `DistinctIdentityAbsorber`,
-  `NoCircularHomomorphisms`.
+  `CommutativeMonoid`, `UnconditionalCommutativeMonoid`, `AbelianGroup`,
+  `DistinctIdentityAbsorber`, `NoCircularHomomorphisms`,
+  `BackendCoversTheory` (with ShapeOrigin-based diagnostics),
+  `NegationEncodingConsistent`, `MeasureConsistency`,
+  `NoDuplicateShapes`.
+- `rewrite/algebra_laws.cuh` — compile-time static_asserts proving the
+  Seq-monoid / Scoped-functor identities (Part VIII).
 - `rewrite/errors.cuh` — Named error types
   (`BackendDoesNotSupportShape`, `ConflictingRules`, etc.).
 - `rewrite/encoding.cuh` — `NegationEncoding` +
   `NegationEncodingConsistent`.
 - `rewrite/computes.cuh` — `computes::RatAdd`, `RatSub`, `RatMul`,
-  `RatNeg`, `RatRecip`, `RatAbs`, `RatFromInt`, `RatCompare`, `Compose`.
-  Each primitive ships with declared properties; CI-side exhaustive
-  verification over bounded domains + symbolic property checks.
+  `RatNeg`, `Compose`. Each primitive ships with declared properties;
+  CI-side exhaustive verification over bounded domains + symbolic
+  property checks. Additional primitives (`RatRecip`, `RatAbs`,
+  `RatFromInt`, `RatCompare`) are reserved in the vocabulary but not
+  shipped until a theory needs them.
 - `rewrite/predicates.cuh` — `predicates::KindEquals`, `IsFinite`,
   `IsInfinite`, `IsUndef`, `IsRat`, `RatEqualsLit`, `RatInRange`,
   `RatPositive`, `RatNegative`, `RatZero`, `RatNonZero`, `RatEq`,
@@ -3034,22 +3091,33 @@ Re-open this doc and update Part X if any of these happen post-landing:
 
 - `backend/gpu/decision.cuh` — `Decision`, `Frame`, `SavedFrame`.
 - `backend/gpu/alg.cuh` — generic `Alg` tag-list machinery.
-- `backend/gpu/konts.cuh` — `ChainKont`, `TreeKont` (templates),
-  `KontsFor`, `CollectKonts`, `kont_dispatch`, `kont_index_v`.
+- `backend/gpu/konts.cuh` — `TreeKont` (template), `KontsFor`,
+  `CollectKontsFromShapes`, `kont_dispatch_impl`, `kont_index_v`.
 - `backend/gpu/hylo.cuh` — Trampoline (unchanged structurally).
 - `backend/gpu/kind_switch.cuh` — `switch_over_kinds<Universe>` helper
   used by the alg-dispatch bridge.
 
 **`backend/gpu/eml/` EML-specific backend layer:**
 
-- `backend/gpu/eml/supported_shapes.cuh` — `SupportedShapes` declaration.
+- `backend/gpu/eml/alg.cuh` — EML `Alg*` tags (`AlgMul`, `AlgSub`,
+  `AlgAdd`, `AlgRecip`, `AlgLn`, `AlgExp`) + the `Algs` tuple.
+- `backend/gpu/eml/rewrite_logic.cuh` — `Decision` / `SavedFrame` /
+  `Frame` typedefs + the three Decision factories (`done` / `tail` /
+  `call`). The hand-coded `*Case<A, B>` specializations and Konts that
+  originally lived here were retired in #34 / #35.
+- `backend/gpu/eml/resolve.cuh` — `resolve_head` / `resolve_barg` /
+  `fill_saved` Strategy-I resolvers consumed by `Lower<CallTree>`.
+- `backend/gpu/eml/supported_shapes.cuh` — `SupportedShapes` declaration
+  and the `derive::build_to_plan` metaprogram that synthesizes
+  `canonical_plan` specializations (including the multi-non-flat
+  `Identity + CarrySaved` form for `RawRecipMul`).
 - `backend/gpu/eml/lower.cuh` — `Lower<ShapeTag>` specializations naming
   `theory::eml` types.
 - `backend/gpu/eml/match_eval.cuh` — `MatchAppliesAt`,
   `MatchExtractBindings`, `MatchValueCheck` implementations.
-- `backend/gpu/eml/alg_handlers.cuh` — `alg_handler_for<Op>` per EML op.
-- `backend/gpu/eml/handlers.cuh` — `EmlBackend` aggregate bundling all
-  handlers for `InterpretForRuntime`.
+- `backend/gpu/eml/handlers.cuh` — `EmlBackend` aggregate, the generic
+  `AlgEntry<Op>` template (unifies binary and unary dispatch), the
+  `sym_*` helpers, and `EmlRuntime`.
 
 **`theory/eml/` EML theory:**
 
@@ -3060,13 +3128,32 @@ Re-open this doc and update Part X if any of these happen post-landing:
   `rewrite::computes::*`; predicates from `rewrite::predicates::*`. No
   theory-level `computes.cuh` — the closed DSL requires authors to use
   library-provided primitives only.
-- `theory/eml/audits.cuh` — `static_assert` audit block.
+- `theory/eml/compute_properties.cuh` — theory-specific
+  `theory_properties_of<Prim>` specializations (IdentityOn,
+  RightIdentityOn, AbsorberOn with theory-chosen seeds) +
+  `OverflowPolicy<backend::gpu::State>` + `BackendRatIntern<State>` +
+  `BackendInternFor<State>` specializations.
+- `theory/eml/plan_properties.cuh` — `rewrite::plan::has_unwrap_rule`
+  specializations (currently `<Recip>` only).
+- `theory/eml/audits.cuh` — `static_assert` audit block tying
+  `kMaxSavedSlots` to `rewrite::max_saved_slots_v<SupportedShapes>`
+  and `HYLO_STACK_SIZE` to the deepest plan's stage count.
+
+**`syntax/` layer:**
+
+- `syntax/core.cuh` — basis-agnostic kind-options vocabulary (see
+  "Files to relocate or retire" above).
 
 **`syntax/eml/` EML syntax layer:**
 
 - `syntax/eml/kinds.cuh` — kind tags (`Mul`, `Sub`, `Add`, `Ln`, `Exp`,
-  `Recip`, `Rat`, `Undef`, etc.).
-- `syntax/eml/arity.cuh` — `rewrite::ArityOf<Op>` specializations.
+  `Recip`, `Rat`, `Undef`, etc.) + `KindPriority` for semantic child
+  ordering (Part II canonicalization).
+- `syntax/eml/expr.cuh` — runtime `Expr` / `Id<K>` / `Node` handles.
+- `syntax/eml/arity.cuh` — `rewrite::ArityOf<Op>` / `KindsAllowed<Op>`
+  specializations.
+- `syntax/eml/dispatch.cuh` — `visit_expr(e, v)` kind-visitor with
+  compile-time exhaustiveness check across the `Kinds` tuple.
 
 **Pre-landing:**
 
@@ -3075,26 +3162,52 @@ Re-open this doc and update Part X if any of these happen post-landing:
 
 ## Appendix C: Rule inventory
 
-Cross-reference from current code to framework representation. Every
-rule in the current EML rule set classifies to a named category; none
-fall to `Rearrangement`.
+This appendix is a **pattern catalog**, not the full rule set. It names
+the canonical classifications every EML rule falls into — each row is
+an instance of a `Rule<Match, Action, Meta>` wrapped in `Scoped` /
+`Seq` as needed. The actual `theory::eml::EmlTheory::ProgramFor<Op>`
+specializations expand this catalog with per-op special-value rules
+(infinity arithmetic, undef propagation, singular-input lowering) that
+were migrated from the hand-coded `*Case<A, B>` branches across PR #20.
+Every rule classifies to a named category; none fall to
+`Rearrangement`.
 
-| Current code | Location | Classification | Framework representation |
-| --- | --- | --- | --- |
-| Undef propagation (Mul, Add, Sub) | `eml_rewrite_theory.cuh:230-233` et al. | `Propagation<Op, Undef, CanonUndef>` | `Scoped<HasUndef, UndefPropagationRule>` in `UniversalBinaryRules` |
-| `MulCase<Rat, Rat>` constant | `:240-246` | `ConstantEval<Mul, computes::RatMul>` | `Rule<Shape<Mul, Var<0>, Var<1>>, Return<Compute<computes::RatMul, Ref<0>, Ref<1>>>, ...>` |
-| `Mul(1, x) → x` (covers both orderings) | `:264-266` | `Identity<Mul, LeftSide, CanonRatOne>` | `Rule<Shape<Mul, Exactly<CanonRatOne>, Var<0>>, Return<Ref<0>>, ...>` |
-| `Mul(0, x) → 0` (finite, covers both orderings) | `:267` | `Absorber<Mul, LeftSide, CanonRatZero, CanonRatZero>` | `Scoped<FiniteDomain, Rule<..., Return<Canonical<CanonRatZero>>, ...>>` |
-| `Mul(-1, x) → Sub(0, x)` (covers both orderings) | `:272-274` | `NegationInteraction<NegEncoding, Mul, Build<Sub, Zero, Ref<0>>>` | `Rule<Shape<Mul, RatLit<Rat, -1>, Var<0>>, Normalize<Build<Sub, Canonical<CanonRatZero>, Ref<0>>>, ...>` |
-| `x * Recip(x) → 1` (canonical form; post-intern Var precedes Recip) | `:275-280` | `InverseCancel<Mul, Recip, CanonRatOne, RightNested>` | `Rule<Shape<Mul, Var<0>, Shape<Recip, Var<0>>>, Return<Canonical<CanonRatOne>>, ...>` |
-| `Recip(Mul(a, b))` | `:254-260` | `Distribution<Recip, Mul>` | `Rule<Shape<Recip, Shape<Mul, Var<0>, Var<1>>>, Normalize<Build<Mul, Normalize<Build<Recip, Ref<0>>>, Normalize<Build<Recip, Ref<1>>>>>, ...>` |
-| `Ln(Exp(x)) → x` | — | `InversePair<Ln, Exp>` | `Rule<Shape<Ln, Shape<Exp, Var<0>>>, Return<Ref<0>>, ...>` |
-| `Exp(Ln(x)) → x` | — | `InversePair<Exp, Ln>` | analogous |
-| `Add(Ln a, Ln b)` | `:446-448` | `Homomorphism<Add, Mul, Ln, Inward>` | `Rule<Shape<Add, Shape<Ln, Var<0>>, Shape<Ln, Var<1>>>, Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Ref<1>>>>>, ...>` |
-| `Sub(Ln a, Ln b)` | `:394-396` | `HomomorphismWithInv<Sub, Mul, Ln, Recip>` | `Rule<..., Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Normalize<Build<Recip, Ref<1>>>>>>>, ...>` |
-| `Sub(a, Sub(0, b)) → Add(a, b)` | `:364-393` | `NegationCompose<NegEncoding, Sub>` | `Rule<Shape<Sub, Var<0>, Shape<Sub, Exactly<CanonRatZero>, Var<1>>>, Normalize<Build<Add, Ref<0>, Ref<1>>>, ...>` |
-| `Add(Sub(0, x), y) → Sub(y, x)` (covers both orderings) | `:436-444` | `NegationInteraction<NegEncoding, Add, Build<Sub, Ref<1>, Ref<0>>>` | analogous |
-| Terminal intern | `intern_*<Op>` | `TerminalConstructor<Op>` | `Terminal<Op>` |
+Current rule-count breakdown (see `src/theory/eml/theory.cuh`):
+
+| Op | Body rules | Notable content |
+| --- | --- | --- |
+| `Mul` | 16 | Inf × {Inf, 0, Rat-signed, Var}, Rat × Rat, Identity, Absorber (Scoped<FiniteDomain>), -1 bridge, Recip inverse cancel |
+| `Sub` | 17 | Rat × Rat, Inf cases, `sub_self`, `sub_zero_sub_zero_x`, `sub_x_zero`, Ln split, nested Sub simplifications |
+| `Add` | 9 | Rat × Rat, Inf cases, Identity, inverse law (`add_inverse`), Sub(0,X) compose (two orderings), Ln join |
+| `Ln` | 7 | `ln_exp`, Undef/NegInf/PosInf/One/Zero/RatNegative special values |
+| `Exp` | 5 | `exp_ln`, Undef/NegInf/PosInf/Zero special values |
+| `Recip` | 8 | `recip_recip`, Undef/±Inf/Zero/One/-1 special values, Recip(Mul) distribution |
+
+Plus three `UndefPropagation` rules (one each for Mul/Sub/Add,
+`Scoped<HasUndef>`) and six `Terminal<Op>` constructors. The
+`add_self` pattern (`Add(x, x)`) was removed in #59 — the framework
+encoding normalized to `Mul(1, x)` which simplified to `x` rather than
+the arithmetically correct `2x`; `Add(x, x)` now falls through to
+`Terminal<Add>` and stays as `Add(x, x)`, which is semantically safe.
+
+Pattern catalog:
+
+| Pattern | Classification | Framework representation |
+| --- | --- | --- |
+| Undef propagation (Mul, Add, Sub) | `Propagation<Op, Undef, CanonUndef>` | `Scoped<HasUndef, Rule<Shape<Op, Var<0>, Var<1>>, Return<Canonical<CanonUndef>>, ...>>` |
+| `MulCase<Rat, Rat>` constant | `ConstantEval<Mul, computes::RatMul>` | `Rule<Shape<Mul, Var<0>, Var<1>>, Return<Compute<computes::RatMul, Ref<0>, Ref<1>>>, ...>` |
+| `Mul(1, x) → x` (covers both orderings) | `Identity<Mul, LeftSide, CanonRatOne>` | `Rule<Shape<Mul, Exactly<CanonRatOne>, Var<0>>, Return<Ref<0>>, ...>` |
+| `Mul(0, x) → 0` (finite, covers both orderings) | `Absorber<Mul, LeftSide, CanonRatZero, CanonRatZero>` | `Scoped<FiniteDomain, Rule<..., Return<Canonical<CanonRatZero>>, ...>>` |
+| `Mul(-1, x) → Sub(0, x)` (covers both orderings) | `NegationInteraction<NegEncoding, Mul, Build<Sub, Zero, Ref<0>>>` | `Rule<Shape<Mul, RatLit<Rat, -1>, Var<0>>, Normalize<Build<Sub, Canonical<CanonRatZero>, Ref<0>>>, ...>` |
+| `x * Recip(x) → 1` (canonical form; post-intern Var precedes Recip) | `InverseCancel<Mul, Recip, CanonRatOne, RightNested>` | `Rule<Shape<Mul, Var<0>, Shape<Recip, Var<0>>>, Return<Canonical<CanonRatOne>>, ...>` |
+| `Recip(Mul(a, b))` | `Distribution<Recip, Mul>` | `Rule<Shape<Recip, Shape<Mul, Var<0>, Var<1>>>, Normalize<Build<Mul, Normalize<Build<Recip, Ref<0>>>, Normalize<Build<Recip, Ref<1>>>>>, ...>` |
+| `Ln(Exp(x)) → x` | `InversePair<Ln, Exp>` | `Rule<Shape<Ln, Shape<Exp, Var<0>>>, Return<Ref<0>>, ...>` |
+| `Exp(Ln(x)) → x` | `InversePair<Exp, Ln>` | analogous |
+| `Add(Ln a, Ln b)` | `Homomorphism<Add, Mul, Ln, Inward>` | `Rule<Shape<Add, Shape<Ln, Var<0>>, Shape<Ln, Var<1>>>, Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Ref<1>>>>>, ...>` |
+| `Sub(Ln a, Ln b)` | `HomomorphismWithInv<Sub, Mul, Ln, Recip>` | `Rule<..., Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Normalize<Build<Recip, Ref<1>>>>>>>, ...>` |
+| `Sub(a, Sub(0, b)) → Add(a, b)` | `NegationCompose<NegEncoding, Sub>` | `Rule<Shape<Sub, Var<0>, Shape<Sub, Exactly<CanonRatZero>, Var<1>>>, Normalize<Build<Add, Ref<0>, Ref<1>>>, ...>` |
+| `Add(Sub(0, x), y) → Sub(y, x)` (covers both orderings) | `NegationInteraction<NegEncoding, Add, Build<Sub, Ref<1>, Ref<0>>>` | analogous |
+| Terminal intern | `TerminalConstructor<Op>` | `Terminal<Op>` |
 
 **Note on mirror collapse.** Under the semantic child ordering (Part II),
 commutative operators canonicalize their children at intern time. Rules
@@ -3182,9 +3295,9 @@ For doc cross-references:
   `Rearrangement`) with priority-ordered `ClassifyRule` dispatch; every
   current rule classifies to a named tag with zero `Rearrangement`s;
   (7) shape-tag vocabulary (`PureReturn`, `ReturnCompute`, `TailInto`,
-  `CallChain`, `CallTree`) driving `Lower<ShapeTag>` specializations;
-  mechanical `Kont` synthesis via `ChainKont` / `TreeKont` +
-  `CollectKonts`, eliminating the hand-coded `KontX` tags entirely;
+  `CallTree`) driving `Lower<ShapeTag>` specializations; mechanical
+  `Kont` synthesis via `TreeKont` + `CollectKontsFromShapes`,
+  eliminating the hand-coded `KontX` tags entirely;
   (8) named error types (`BackendDoesNotSupportShape`,
   `ConflictingRules`, `MissingProgramFor`, `TerminalNotLast`,
   `NegationEncodingInverseLawMissing`, `ComputeTestVectorFailed`, etc.)
@@ -3206,7 +3319,7 @@ For doc cross-references:
 - **2026-04-17 (r5).** Gap-closure revision. Addresses underspecified
   machinery and cross-layer ambiguities identified in review:
   (1) backend layering split — generic `backend::gpu::` hosts
-  `Decision` / `hylo` / `ChainKont` / `TreeKont` / generic dispatch;
+  `Decision` / `hylo` / `TreeKont` / generic dispatch;
   theory-specific `backend::gpu::eml::` declares `SupportedShapes`,
   `EmlBackend`, `Lower<ShapeTag>` specializations over `theory::eml`
   types, alg handlers, and match evaluators;
@@ -3282,9 +3395,9 @@ For doc cross-references:
   (2) backend namespace discipline enforced — `SupportedShapes`,
   `Konts`, `kMaxSavedSlots`, `SavedFrame`, `Decision`, `Frame`, and the
   alg-tag registry (`Algs`, `alg_index_v`, `alg_tag_for`) live in
-  `backend::gpu::eml::`; only template machinery (`ChainKont`,
-  `TreeKont`, `KontsFor`, `CollectKontsFromShapes`, `kont_dispatch_impl`,
-  generic `Decision` / `SavedFrame` templates) lives in `backend::gpu::`;
+  `backend::gpu::eml::`; only template machinery (`TreeKont`,
+  `KontsFor`, `CollectKontsFromShapes`, `kont_dispatch_impl`, generic
+  `Decision` / `SavedFrame` templates) lives in `backend::gpu::`;
   (3) `Signature::kinds` materialized via a `KindsAllowed<Op>`
   specialization per operator with `Signature` computing the
   deduplicated union; `SignatureC` updated to require it;
@@ -3310,7 +3423,7 @@ For doc cross-references:
   (10) runtime-primitives preamble added to Part V documenting
   `Decision`, `SavedFrameN`, `Algs`, `alg_index_v`, `alg_tag_for`,
   `intern_for` before the Lower sketches reference them;
-  (11) glossary expanded for r5/r6 additions (`Bindings`, `ChainKont`,
+  (11) glossary expanded for r5/r6 additions (`Bindings`,
   `ChildExprs`, `ClassifyRule`, `EmlBackend`, `InterpretForRuntime`,
   `InterpretForStatic`, `Intersect`, `MatchAppliesAt`,
   `MatchExtractBindings`, `MatchValueCheck`, `NeverDomain`, `Plan`,

@@ -7,7 +7,7 @@
 // `expr.cuh`. Rewrite-library Arity/KindsAllowed specializations live in
 // `arity.cuh`.
 
-#include "../../term_rewrite_core.cuh"
+#include "../core.cuh"
 
 namespace syntax::eml {
 
@@ -90,5 +90,69 @@ constexpr uint8_t priority_of_disc(uint8_t disc) {
     };
     return table[disc];
 }
+
+// Pure swap-decision used by `intern_binary`. Extracted so the
+// canonicalization rule is callable at compile time and can be
+// property-tested via static_asserts below. A `true` return means
+// intern_binary should swap children to canonicalize.
+//
+// Rule: lower priority class wins position 0; within a priority
+// class, lower pool idx wins position 0.
+[[nodiscard]] __forceinline__ __host__ __device__
+constexpr bool commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
+                                      uint8_t b_disc, uint8_t b_idx) {
+    const uint8_t a_pri = priority_of_disc(a_disc);
+    const uint8_t b_pri = priority_of_disc(b_disc);
+    return (a_pri > b_pri) || (a_pri == b_pri && a_idx > b_idx);
+}
+
+// ---------- Canonicalization invariants (I2 property audit) ----------
+//
+// Compile-time property tests for `commutative_needs_swap`. These
+// encode DESIGN §"Canonical child ordering" (lines 160-195) as
+// static_assertions so a regression in the priority table or swap
+// rule surfaces at compile time, not as a mysterious K-count drift.
+//
+// The triple represents (disc, idx). We pick one representative per
+// priority band plus in-band index cases.
+
+// Well-formed priority table: monotone across priority bands.
+static_assert(priority_of_disc(disc_v<Undef>)  == 0, "Undef priority");
+static_assert(priority_of_disc(disc_v<NegInf>) == 0, "NegInf priority");
+static_assert(priority_of_disc(disc_v<PosInf>) == 0, "PosInf priority");
+static_assert(priority_of_disc(disc_v<Rat>)    == 1, "Rat priority");
+static_assert(priority_of_disc(disc_v<Var0>)   == 2, "Var0 priority");
+static_assert(priority_of_disc(disc_v<Var1>)   == 2, "Var1 priority");
+static_assert(priority_of_disc(disc_v<Mul>)    == 3, "Mul priority (compound default)");
+static_assert(priority_of_disc(disc_v<Recip>)  == 3, "Recip priority (compound default)");
+
+// Across-band: lower priority kind always wins position 0 regardless of idx.
+static_assert(!commutative_needs_swap(disc_v<Rat>, 9,  disc_v<Mul>, 0),
+              "Rat (pri 1) must precede Mul (pri 3) even with higher idx");
+static_assert( commutative_needs_swap(disc_v<Mul>, 0,  disc_v<Rat>, 9),
+              "Mul (pri 3) must be swapped past Rat (pri 1)");
+static_assert(!commutative_needs_swap(disc_v<Undef>, 5, disc_v<Var0>, 0),
+              "Undef (pri 0) must precede Var0 (pri 2) even with higher idx");
+
+// Within-band: lower idx wins.
+static_assert(!commutative_needs_swap(disc_v<Mul>, 3, disc_v<Recip>, 7),
+              "Same priority class (3): idx 3 precedes idx 7");
+static_assert( commutative_needs_swap(disc_v<Recip>, 7, disc_v<Mul>, 3),
+              "Same priority class (3): idx 7 must be swapped past idx 3");
+
+// I2 antisymmetry (for distinct (disc, idx) pairs):
+//   needs_swap(a, b) XOR needs_swap(b, a) is TRUE
+//   (exactly one of the two orderings is canonical).
+static_assert(commutative_needs_swap(disc_v<Mul>, 5, disc_v<Rat>, 2)
+           != commutative_needs_swap(disc_v<Rat>, 2, disc_v<Mul>, 5),
+              "commutative_needs_swap must be antisymmetric");
+static_assert(commutative_needs_swap(disc_v<Var0>, 3, disc_v<Var1>, 1)
+           != commutative_needs_swap(disc_v<Var1>, 1, disc_v<Var0>, 3),
+              "commutative_needs_swap must be antisymmetric within band");
+
+// Reflexive case: identical (disc, idx) → no swap needed (intern_binary
+// for Op(x, x) is always fine in either argument order).
+static_assert(!commutative_needs_swap(disc_v<Var0>, 7, disc_v<Var0>, 7),
+              "identical (disc, idx) must not trigger swap");
 
 }  // namespace syntax::eml

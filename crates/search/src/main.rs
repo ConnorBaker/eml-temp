@@ -120,14 +120,15 @@ fn main() {
         } => {
             if trace_rules {
                 eprintln!(
-                    "# --trace-rules: device printf goes to stderr when the gpu-search\n\
-                     # crate is built with --features rule-tracing. Pipe stderr through\n\
-                     # `gpu_search::rule_tracing::parse_rule_firings` for aggregation.\n\
+                    "# --trace-rules: CUDA device printf routes to stdout when the\n\
+                     # gpu-search crate is built with --features rule-tracing. Pipe\n\
+                     # stdout through `gpu_search::rule_tracing::parse_rule_firings`\n\
+                     # for aggregation.\n\
                      # Example shell pipeline:\n\
-                     #   tree-search search {max_k} {target} --base {base} --gpu 2> trace.log\n\
+                     #   tree-search search {max_k} {target} --base {base} --gpu > trace.log\n\
                      #   grep 'rule fired:' trace.log | sort | uniq -c | sort -rn\n\
                      # Rebuild with rule-tracing:\n\
-                     #   cargo build --release -p tree-search --features 'gpu rule-tracing'"
+                     #   cargo build --release -p tree-search --features rule-tracing"
                 );
             }
             let base_obj = resolve_base(&base);

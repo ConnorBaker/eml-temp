@@ -11,11 +11,42 @@
 
 namespace backend::gpu {
 
+// OverflowReason distinguishes the three causes of aborted rewriting
+// so post-search diagnostics can point at the right knob.
+//   None       — no overflow encountered.
+//   PoolFull   — the flat pool reached POOL_SIZE; widen POOL_SIZE.
+//   InternCap  — one disc hit INTERN_CAP; widen INTERN_CAP or diagnose
+//                a canonicalization bug that's bloating a kind class.
+//   HyloStack  — the trampoline Frame stack exceeded HYLO_STACK_SIZE;
+//                widen HYLO_STACK_SIZE or trim plan depth.
+enum class OverflowReason : uint8_t {
+    None      = 0,
+    PoolFull  = 1,
+    InternCap = 2,
+    HyloStack = 3,
+};
+
 struct State {
     syntax::eml::Node pool[POOL_SIZE];
     uint8_t           pool_size;
     bool              overflow;
+    OverflowReason    overflow_reason;
 };
+
+// Soft cap on State footprint. GPU local-memory pressure scales with
+// this; exceeding the cap likely regresses register spills and kernel
+// occupancy (baseline: ~77ms / 37 regs / 82% occupancy per DESIGN).
+// Raise deliberately and re-profile if State legitimately needs to grow.
+static_assert(sizeof(State) <= POOL_SIZE * sizeof(syntax::eml::Node) + 16,
+              "State has grown beyond its soft cap; re-profile kernel "
+              "register pressure and occupancy before raising the bound.");
+
+// set_overflow is the single sink for overflow flagging. Keeping the
+// bool `overflow` in sync with `overflow_reason` makes the existing
+// `overflowed()` fast-path check unchanged while enabling reason
+// inspection at post-search time.
+[[nodiscard]] __forceinline__ __device__
+syntax::eml::Expr set_overflow(State* s, OverflowReason r);
 
 template <class K>
 [[nodiscard]] __forceinline__ __device__
@@ -44,8 +75,20 @@ __forceinline__ __device__ void init_state(State* s) {
     #pragma unroll
     for (uint8_t i = 0; i < theory::eml::CANONICAL_COUNT; i++)
         s->pool[i] = theory::eml::CANONICAL_NODES[i];
-    s->pool_size = theory::eml::CANONICAL_COUNT;
-    s->overflow  = false;
+    s->pool_size       = theory::eml::CANONICAL_COUNT;
+    s->overflow        = false;
+    s->overflow_reason = OverflowReason::None;
+}
+
+[[nodiscard]] __forceinline__ __device__
+syntax::eml::Expr set_overflow(State* s, OverflowReason r) {
+    s->overflow = true;
+    // Keep the first reason to land; later overflows in the same
+    // search cascade don't overwrite a more-informative earlier cause.
+    if (s->overflow_reason == OverflowReason::None) {
+        s->overflow_reason = r;
+    }
+    return theory::eml::EXPR_UNDEF;
 }
 
 [[nodiscard]] __forceinline__ __device__
@@ -57,9 +100,11 @@ syntax::eml::Expr intern(State* s, uint8_t disc, int8_t c1, uint8_t c2) {
         if (n == target) return n.to_expr(i);
         if (n.disc() == disc) disc_count++;
     }
-    if (disc_count >= INTERN_CAP || s->pool_size >= POOL_SIZE) [[unlikely]] {
-        s->overflow = true;
-        return theory::eml::EXPR_UNDEF;
+    if (disc_count >= INTERN_CAP) [[unlikely]] {
+        return set_overflow(s, OverflowReason::InternCap);
+    }
+    if (s->pool_size >= POOL_SIZE) [[unlikely]] {
+        return set_overflow(s, OverflowReason::PoolFull);
     }
     uint8_t id = s->pool_size++;
     s->pool[id] = target;
@@ -80,16 +125,12 @@ syntax::eml::Expr intern_binary(State* s, syntax::eml::Expr c1, syntax::eml::Exp
     uint8_t a = c1.idx(), b = c2.idx();
     if constexpr (syntax::eml::is_commutative_v<K>) {
         // Semantic kind-priority canonicalization per DESIGN §"Canonical
-        // child ordering for commutative operators" (lines 160-195):
-        //   Undef/NegInf/PosInf (pri 0) < Rat (pri 1)
-        //   < Var0/Var1 (pri 2) < compound ops (pri 3).
-        // Tie-break within a priority class by pool idx, matching the
-        // prior pool-idx-only canon so two same-priority kinds
-        // canonicalize deterministically.
-        uint8_t a_pri = syntax::eml::priority_of_disc(c1.disc());
-        uint8_t b_pri = syntax::eml::priority_of_disc(c2.disc());
-        bool swap = (a_pri > b_pri) || (a_pri == b_pri && a > b);
-        if (swap) { uint8_t t = a; a = b; b = t; }
+        // child ordering for commutative operators" (lines 160-195).
+        // The decision rule + its property tests live in
+        // syntax/eml/kinds.cuh as `commutative_needs_swap`.
+        if (syntax::eml::commutative_needs_swap(c1.disc(), a, c2.disc(), b)) {
+            uint8_t t = a; a = b; b = t;
+        }
     }
     return intern(s, syntax::eml::disc_v<K>, static_cast<int8_t>(a), b);
 }

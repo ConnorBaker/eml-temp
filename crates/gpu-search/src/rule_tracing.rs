@@ -2,9 +2,9 @@
 //!
 //! When the `rule-tracing` Cargo feature is enabled (sets
 //! `-DKERNEL_TRACE_RULES` on the CUDA compile), each fired declarative
-//! rule emits a device `printf("rule fired: %s\n", Meta::name)`. Device
-//! printfs route to stderr. This module parses that stream into a
-//! per-Meta-tag tally.
+//! rule emits a device `printf("rule fired: %s\n", Meta::name)`. CUDA
+//! device printfs route to the host process's **stdout**. This module
+//! parses that stream into a per-Meta-tag tally.
 //!
 //! Usage (with rule-tracing feature enabled):
 //!
@@ -16,8 +16,8 @@
 //!     .args(["search", "3", "mul", "--base", "eml", "--gpu"])
 //!     .output()
 //!     .unwrap();
-//! let stderr = String::from_utf8_lossy(&out.stderr);
-//! let counts = rule_tracing::parse_rule_firings(&stderr);
+//! let stdout = String::from_utf8_lossy(&out.stdout);
+//! let counts = rule_tracing::parse_rule_firings(&stdout);
 //! for (name, n) in rule_tracing::sorted_by_count(&counts) {
 //!     println!("{n:>6}  {name}");
 //! }
@@ -34,13 +34,13 @@ use std::collections::HashMap;
 /// `rewrite/interpret_runtime.cuh`.
 const PREFIX: &str = "rule fired: ";
 
-/// Parse a stderr buffer for "rule fired: <name>" lines and return a
-/// count per Meta::name tag. Unrelated stderr lines are ignored. Input
-/// is usually from `std::process::Output::stderr` converted via
-/// `String::from_utf8_lossy`.
-pub fn parse_rule_firings(stderr: &str) -> HashMap<String, u64> {
+/// Parse a captured output buffer for "rule fired: <name>" lines and
+/// return a count per Meta::name tag. Unrelated lines are ignored.
+/// Input is usually from `std::process::Output::stdout` (device printf
+/// routes there under CUDA) converted via `String::from_utf8_lossy`.
+pub fn parse_rule_firings(output: &str) -> HashMap<String, u64> {
     let mut counts = HashMap::new();
-    for line in stderr.lines() {
+    for line in output.lines() {
         if let Some(rest) = line.strip_prefix(PREFIX) {
             *counts.entry(rest.trim().to_string()).or_insert(0) += 1;
         }

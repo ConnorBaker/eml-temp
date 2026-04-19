@@ -27,6 +27,10 @@
 #include "normalize.cuh"
 #include "errors.cuh"
 #include "domain.cuh"
+#include "concepts.cuh"
+#include "scope.cuh"
+#include "plan.cuh"
+#include "meta.cuh"
 
 namespace rewrite {
 
@@ -80,7 +84,15 @@ struct backend_covers_ops<Theory, Supported, std::tuple<Op, Rest...>> {
 // ProgramFor; when it passes, `diagnostic` is `void`. Consumers can
 // static_assert on `std::is_same_v<diagnostic, void>` to surface the
 // specific missing Op in NVCC's template trace.
+// Note: no `ProgramC<CanonicalProgramFor_t<Theory, FirstOp>>` gate here
+// — that was the previous design but it made the whole audit
+// unreachable when FirstOp was the missing ProgramFor (the requires
+// clause would fail substitution before `diagnostic` could surface
+// `MissingProgramFor<FirstOp>`). Per-Op program well-formedness is the
+// job of a separate audit; this one's single responsibility is
+// exhaustiveness.
 template <class Sig, class Theory>
+    requires SignatureC<Sig> && TheoryC<Theory>
 struct TheoryExhaustiveFor {
     static constexpr bool value = detail::all_ops_have_program<Theory, typename Sig::ops>::value;
 
@@ -98,37 +110,30 @@ public:
 };
 
 // Backend's SupportedShapes covers every shape used by every rule in
-// every operator's canonical program.
+// every operator's canonical program. The diagnostic uses
+// CollectShapeOrigins_t so the BackendDoesNotSupportShape template
+// names the specific (Op, Rule, Shape) triple.
 template <class Backend, class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
 struct BackendCoversTheory {
     static constexpr bool value = detail::backend_covers_ops<
         Theory, typename Backend::SupportedShapes, typename Sig::ops>::value;
 
 private:
-    // Walk ops/shapes; at the first uncovered shape, emit
-    // errors::BackendDoesNotSupportShape<Op, void, MissingShape>.
-    // The middle Rule template arg is void — this audit doesn't
-    // pinpoint which rule produced the uncovered shape (would
-    // require threading rule identity through CollectShapes_t).
-    template <class Ops> struct find_missing { using type = void; };
-    template <class Op, class... Rest>
-    struct find_missing<std::tuple<Op, Rest...>> {
-        using shapes = CollectShapes_t<CanonicalProgramFor_t<Theory, Op>>;
-        template <class ShapesTup> struct first_uncovered { using type = void; };
-        template <class S, class... Ss>
-        struct first_uncovered<std::tuple<S, Ss...>> {
-            using type = std::conditional_t<
-                detail::tuple_contains_v<S, typename Backend::SupportedShapes>,
-                typename first_uncovered<std::tuple<Ss...>>::type,
-                errors::BackendDoesNotSupportShape<Op, void, S>>;
-        };
-        using this_op = typename first_uncovered<shapes>::type;
-        using type = std::conditional_t<std::is_same_v<this_op, void>,
-            typename find_missing<std::tuple<Rest...>>::type,
-            this_op>;
+    // Walk every ShapeOrigin triple (Op, Rule, Shape). At the first
+    // triple whose Shape is missing from SupportedShapes, emit
+    // errors::BackendDoesNotSupportShape<Op, Rule, Shape>.
+    template <class OriginsTup> struct find_missing_origin { using type = void; };
+    template <class Op, class Rule_, class Shape, class... Rest>
+    struct find_missing_origin<std::tuple<ShapeOrigin<Op, Rule_, Shape>, Rest...>> {
+        using type = std::conditional_t<
+            detail::tuple_contains_v<Shape, typename Backend::SupportedShapes>,
+            typename find_missing_origin<std::tuple<Rest...>>::type,
+            errors::BackendDoesNotSupportShape<Op, Rule_, Shape>>;
     };
 public:
-    using diagnostic = typename find_missing<typename Sig::ops>::type;
+    using diagnostic = typename find_missing_origin<
+        CollectShapeOrigins_t<Theory, Sig>>::type;
 };
 
 template <class Backend, class Theory, class Sig>
@@ -366,6 +371,7 @@ struct no_conflicts_across_ops<Theory, std::tuple<Op, Rest...>> {
 // equal matches and this audit catches any classification
 // disagreement.
 template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
 struct NoConflictingRules {
     static constexpr bool value =
         detail::no_conflicts_across_ops<Theory, typename Sig::ops>::value;
@@ -430,6 +436,78 @@ public:
 
 template <class Theory, class Op>
 inline constexpr bool CommutativeMonoid_v = CommutativeMonoid<Theory, Op>::value;
+
+// ---------- UnconditionalCommutativeMonoid<Theory, Op> ----------
+//
+// Stricter variant of CommutativeMonoid per DESIGN §719-720. Requires
+// the Identity rule be `Scoped<AnyDomain, ...>` (i.e. no domain
+// restriction), meaning the monoid law holds across the entire
+// operator's domain, not just a subdomain. Use when callers require
+// the total-domain guarantee.
+
+namespace detail {
+
+template <class Theory, class Op, class Program>
+struct find_identity_rule { using type = void; };
+
+template <class Theory, class Op, class M, class A, class Me>
+struct find_identity_rule<Theory, Op, Rule<M, A, Me>> {
+private:
+    using classif = ClassifyRule_t<Theory, Rule<M, A, Me>>;
+    template <class C> struct matches_identity : std::false_type {};
+    template <class Op2, class Side, class Seed>
+    struct matches_identity<classification::Identity<Op2, Side, Seed>>
+        : std::bool_constant<std::is_same_v<Op2, Op>> {};
+public:
+    using type = std::conditional_t<matches_identity<classif>::value,
+        Rule<M, A, Me>, void>;
+};
+
+template <class Theory, class Op, class D, class Inner>
+struct find_identity_rule<Theory, Op, Scoped<D, Inner>>
+    : find_identity_rule<Theory, Op, Inner> {};
+
+template <class Theory, class Op, class G, class Inner>
+struct find_identity_rule<Theory, Op, Guarded<G, Inner>>
+    : find_identity_rule<Theory, Op, Inner> {};
+
+template <class Theory, class Op, class First, class... Rest>
+struct find_identity_rule<Theory, Op, Seq<First, Rest...>> {
+private:
+    using head = typename find_identity_rule<Theory, Op, First>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>,
+        typename find_identity_rule<Theory, Op, Seq<Rest...>>::type,
+        head>;
+};
+
+template <class Theory, class Op>
+struct find_identity_rule<Theory, Op, Seq<>> { using type = void; };
+
+}  // namespace detail
+
+template <class Theory, class Op>
+struct UnconditionalCommutativeMonoid {
+private:
+    static constexpr bool has_id = CommutativeMonoid<Theory, Op>::value;
+    using id_rule = typename detail::find_identity_rule<
+        Theory, Op, CanonicalProgramFor_t<Theory, Op>>::type;
+    using id_scope = std::conditional_t<
+        std::is_same_v<id_rule, void>,
+        rewrite::domain::NeverDomain,
+        ScopeOf_t<CanonicalProgramFor_t<Theory, Op>, id_rule>>;
+public:
+    // Unconditional iff the Identity rule's scope is exactly AnyDomain
+    // (not restricted to any subdomain).
+    static constexpr bool value =
+        has_id && std::is_same_v<id_scope, rewrite::domain::AnyDomain>;
+    using diagnostic = std::conditional_t<value, void,
+        errors::MissingIdentity<Theory, Op, classification::LeftSide>>;
+};
+
+template <class Theory, class Op>
+inline constexpr bool UnconditionalCommutativeMonoid_v =
+    UnconditionalCommutativeMonoid<Theory, Op>::value;
 
 // ---------- AbelianGroup<Theory, Op> ----------
 // CommutativeMonoid + (InverseCancel OR NegationEncoding::inverse_op == Op).
@@ -582,12 +660,37 @@ struct neg_consistent_impl<Theory, true> {
 
 }  // namespace detail
 
+namespace detail {
+// Route NegationEncodingConsistent's diagnostic to the first failing
+// sub-condition. Order follows DESIGN §"Negation encoding §2"
+// numbering: (1) InverseOp has a program, (2) inverse-cancel rule
+// present, (3) double-negation rule present. The AnyDomain / NeverDomain
+// choice here just gives us a "has encoding yes/no" branch without
+// class-scope explicit specialization.
+template <class Theory, bool HasEnc, class Impl>
+struct neg_consistent_diagnostic { using type = void; };
+
+template <class Theory, class Impl>
+struct neg_consistent_diagnostic<Theory, true, Impl> {
+    using type = std::conditional_t<!Impl::has_inv_op_program,
+        errors::NegationEncodingInverseOpMissingProgram<Theory>,
+        std::conditional_t<!Impl::has_inverse_law,
+            errors::NegationEncodingInverseLawMissing<Theory>,
+            std::conditional_t<!Impl::has_double_neg,
+                errors::NegationEncodingDoubleNegationMissing<Theory>,
+                void>>>;
+};
+}  // namespace detail
+
 template <class Theory>
 struct NegationEncodingConsistent {
-    static constexpr bool value = detail::neg_consistent_impl<
-        Theory, detail::has_neg_encoding<Theory>::value>::value;
-    using diagnostic = std::conditional_t<value, void,
-        errors::NegationEncodingInverseLawMissing<Theory>>;
+private:
+    static constexpr bool has_enc = detail::has_neg_encoding<Theory>::value;
+    using impl = detail::neg_consistent_impl<Theory, has_enc>;
+public:
+    static constexpr bool value = impl::value;
+    using diagnostic = typename detail::neg_consistent_diagnostic<
+        Theory, has_enc, impl>::type;
 };
 
 template <class Theory>
@@ -844,12 +947,6 @@ struct measure_ok_across_ops<Theory, std::tuple<Op, Rest...>>
 
 }  // namespace detail
 
-template <class Theory, class Sig>
-struct MeasureConsistency {
-    static constexpr bool value =
-        detail::measure_ok_across_ops<Theory, typename Sig::ops>::value;
-};
-
 namespace detail {
 
 // Walk a Program finding the first rule whose declared measure class
@@ -895,7 +992,33 @@ public:
 template <class Theory>
 struct first_measure_violation<Theory, Seq<>> { using found = void; };
 
+// Fold first_measure_violation across every op's canonical program.
+// Yields either `void` (clean) or the first MeasureMismatch error
+// template encountered across the theory.
+template <class Theory, class OpsTuple>
+struct first_measure_violation_across_ops { using type = void; };
+
+template <class Theory, class Op, class... Rest>
+struct first_measure_violation_across_ops<Theory, std::tuple<Op, Rest...>> {
+private:
+    using head = typename first_measure_violation<
+        Theory, CanonicalProgramFor_t<Theory, Op>>::found;
+    using tail = typename first_measure_violation_across_ops<
+        Theory, std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
 }  // namespace detail
+
+template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct MeasureConsistency {
+    static constexpr bool value =
+        detail::measure_ok_across_ops<Theory, typename Sig::ops>::value;
+    using diagnostic = typename detail::first_measure_violation_across_ops<
+        Theory, typename Sig::ops>::type;
+};
 
 template <class Theory, class Sig>
 inline constexpr bool MeasureConsistency_v = MeasureConsistency<Theory, Sig>::value;
@@ -914,16 +1037,34 @@ inline constexpr bool MeasureConsistency_v = MeasureConsistency<Theory, Sig>::va
 
 namespace detail {
 
-template <class Seen, class Rest> struct shape_dedupe_check;
-template <class Seen>
-struct shape_dedupe_check<Seen, std::tuple<>> : std::true_type {};
-template <class Seen, class Head, class... Rest>
-struct shape_dedupe_check<Seen, std::tuple<Head, Rest...>> {
-    static constexpr bool head_fresh = !tuple_contains_v<Head, Seen>;
-    static constexpr bool value = head_fresh && shape_dedupe_check<
-        decltype(std::tuple_cat(std::declval<Seen>(),
-                                std::declval<std::tuple<Head>>())),
-        std::tuple<Rest...>>::value;
+// Pairwise distinctness: fold over the tail for each head. Avoids the
+// O(N²) tuple_cat running-seen accumulator — each prefix/suffix split
+// is resolved by a pack expansion, which the compiler instantiates
+// flatly.
+template <class Head, class... Rest>
+inline constexpr bool head_distinct_from_rest_v =
+    (!std::is_same_v<Head, Rest> && ...);
+
+template <class Tuple> struct shape_dedupe_check;
+template <>
+struct shape_dedupe_check<std::tuple<>> : std::true_type {};
+template <class Head, class... Rest>
+struct shape_dedupe_check<std::tuple<Head, Rest...>>
+    : std::bool_constant<head_distinct_from_rest_v<Head, Rest...>
+                         && shape_dedupe_check<std::tuple<Rest...>>::value> {};
+
+// Find the first Shape in `Tuple` that equals some later Shape. Used
+// by NoDuplicateShapes::diagnostic to name the offender in the trace.
+template <class Tuple> struct find_duplicate_shape { using type = void; };
+template <>
+struct find_duplicate_shape<std::tuple<>> { using type = void; };
+template <class Head, class... Rest>
+struct find_duplicate_shape<std::tuple<Head, Rest...>> {
+    static constexpr bool head_has_dup =
+        !head_distinct_from_rest_v<Head, Rest...>;
+    using type = std::conditional_t<head_has_dup,
+        errors::DuplicateSupportedShape<Head>,
+        typename find_duplicate_shape<std::tuple<Rest...>>::type>;
 };
 
 }  // namespace detail
@@ -932,7 +1073,9 @@ template <class SupportedShapes> struct NoDuplicateShapes;
 template <class... Shapes>
 struct NoDuplicateShapes<std::tuple<Shapes...>> {
     static constexpr bool value =
-        detail::shape_dedupe_check<std::tuple<>, std::tuple<Shapes...>>::value;
+        detail::shape_dedupe_check<std::tuple<Shapes...>>::value;
+    using diagnostic = typename detail::find_duplicate_shape<
+        std::tuple<Shapes...>>::type;
 };
 
 template <class SupportedShapes>
@@ -1030,5 +1173,449 @@ public:
 template <class Theory>
 inline constexpr bool NoCircularHomomorphisms_v =
     NoCircularHomomorphisms<Theory>::value;
+
+// ---------- UnwrapRuleConsistent<Theory, Sig> ----------
+//
+// For every Op in Sig, the `rewrite::plan::has_unwrap_rule<Op>` trait
+// must agree with ProgramFor<Op>: true iff the program contains a
+// self-inverse rule classified `InversePair<Op, Op>` (a rule like
+// `Op(Op(x)) -> x`). This is the exact case the plan metaprogram cares
+// about — outer-Op-equals-BuildOp collision during combine — per
+// `plan.cuh`'s has_unwrap_rule docstring. Asymmetric InversePair rules
+// (e.g., Ln(Exp(x)) → x classified `InversePair<Ln, Exp>`) are
+// irrelevant: they match the INNER op, so pre-building an Ln of an
+// unrelated Expr in the outer stage does not trigger the unwrap.
+//
+// Diagnostic: `errors::UnwrapRuleMismatch<Theory, Op, DeclaredUnwrap,
+// HasSelfInverseRule>` naming the first Op where the trait and the
+// program disagree. The two bools disambiguate the direction of the
+// mismatch (missing specialization vs. missing rule).
+
+namespace detail {
+
+// Partial-specialization on `InversePair<F, G>` with a bool_constant
+// body — avoids the explicit-specialization-inside-class-template
+// restriction while still pinning F == G == Op.
+template <class Op> struct is_self_inverse_pair_of {
+    template <class C> struct pred : std::false_type {};
+    template <class F, class G>
+    struct pred<classification::InversePair<F, G>>
+        : std::bool_constant<std::is_same_v<F, Op> && std::is_same_v<G, Op>> {};
+};
+
+template <class Theory, class Op>
+struct program_has_self_inverse {
+private:
+    using classes = classifications_for_op_t<Theory, Op>;
+    template <class C>
+    using pred = typename is_self_inverse_pair_of<Op>::template pred<C>;
+public:
+    static constexpr bool value = any_is<pred, classes>::value;
+};
+
+template <class Theory, class Op>
+struct op_unwrap_consistent
+    : std::bool_constant<
+        rewrite::plan::has_unwrap_rule_v<Op>
+        == program_has_self_inverse<Theory, Op>::value> {};
+
+template <class Theory, class OpsTuple> struct unwrap_consistent_across_ops;
+template <class Theory>
+struct unwrap_consistent_across_ops<Theory, std::tuple<>> : std::true_type {};
+template <class Theory, class Op, class... Rest>
+struct unwrap_consistent_across_ops<Theory, std::tuple<Op, Rest...>>
+    : std::bool_constant<
+        op_unwrap_consistent<Theory, Op>::value
+        && unwrap_consistent_across_ops<Theory, std::tuple<Rest...>>::value> {};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct UnwrapRuleConsistent {
+    static constexpr bool value =
+        detail::unwrap_consistent_across_ops<Theory, typename Sig::ops>::value;
+
+private:
+    // Emit UnwrapRuleMismatch for the first Op whose trait and program
+    // disagree. Both bools are encoded in the error template so the
+    // compile trace shows the direction of the mismatch.
+    template <class OpsTuple> struct find_mismatch { using type = void; };
+    template <class Op, class... Rest>
+    struct find_mismatch<std::tuple<Op, Rest...>> {
+        static constexpr bool declared =
+            rewrite::plan::has_unwrap_rule_v<Op>;
+        static constexpr bool has_rule =
+            detail::program_has_self_inverse<Theory, Op>::value;
+        using type = std::conditional_t<declared == has_rule,
+            typename find_mismatch<std::tuple<Rest...>>::type,
+            errors::UnwrapRuleMismatch<Theory, Op, declared, has_rule>>;
+    };
+public:
+    using diagnostic = typename find_mismatch<typename Sig::ops>::type;
+};
+
+template <class Theory, class Sig>
+inline constexpr bool UnwrapRuleConsistent_v =
+    UnwrapRuleConsistent<Theory, Sig>::value;
+
+// ---------- BuildArityConsistent<Theory, Sig> ----------
+//
+// For every `expr::Build<Op, Args...>` node appearing in a rule's
+// Action, `sizeof...(Args)` must equal the arg-count implied by
+// `ArityOf<Op>`. Catches typos like `Build<Ln, a, b>` (unary Ln with
+// two args) or `Build<Add, a>` (binary Add with one arg) that would
+// otherwise surface as a silent backend dispatch mismatch. Diagnostic
+// is `errors::InvalidBuildArity<Op, Args...>`.
+
+namespace detail {
+
+template <class AT> struct expected_arg_count;
+template <>
+struct expected_arg_count<nullary_t> : std::integral_constant<size_t, 0> {};
+template <>
+struct expected_arg_count<unary_t>   : std::integral_constant<size_t, 1> {};
+template <>
+struct expected_arg_count<binary_t>  : std::integral_constant<size_t, 2> {};
+
+// Walk a rule-RHS expression; yield the first InvalidBuildArity<Op,
+// Args...> encountered, or `void` if every Build node matches its
+// declared arity. Non-Build leaves (Ref, Canonical) and Compute nodes
+// recurse into their arg lists without imposing arity constraints of
+// their own.
+template <class E> struct build_arity_check_expr { using type = void; };
+
+namespace helper {
+// Fold find-first over a pack of expressions.
+template <class...> struct first_nonvoid { using type = void; };
+template <class First, class... Rest>
+struct first_nonvoid<First, Rest...> {
+    using type = std::conditional_t<std::is_same_v<First, void>,
+        typename first_nonvoid<Rest...>::type, First>;
+};
+}  // namespace helper
+
+template <class Op, class... Args>
+struct build_arity_check_expr<rewrite::expr::Build<Op, Args...>> {
+private:
+    static constexpr size_t expected =
+        expected_arg_count<arity_of_t<Op>>::value;
+    static constexpr size_t actual = sizeof...(Args);
+    using self_error = std::conditional_t<expected == actual, void,
+        errors::InvalidBuildArity<Op, Args...>>;
+    using children_error = typename helper::first_nonvoid<
+        typename build_arity_check_expr<Args>::type...>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<self_error, void>,
+        children_error, self_error>;
+};
+
+template <class F, class... Args>
+struct build_arity_check_expr<rewrite::expr::Compute<F, Args...>> {
+    using type = typename helper::first_nonvoid<
+        typename build_arity_check_expr<Args>::type...>::type;
+};
+
+template <class A> struct build_arity_check_action { using type = void; };
+template <class E>
+struct build_arity_check_action<rewrite::action::Return<E>>
+    : build_arity_check_expr<E> {};
+template <class E>
+struct build_arity_check_action<rewrite::action::Normalize<E>>
+    : build_arity_check_expr<E> {};
+
+template <class P> struct build_arity_check_program { using type = void; };
+
+template <class M, class A, class Me>
+struct build_arity_check_program<Rule<M, A, Me>>
+    : build_arity_check_action<A> {};
+
+template <class Op>
+struct build_arity_check_program<Terminal<Op>> { using type = void; };
+
+template <class D, class Inner>
+struct build_arity_check_program<Scoped<D, Inner>>
+    : build_arity_check_program<Inner> {};
+
+template <class G, class Inner>
+struct build_arity_check_program<Guarded<G, Inner>>
+    : build_arity_check_program<Inner> {};
+
+template <>
+struct build_arity_check_program<Seq<>> { using type = void; };
+
+template <class First, class... Rest>
+struct build_arity_check_program<Seq<First, Rest...>> {
+    using head = typename build_arity_check_program<First>::type;
+    using tail = typename build_arity_check_program<Seq<Rest...>>::type;
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+template <class Theory, class OpsTuple>
+struct build_arity_check_across_ops { using type = void; };
+
+template <class Theory, class Op, class... Rest>
+struct build_arity_check_across_ops<Theory, std::tuple<Op, Rest...>> {
+    using head = typename build_arity_check_program<
+        CanonicalProgramFor_t<Theory, Op>>::type;
+    using tail = typename build_arity_check_across_ops<
+        Theory, std::tuple<Rest...>>::type;
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct BuildArityConsistent {
+    using diagnostic = typename detail::build_arity_check_across_ops<
+        Theory, typename Sig::ops>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class Theory, class Sig>
+inline constexpr bool BuildArityConsistent_v =
+    BuildArityConsistent<Theory, Sig>::value;
+
+// ---------- PlanInvariants<SupportedShapes> ----------
+//
+// For every `CallTree<Plan>` in SupportedShapes, verify that each
+// Stage's BArgs and CarrySaved reference SavedFrame indices within
+// `|Saved|`. Catches off-by-one bugs in hand-written canonical_plan
+// specs and regressions in derive::build_to_plan's output. DESIGN
+// §"CPS transform: Plan and Stage" specifies the Saved/BArgs/
+// CarrySaved grammar; this audit enforces the bounds invariant
+// those definitions imply.
+//
+// Diagnostic: `errors::PlanSavedRefOutOfBounds<Stage, I, SavedSize>`
+// naming the first violating Stage in any CallTree plan.
+
+namespace detail {
+
+template <class Stage, size_t Saved, class A>
+struct saved_bounds_check { using type = void; };
+
+template <class Stage, size_t Saved, size_t I>
+struct saved_bounds_check<Stage, Saved, rewrite::plan::SavedRef<I>> {
+    using type = std::conditional_t<(I < Saved), void,
+        errors::PlanSavedRefOutOfBounds<Stage, I, Saved>>;
+};
+
+template <class Stage, size_t Saved>
+struct saved_bounds_check<Stage, Saved, rewrite::plan::Result> {
+    using type = void;
+};
+
+template <class Stage, size_t Saved, class S>
+struct saved_bounds_check<Stage, Saved, rewrite::expr::Canonical<S>> {
+    using type = void;
+};
+
+template <class Stage, size_t Saved, class Op, class... Cs>
+struct saved_bounds_check<Stage, Saved, rewrite::expr::Build<Op, Cs...>> {
+    using type = typename helper::first_nonvoid<
+        typename saved_bounds_check<Stage, Saved, Cs>::type...>::type;
+};
+
+// Fold a pack of args; the two list-wrappers in the Plan grammar are
+// `BuildArgs<...>` (for BArgs) and `std::tuple<...>` (for CarrySaved).
+template <class Stage, size_t Saved, class T>
+struct saved_bounds_check_list { using type = void; };
+
+template <class Stage, size_t Saved, class... Args>
+struct saved_bounds_check_list<Stage, Saved, std::tuple<Args...>> {
+    using type = typename helper::first_nonvoid<
+        typename saved_bounds_check<Stage, Saved, Args>::type...>::type;
+};
+
+template <class Stage, size_t Saved, class... Args>
+struct saved_bounds_check_list<Stage, Saved,
+                               rewrite::plan::BuildArgs<Args...>> {
+    using type = typename helper::first_nonvoid<
+        typename saved_bounds_check<Stage, Saved, Args>::type...>::type;
+};
+
+// Walk a Plan's stages with a running `FrameSize` accumulator — the
+// effective size of the current stage's SavedFrame. Stage 0's frame
+// comes from its own Saved (populated by fill_saved from bindings);
+// Stage N > 0's frame comes from Stage N-1's CarrySaved (populated by
+// fill_carry from the previous stage's own frame + its result).
+//
+// SavedRef<I> in Stage N's BArgs or CarrySaved reads from Stage N's
+// frame, so the bounds check uses FrameSize, not Stage N's own Saved.
+// (Stage N's Saved only matters when N=0; for N>0 it's unused at
+// runtime.)
+template <class Seq_, size_t FrameSize>
+struct plan_walk_stages { using type = void; };
+
+template <size_t FrameSize>
+struct plan_walk_stages<rewrite::plan::Seq<>, FrameSize> {
+    using type = void;
+};
+
+template <class Alg, class Head, class Saved_t,
+          class BO, class BArgs_t, class CS_t,
+          class... Rest, size_t FrameSize>
+struct plan_walk_stages<
+    rewrite::plan::Seq<
+        rewrite::plan::Stage<Alg, Head, Saved_t, BO, BArgs_t, CS_t>,
+        Rest...>,
+    FrameSize>
+{
+private:
+    using Stage_ = rewrite::plan::Stage<
+        Alg, Head, Saved_t, BO, BArgs_t, CS_t>;
+    using barg_check  = typename saved_bounds_check_list<
+        Stage_, FrameSize, BArgs_t>::type;
+    using carry_check = typename saved_bounds_check_list<
+        Stage_, FrameSize, CS_t>::type;
+    using here_err = std::conditional_t<std::is_same_v<barg_check, void>,
+        carry_check, barg_check>;
+    // Next stage's frame is populated by THIS stage's CarrySaved.
+    static constexpr size_t next_frame_size = std::tuple_size_v<CS_t>;
+    using rest_err = typename plan_walk_stages<
+        rewrite::plan::Seq<Rest...>, next_frame_size>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<here_err, void>,
+        rest_err, here_err>;
+};
+
+// Tails carry neither BArgs nor CarrySaved — nothing to bound-check.
+template <class Alg, class Head, class Saved_t, class... Rest,
+          size_t FrameSize>
+struct plan_walk_stages<
+    rewrite::plan::Seq<
+        rewrite::plan::Tail<Alg, Head, Saved_t>,
+        Rest...>,
+    FrameSize>
+    : plan_walk_stages<rewrite::plan::Seq<Rest...>, FrameSize> {};
+
+// Top-level Plan check: start walking with Stage 0's Saved size as
+// the initial frame size.
+template <class P> struct plan_invariants_check { using type = void; };
+
+template <>
+struct plan_invariants_check<rewrite::plan::Seq<>> { using type = void; };
+
+template <class First, class... Rest>
+struct plan_invariants_check<rewrite::plan::Seq<First, Rest...>> {
+private:
+    // Stage 0's initial frame size is its own Saved tuple size.
+    // (For a Plan that starts with a Tail — degenerate — use 0.)
+    static constexpr size_t init_frame_size = std::tuple_size_v<
+        typename First::saved>;
+public:
+    using type = typename plan_walk_stages<
+        rewrite::plan::Seq<First, Rest...>, init_frame_size>::type;
+};
+
+// Walk SupportedShapes, running the plan check on each CallTree<Plan>.
+template <class T>
+struct plan_invariants_if_calltree { using type = void; };
+
+template <class Plan>
+struct plan_invariants_if_calltree<rewrite::shapes::CallTree<Plan>>
+    : plan_invariants_check<Plan> {};
+
+template <class Shapes>
+struct plan_invariants_across_shapes { using type = void; };
+
+template <>
+struct plan_invariants_across_shapes<std::tuple<>> { using type = void; };
+
+template <class H, class... Rest>
+struct plan_invariants_across_shapes<std::tuple<H, Rest...>> {
+private:
+    using head = typename plan_invariants_if_calltree<H>::type;
+    using tail = typename plan_invariants_across_shapes<
+        std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+}  // namespace detail
+
+template <class SupportedShapes>
+struct PlanInvariants {
+    using diagnostic = typename detail::plan_invariants_across_shapes<
+        SupportedShapes>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class SupportedShapes>
+inline constexpr bool PlanInvariants_v =
+    PlanInvariants<SupportedShapes>::value;
+
+// ---------- AllRulesNamed<Theory, Sig> ----------
+//
+// Every Rule<M, A, Meta> should carry a descriptive meta::Tag<"..">.
+// Rules left with the implicit `meta::DefaultMeta` default print
+// `<anonymous>` when a rule-tracing build emits per-rule printfs,
+// and are unattributable in profiling output. Catches drift where
+// a refactor drops the Meta argument from a rule declaration.
+//
+// Diagnostic: `errors::RuleMissingName<Rule>` naming the first
+// anonymous rule in any ProgramFor.
+
+namespace detail {
+
+template <class P> struct first_anon_rule { using type = void; };
+
+template <class M, class A, class Me>
+struct first_anon_rule<Rule<M, A, Me>> {
+    using type = std::conditional_t<
+        std::is_same_v<Me, rewrite::meta::DefaultMeta>,
+        errors::RuleMissingName<Rule<M, A, Me>>,
+        void>;
+};
+
+template <class Op>
+struct first_anon_rule<Terminal<Op>> { using type = void; };
+
+template <class D, class Inner>
+struct first_anon_rule<Scoped<D, Inner>> : first_anon_rule<Inner> {};
+
+template <class G, class Inner>
+struct first_anon_rule<Guarded<G, Inner>> : first_anon_rule<Inner> {};
+
+template <>
+struct first_anon_rule<Seq<>> { using type = void; };
+
+template <class First, class... Rest>
+struct first_anon_rule<Seq<First, Rest...>> {
+private:
+    using head = typename first_anon_rule<First>::type;
+    using tail = typename first_anon_rule<Seq<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+template <class Theory, class OpsTuple>
+struct anon_check_across_ops { using type = void; };
+
+template <class Theory, class Op, class... Rest>
+struct anon_check_across_ops<Theory, std::tuple<Op, Rest...>> {
+private:
+    using head = typename first_anon_rule<
+        CanonicalProgramFor_t<Theory, Op>>::type;
+    using tail = typename anon_check_across_ops<
+        Theory, std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct AllRulesNamed {
+    using diagnostic = typename detail::anon_check_across_ops<
+        Theory, typename Sig::ops>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class Theory, class Sig>
+inline constexpr bool AllRulesNamed_v =
+    AllRulesNamed<Theory, Sig>::value;
 
 }  // namespace rewrite

@@ -20,8 +20,12 @@
 #include <type_traits>
 
 #include "../syntax/eml/kinds.cuh"
-#include "../syntax/eml/expr.cuh"
-#include "../flat_pool_machine.cuh"
+#include "errors.cuh"
+// Note: `input_kinds` / `output_kind` member aliases name syntax-layer
+// Kind tags (`syntax::eml::Rat`). This is a SYNTAX coupling, inherent
+// in the vocabulary — kind identity is syntax's job — and distinct
+// from the backend coupling we decouple below. Removing the syntax
+// coupling would require per-theory kind universes, out of scope here.
 
 namespace rewrite::computes {
 
@@ -42,34 +46,63 @@ struct OverflowPolicy {
     // rat_arith_result with a "no member named undef_expr" diagnostic.
 };
 
+// Backend accessor: read the signed int8 rational value from the pool
+// node that `x` points into. Templated over StateT and ExprT so the
+// library does not name concrete `backend::gpu::State` or
+// `syntax::eml::Expr` — the duck-typed requirement is that `StateT`
+// has a `pool` array indexable by `ExprT::idx()`, whose elements have
+// an `int8_t rat()` accessor.
+template <class StateT, class ExprT>
 [[nodiscard]] __forceinline__ __device__
-int8_t rat_value_of(backend::gpu::State* s, syntax::eml::Expr x) {
+int8_t rat_value_of(StateT* s, ExprT x) {
     return s->pool[x.idx()].rat();
 }
 
+// BackendRatIntern<StateT>: customization point the theory specializes
+// to provide `intern_rat(StateT*, int8_t) -> ExprT`. Primary template
+// is unsatisfiable to force the theory to opt in.
+//
+// Contract:
+//   struct BackendRatIntern<TheoryState> {
+//     [[nodiscard]] __device__ static TheoryExpr
+//     intern_rat(TheoryState* s, int8_t v);
+//   };
+//
+// - `v` is guaranteed in [-128, 127] by `rat_arith_result`; overflow is
+//   handled ABOVE this call via `OverflowPolicy::undef_expr()`.
+// - `intern_rat` may still set `s`'s overflow flag if interning exhausts
+//   the pool; returning an Undef sentinel is the contract in that case.
+// - Commutativity doesn't apply (Rat is a nullary kind); no
+//   canonicalization required.
+template <class StateT>
+struct BackendRatIntern {
+    static_assert(sizeof(StateT) == 0,
+                  "Theory must specialize rewrite::computes::BackendRatIntern "
+                  "to provide intern_rat(StateT*, int8_t) -> ExprT. "
+                  "See computes.cuh's docstring for the contract.");
+};
+
 // On out-of-range result: sets State::overflow and returns the
 // theory's canonical Undef expression per `OverflowPolicy<StateT>`.
-// StateT is a template parameter (defaulted) so the OverflowPolicy
-// lookup is dependent — defers until instantiation, letting the
-// theory specialize OverflowPolicy between library-header inclusion
-// and the first Compute::apply call.
-template <class StateT = backend::gpu::State>
+// Non-overflow path delegates to BackendRatIntern<StateT>.
+template <class StateT>
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr rat_arith_result(StateT* s, int v) {
+auto rat_arith_result(StateT* s, int v)
+    -> decltype(BackendRatIntern<StateT>::intern_rat(s, static_cast<int8_t>(v)))
+{
     if (v < -128 || v > 127) [[unlikely]] {
         s->overflow = true;
         return OverflowPolicy<StateT>::undef_expr();
     }
-    return backend::gpu::intern(s, syntax::eml::disc_v<syntax::eml::Rat>,
-                                static_cast<int8_t>(v), 0);
+    return BackendRatIntern<StateT>::intern_rat(s, static_cast<int8_t>(v));
 }
 
 struct RatAdd {
     using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
     using output_kind = syntax::eml::Rat;
+    template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr apply(backend::gpu::State* s,
-                                   syntax::eml::Expr a, syntax::eml::Expr b) {
+    static ExprT apply(StateT* s, ExprT a, ExprT b) {
         return rat_arith_result(s,
             static_cast<int>(rat_value_of(s, a)) + static_cast<int>(rat_value_of(s, b)));
     }
@@ -78,9 +111,9 @@ struct RatAdd {
 struct RatSub {
     using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
     using output_kind = syntax::eml::Rat;
+    template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr apply(backend::gpu::State* s,
-                                   syntax::eml::Expr a, syntax::eml::Expr b) {
+    static ExprT apply(StateT* s, ExprT a, ExprT b) {
         return rat_arith_result(s,
             static_cast<int>(rat_value_of(s, a)) - static_cast<int>(rat_value_of(s, b)));
     }
@@ -89,9 +122,9 @@ struct RatSub {
 struct RatMul {
     using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
     using output_kind = syntax::eml::Rat;
+    template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr apply(backend::gpu::State* s,
-                                   syntax::eml::Expr a, syntax::eml::Expr b) {
+    static ExprT apply(StateT* s, ExprT a, ExprT b) {
         return rat_arith_result(s,
             static_cast<int>(rat_value_of(s, a)) * static_cast<int>(rat_value_of(s, b)));
     }
@@ -100,8 +133,9 @@ struct RatMul {
 struct RatNeg {
     using input_kinds = std::tuple<syntax::eml::Rat>;
     using output_kind = syntax::eml::Rat;
+    template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr apply(backend::gpu::State* s, syntax::eml::Expr a) {
+    static ExprT apply(StateT* s, ExprT a) {
         return rat_arith_result(s, -static_cast<int>(rat_value_of(s, a)));
     }
 };
@@ -125,6 +159,12 @@ template <size_t I, size_t J> struct CommutativeIn {};
 // Seed is a canonical seed type; for EML's Rat primitives, usually
 // CanonRatZero (Add) or CanonRatOne (Mul).
 template <class Seed> struct IdentityOn {};
+
+// RightIdentityOn<Seed>: Prim(x, Seed) = x (one-sided identity). Used
+// for non-commutative primitives where only the right-argument
+// identity makes sense (e.g., RatSub with Seed=0: x - 0 = x but
+// 0 - x != x).
+template <class Seed> struct RightIdentityOn {};
 
 // AbsorberOn<Seed>: Prim(x, Seed) = Seed (absorbs on both sides).
 template <class Seed> struct AbsorberOn {};
@@ -186,9 +226,23 @@ namespace detail {
 template <class T> struct is_compose : std::false_type {};
 template <class O, class... Is> struct is_compose<Compose<O, Is...>> : std::true_type {};
 
+// Central list of library-owned Compute primitives. Adding a
+// primitive HERE automatically routes it through the library audits
+// (`is_library_primitive_v`, the per-primitive static_assert fold
+// below, and the Rust test-coverage manifest in
+// `tests/compute_primitives.rs`). Keep the three in sync.
+using library_primitives = std::tuple<RatAdd, RatSub, RatMul, RatNeg>;
+
+template <class F, class Tuple> struct tuple_contains_type;
+template <class F>
+struct tuple_contains_type<F, std::tuple<>> : std::false_type {};
+template <class F, class H, class... T>
+struct tuple_contains_type<F, std::tuple<H, T...>>
+    : std::conditional_t<std::is_same_v<F, H>, std::true_type,
+                         tuple_contains_type<F, std::tuple<T...>>> {};
+
 template <class F> struct is_library_primitive
-    : std::bool_constant<std::is_same_v<F, RatAdd> || std::is_same_v<F, RatSub>
-                      || std::is_same_v<F, RatMul> || std::is_same_v<F, RatNeg>> {};
+    : tuple_contains_type<F, library_primitives> {};
 
 template <class F> inline constexpr bool is_library_primitive_v = is_library_primitive<F>::value;
 template <class F> inline constexpr bool is_compose_v           = is_compose<F>::value;
@@ -222,6 +276,17 @@ template <class Prim, class Seed>
 struct property_well_formed<Prim, properties::IdentityOn<Seed>> {
     static constexpr bool value =
         std::is_same_v<typename Prim::output_kind, typename Seed::kind>;
+};
+
+// RightIdentityOn<Seed>: same kind-match requirement as IdentityOn,
+// plus the primitive must be binary — one-sided identity has no
+// meaning for unary ops. Without the arity check a typo like
+// `theory_properties_of<RatNeg> = RightIdentityOn<...>` would pass.
+template <class Prim, class Seed>
+struct property_well_formed<Prim, properties::RightIdentityOn<Seed>> {
+    static constexpr bool value =
+        std::is_same_v<typename Prim::output_kind, typename Seed::kind>
+        && std::tuple_size_v<typename Prim::input_kinds> == 2;
 };
 
 // AbsorberOn<Seed>: similar to identity.
@@ -262,10 +327,35 @@ struct all_properties_well_formed<Prim, std::tuple<P, Rest...>>
 // extensions) must be structurally well-formed against the primitive's
 // declared input_kinds / output_kind. Exhaustive runtime verification
 // is a separate CI job.
+//
+// Emits `rewrite::errors::ComputePrimitiveMalformed<Prim, Property>` as
+// the `diagnostic` when a property fails — the caller's
+// `static_assert(is_same_v<diagnostic, void>)` then names the first
+// offending (Prim, Property) pair in the compile trace.
+namespace detail {
+
+template <class Prim, class PropsTuple>
+struct first_malformed_property { using type = void; };
+
+template <class Prim>
+struct first_malformed_property<Prim, std::tuple<>> { using type = void; };
+
+template <class Prim, class P, class... Rest>
+struct first_malformed_property<Prim, std::tuple<P, Rest...>> {
+    using type = std::conditional_t<
+        property_well_formed<Prim, P>::value,
+        typename first_malformed_property<Prim, std::tuple<Rest...>>::type,
+        rewrite::errors::ComputePrimitiveMalformed<Prim, P>>;
+};
+
+}  // namespace detail
+
 template <class Prim>
 struct ComputePrimitiveConsistent {
     static constexpr bool value =
         detail::all_properties_well_formed<Prim, all_properties_of_t<Prim>>::value;
+    using diagnostic = typename detail::first_malformed_property<
+        Prim, all_properties_of_t<Prim>>::type;
 };
 
 template <class Prim>
@@ -275,13 +365,29 @@ inline constexpr bool ComputePrimitiveConsistent_v =
 // Library-owned primitives: audit their *library-declared* properties.
 // Theory-specific properties are audited in theory/eml/audits.cuh
 // after the theory's `theory_properties_of` specializations land.
-static_assert(detail::all_properties_well_formed<RatAdd, properties_of_t<RatAdd>>::value,
-              "RatAdd's library-declared properties are not well-formed");
-static_assert(detail::all_properties_well_formed<RatSub, properties_of_t<RatSub>>::value,
-              "RatSub's library-declared properties are not well-formed");
-static_assert(detail::all_properties_well_formed<RatMul, properties_of_t<RatMul>>::value,
-              "RatMul's library-declared properties are not well-formed");
-static_assert(detail::all_properties_well_formed<RatNeg, properties_of_t<RatNeg>>::value,
-              "RatNeg's library-declared properties are not well-formed");
+//
+// The fold iterates `library_primitives` so adding a primitive to
+// that tuple automatically enrolls it in the audit — no need to
+// remember to copy a static_assert line. A primitive that forgets to
+// declare any properties passes the fold (empty-tuple is well-formed);
+// the Rust test-coverage manifest in `tests/compute_primitives.rs`
+// complements this by requiring a semantic test per primitive name.
+namespace detail {
+
+template <class Tuple> struct all_library_props_well_formed;
+template <>
+struct all_library_props_well_formed<std::tuple<>> : std::true_type {};
+template <class H, class... T>
+struct all_library_props_well_formed<std::tuple<H, T...>>
+    : std::bool_constant<
+        all_properties_well_formed<H, properties_of_t<H>>::value
+        && all_library_props_well_formed<std::tuple<T...>>::value> {};
+
+}  // namespace detail
+
+static_assert(detail::all_library_props_well_formed<detail::library_primitives>::value,
+              "Some library-declared property on a primitive in "
+              "`detail::library_primitives` is not well-formed. Check "
+              "properties_of<Prim> against input_kinds / output_kind.");
 
 }  // namespace rewrite::computes

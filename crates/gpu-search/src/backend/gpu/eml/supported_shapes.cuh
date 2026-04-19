@@ -34,8 +34,13 @@
 #include "../../../syntax/eml/kinds.cuh"
 #include "../../../theory/eml/seeds.cuh"
 #include "../konts.cuh"
-#include "rewrite_logic.cuh"
 #include "alg.cuh"
+// NOTE: rewrite_logic.cuh is deliberately NOT included here —
+// supported_shapes.cuh must be parseable before `SavedFrame` /
+// `Decision` are defined, because rewrite_logic derives `kMaxSavedSlots`
+// from `rewrite::max_saved_slots_v<SupportedShapes>`. The concrete
+// `KontDispatch` that needs `Decision` + `SavedFrame` is defined in
+// `handlers.cuh`, which transitively includes both.
 
 namespace backend::gpu::eml {
 
@@ -106,25 +111,25 @@ struct base_head_expr<Op, A0, A1> {
 // Non-flat arg at position K is skipped (it's the recursive sub-call).
 // Canonical args are skipped (they go directly in BArgs).
 // Result is a std::tuple<Slot<N>...>.
+//
+// Behavior change (session 5): prior versions of this primary template
+// silently returned `rest` for any Arg not matched by a specialization
+// below (Ref / Canonical / Build). The current primary template is
+// STRICT — any unmatched Arg type fails the static_assert at compile
+// time. This catches metaprogram drift (e.g., a raw action tree
+// starting to contain exp::Compute<...> in a Build arg position)
+// instead of silently skipping such nodes. If a new Arg flavor needs
+// supporting, add a specialization and extend `is_flat_v` / BArg
+// resolvers to match.
 template <size_t K, size_t I, class... Args> struct saved_slots_impl;
 template <size_t K, size_t I>
 struct saved_slots_impl<K, I> { using type = std::tuple<>; };
 template <size_t K, size_t I, class H, class... T>
 struct saved_slots_impl<K, I, H, T...> {
-private:
-    using rest = typename saved_slots_impl<K, I + 1, T...>::type;
-    static constexpr bool is_nonflat_at_K = (I == K);
-    static constexpr bool is_ref = is_flat_v<H> && !std::is_same_v<H, void> &&
-        [] { return true; }(); // always true for flat, just for clarity
-public:
-    using type = std::conditional_t<
-        is_nonflat_at_K,
-        rest,                                  // skip non-flat arg
-        std::conditional_t<
-            /* Ref<N>? only Ref is saved */
-            false,  // placeholder — overridden below
-            rest,
-            rest>>;
+    static_assert(sizeof(H) == 0,
+                  "saved_slots_impl: argument type has no specialization. "
+                  "Every Build arg must be one of Ref<N>, Canonical<Seed>, "
+                  "or Build<Op, ...>.");
 };
 
 // Specialize for each flat leaf case.
@@ -376,6 +381,12 @@ private:
         using type = pl::Seq<s0, s1, tail>;
     };
 
+    static_assert(nf_count <= 2,
+        "build_to_plan<Build<Op, A0, A1>>: rules with 3+ non-flat args "
+        "are not supported by the current metaprogram. Either hand-write "
+        "the canonical_plan specialization, or extend build_to_plan with "
+        "a recursive_n_unary form.");
+
 public:
     // Dispatch: all-flat / single-non-flat / two-non-flat-unary.
     using type = typename std::conditional_t<
@@ -582,16 +593,8 @@ inline constexpr uint8_t all_kont_index_v =
 static_assert(std::tuple_size_v<AllKonts> <= 256,
               "AllKonts registry exceeds uint8_t index range; widen Decision::cont");
 
-// Generic KontDispatch over the unified tuple. Invokes
-// `K::handle<Decision, SavedFrame, AllKonts>(s, result, frame)` via
-// the generic trampoline.
-struct KontDispatch {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, uint8_t idx,
-                        syntax::eml::Expr result, const SavedFrame& frame) {
-        return backend::gpu::detail::kont_dispatch_impl<
-            0, AllKonts, Decision, SavedFrame>::run(s, idx, result, frame);
-    }
-};
+// KontDispatch is defined in handlers.cuh (where Decision + SavedFrame
+// are in scope via rewrite_logic.cuh). That file consumes AllKonts
+// directly.
 
 }  // namespace backend::gpu::eml

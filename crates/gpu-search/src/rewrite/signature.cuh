@@ -20,6 +20,16 @@ struct binary_t  {};
 template <class Op> struct ArityOf;
 template <class Op> struct KindsAllowed;
 
+// IsCommutative<Op>: library-level customization point declaring
+// whether Op's children are order-insensitive. Default false. Theories
+// (or their syntax layer) specialize to true for commutative ops.
+// Consumed by classify_identity_left — a left-identity rule is only
+// semantically correct on commutative ops. Keeping this in the
+// library (not syntax::eml::is_commutative_v) preserves the
+// rewrite::-is-basis-agnostic layering from DESIGN §286.
+template <class Op> struct IsCommutative : std::false_type {};
+template <class Op> inline constexpr bool IsCommutative_v = IsCommutative<Op>::value;
+
 namespace detail {
 
 // Concatenate tuples.

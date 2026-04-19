@@ -2,15 +2,15 @@
 
 // backend::gpu::  — generic continuation machinery.
 //
-// ChainKont / TreeKont are library-parameterized type constructors; they
-// realize the CPS-chain suffixes encoded in a Plan. Per DESIGN.md
-// §"Synthesized continuations" (lines ~1772-1820):
-//   * ChainKont<Ops>: continuation for `CallChain<Op, Op2, ...>` shapes.
-//     Applies each Op in sequence; the final Op TAILs.
-//   * TreeKont<Stage, Rest>: continuation for one stage of a CallTree
-//     Plan. Invokes Stage::combine(result, frame) to build the next
-//     expression, then either emits the next stage's CALL or
-//     done(combined) if Rest is empty.
+// `TreeKont<Stage, Rest>` realizes the CPS-chain suffixes encoded in a
+// CallTree Plan. Per DESIGN.md §"Synthesized continuations"
+// (lines ~1772-1820): invokes Stage::combine(result, frame) to build
+// the next expression, then either emits the next stage's CALL or
+// done(combined) if Rest is empty.
+//
+// `ChainKont`/`CallChain` (linear Normalize-chain continuation) were
+// part of the initial vocabulary but no EML rule uses them; deleted
+// along with `CallChain` from the shape vocabulary.
 //
 // The EML layer's `SupportedShapes` lists the concrete shape instances;
 // `CollectKontsFromShapes` extracts the Kont registry from those shapes.
@@ -28,48 +28,9 @@
 
 namespace backend::gpu {
 
-// Forward-declared; the EML layer instantiates them via `SupportedShapes`
-// enumeration. The definitions below are fully generic.
-template <class Ops>              struct ChainKont;
+// Forward-declared; the EML layer instantiates it via `SupportedShapes`
+// enumeration.
 template <class Stage, class Rest> struct TreeKont;
-
-// ---------- ChainKont<Ops>::handle ----------
-// Per DESIGN lines 1780-1791.
-
-template <class Ops>
-struct ChainKont {
-    // Unspecialized. Specific Ops are matched by the specializations below.
-};
-
-template <class First>
-struct ChainKont<std::tuple<First>> {
-    template <class Decision, class SF, class KontsTuple>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision handle(State* s, syntax::eml::Expr result, const SF&) {
-        // Degenerate: a single-op chain ends with a TAIL into the final op.
-        Decision d{};
-        d.kind     = Decision::TAIL;
-        d.alg      = backend::gpu::eml::alg_index_v<backend::gpu::eml::alg_tag_for<First>>;
-        d.prebuilt = true;
-        d.val      = result;
-        return d;
-    }
-};
-
-template <class First, class Second, class... Rest>
-struct ChainKont<std::tuple<First, Second, Rest...>> {
-    template <class Decision, class SF, class KontsTuple>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision handle(State* s, syntax::eml::Expr result, const SF&) {
-        Decision d{};
-        d.kind     = Decision::CALL;
-        d.alg      = backend::gpu::eml::alg_index_v<backend::gpu::eml::alg_tag_for<First>>;
-        d.cont     = index_of_v<ChainKont<std::tuple<Second, Rest...>>, KontsTuple>;
-        d.prebuilt = true;
-        d.val      = result;
-        return d;
-    }
-};
 
 // ---------- is_tail<T> helper ----------
 namespace detail {
@@ -101,7 +62,7 @@ struct TreeKont {
     [[nodiscard]] __forceinline__ __device__
     static Decision handle(State* s, syntax::eml::Expr result, const SF& frame) {
         syntax::eml::Expr combined =
-            Stage::template combine<SF>(s, result, frame);
+            Stage::template combine<State, syntax::eml::Expr, SF>(s, result, frame);
 
         // `prebuilt` = true when combined is a pre-built Op node
         // (combine interned via intern_for<BuildOp>), false when
@@ -136,7 +97,8 @@ struct TreeKont {
                 // (e.g., PlanRecipMul's first stage carrying r_a)
                 // populates the frame so the next stage's combine can
                 // reference the carried state via SavedRef<I>.
-                SF new_frame = Stage::template carry<SF>(s, result, frame);
+                SF new_frame = Stage::template carry<State, syntax::eml::Expr, SF>(
+                    s, result, frame);
                 Decision d{};
                 d.kind     = Decision::CALL;
                 d.alg      = backend::gpu::eml::alg_index_v<typename Next::alg>;
@@ -155,19 +117,6 @@ struct TreeKont {
 
 template <class ShapeTag>
 struct KontsFor { using type = std::tuple<>; };
-
-template <class Head, class Second, class... Rest>
-struct KontsFor<rewrite::shapes::CallChain<Head, Second, Rest...>> {
-    using rest_t = typename KontsFor<rewrite::shapes::CallChain<Second, Rest...>>::type;
-    using type = decltype(std::tuple_cat(
-        std::declval<std::tuple<ChainKont<std::tuple<Second, Rest...>>>>(),
-        std::declval<rest_t>()));
-};
-
-template <class Only>
-struct KontsFor<rewrite::shapes::CallChain<Only>> {
-    using type = std::tuple<>;
-};
 
 // For CallTree<Plan>: emit one TreeKont<Stage_i, Rest_i> per Stage in
 // the plan (Tail does not get a TreeKont — the preceding Stage's

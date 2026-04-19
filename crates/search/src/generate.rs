@@ -132,6 +132,11 @@ fn search_at_k(
 
 // reduce and assemble_preamble are in expr_dag::egglog_runner
 
+/// Maximum number of leaves supported by the Catalan unranking
+/// table. With `num_leaves = (K+1)/2`, `MAX_CATALAN_LEAVES = 20`
+/// supports K up to 39. Raising bumps compile time and memory linearly.
+const MAX_CATALAN_LEAVES: usize = 20;
+
 /// The `search` subcommand.
 pub fn cmd_search(
     base: &dyn Base,
@@ -141,7 +146,7 @@ pub fn cmd_search(
     target_name: &str,
     use_gpu: bool,
 ) {
-    let catalan = catalan_table(20);
+    let catalan = catalan_table(MAX_CATALAN_LEAVES);
     eprintln!(
         "Search: base={}, target={}, max_k={}",
         base.name(),
@@ -271,7 +276,7 @@ pub fn cmd_generate(
     };
 
     let mut cache = load_cache(reductions_path);
-    let catalan = catalan_table(20);
+    let catalan = catalan_table(MAX_CATALAN_LEAVES);
     fs::create_dir_all(bench_dir).ok();
 
     // Write the base's header file

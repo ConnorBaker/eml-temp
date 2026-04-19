@@ -8,6 +8,7 @@
 
 #include "action.cuh"
 #include "expr.cuh"
+#include "errors.cuh"
 #include "program.cuh"
 
 namespace rewrite::shapes {
@@ -15,8 +16,12 @@ namespace rewrite::shapes {
 struct PureReturn {};
 template <class F>           struct ReturnCompute {};
 template <class Op>          struct TailInto      {};
-template <class... OpChain>  struct CallChain     {};
 template <class Plan>        struct CallTree      {};
+// CallChain was part of the initial vocabulary but no EML rule
+// classifies to it — `CallTree` with zero saved frames is strictly
+// more general. Deleted across the whole framework; re-add (here plus
+// `KontsFor<CallChain<...>>` + `Lower<CallChain<...>>`) if a future
+// theory needs linear Normalize-chains.
 
 }  // namespace rewrite::shapes
 
@@ -24,18 +29,29 @@ namespace rewrite {
 
 // Customization point: map an action's raw `expr::Build<...>` tree to
 // its canonical `plan::Seq<Stage..., Tail>` form per DESIGN.md §"CPS
-// transform: Plan and Stage". Specialize in the theory/backend layer
-// for each concrete Build shape used by a non-flat Normalize action.
+// transform: Plan and Stage".
 //
-// The general `normalize_to_plan` metaprogram (DESIGN lines 1623-1638)
-// would derive these automatically; it is not yet implemented, so each
-// concrete plan must be hand-specialized. Uncovered Builds trigger a
-// deferred static_assert in the primary template.
+// The general-case metaprogram IS implemented: each concrete theory
+// (e.g., `backend/gpu/eml/supported_shapes.cuh`'s `derive::build_to_plan`)
+// walks the Build tree and emits the canonical `plan::Seq`. The theory
+// layer provides one canonical_plan specialization per raw action
+// tree, each just delegating to its derive metaprogram:
+//
+//   template <>
+//   struct rewrite::canonical_plan<backend::gpu::eml::RawAddLnLn> {
+//       using type = typename backend::gpu::eml::derive::build_to_plan<
+//           backend::gpu::eml::RawAddLnLn>::type;
+//   };
+//
+// This library-layer primary is the fallback — a Build that a theory
+// hasn't taught its metaprogram about trips `errors::UnsupportedPlanShape
+// <Build>`'s static_assert (the sizeof forces completion, which
+// instantiates the error template and surfaces the offending Build in
+// the template trace).
 template <class Build> struct canonical_plan {
-    static_assert(sizeof(Build*) == 0,
-        "rewrite::canonical_plan<Build>: no specialization for this "
-        "action tree. Add one in the theory's supported_shapes layer "
-        "(or implement the general normalize_to_plan metaprogram).");
+    static_assert(sizeof(errors::UnsupportedPlanShape<Build>) == 0,
+        "Missing rewrite::canonical_plan<Build> specialization. "
+        "See errors::UnsupportedPlanShape<Build> in the compile trace.");
 };
 
 namespace detail {

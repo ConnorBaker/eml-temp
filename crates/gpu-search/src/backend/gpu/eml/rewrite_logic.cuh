@@ -11,16 +11,25 @@
 #include <cstdint>
 
 #include "../../../syntax/eml/expr.cuh"
+#include "../../../rewrite/plan.cuh"
 #include "../decision.cuh"
 #include "alg.cuh"  // alg_index_v
+#include "supported_shapes.cuh"  // SupportedShapes tuple — must be parseable
 
 namespace backend::gpu::eml {
 
-// kMaxSavedSlots is pinned by the EML theory's Plan set. Current plans
-// save at most one Expr across a stage (`Sub(Ln a, Ln b)` saves `a`
-// while it reciprocates `b`; PlanRecipMul uses both Saved and CarrySaved
-// at size 1 each). Two slots give headroom for future plans.
-constexpr size_t kMaxSavedSlots = 2;
+// kMaxSavedSlots is DERIVED from the theory's Plan set, not hand-pinned.
+// `rewrite::max_saved_slots_v<SupportedShapes>` walks every CallTree
+// plan and returns the largest `Saved`/`CarrySaved` tuple size. A new
+// plan that exceeds the previous max automatically widens the constant;
+// removing plans tightens it. No manual coordination required.
+//
+// DESIGN §1700-1718 specifies this derivation explicitly; earlier
+// revisions hand-pinned the constant at 2 with a `<=` audit against
+// the aggregator. The audit has been replaced by the direct
+// assignment — the library aggregator IS the source of truth.
+constexpr size_t kMaxSavedSlots =
+    rewrite::max_saved_slots_v<SupportedShapes>;
 
 using SavedFrame = backend::gpu::SavedFrameN<kMaxSavedSlots>;
 using Decision   = backend::gpu::DecisionT<SavedFrame>;
