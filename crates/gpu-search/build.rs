@@ -84,15 +84,113 @@ fn main() {
     let max_hits = std::env::var("KERNEL_MAX_HITS").unwrap_or_else(|_| "1048576".to_string());
     let max_hits_flag = format!("-DKERNEL_MAX_HITS={max_hits}");
 
-    let ptx_path = format!("{out_dir}/kernel_rewrite.ptx");
-    // Expose the PTX path to integration tests so they can read the
-    // artifact produced by THIS build's features — `target/release/
-    // build/gpu-search-<hash>/` gets a different <hash> per feature
-    // set, and naively walking that directory at test time picks up
-    // stale variants (e.g., rule-tracing builds leaving vprintf PTX
-    // behind that breaks the `default_build_has_no_vprintf` probe).
-    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_PTX={ptx_path}");
+    // Three separate kernel source files → three separate PTX
+    // artifacts. Splitting means cold JIT for the search kernel
+    // doesn't also pay the JIT cost of the pilot and frontier
+    // kernels (whose 2 KiB-per-thread Fp128 hash arrays are
+    // expensive to compile). Launchers load their specific PTX.
+    let kernel_sources: [(&str, &str); 3] = [
+        ("src/kernel_search.cu", "kernel_search.ptx"),
+        ("src/kernel_pilot.cu", "kernel_pilot.ptx"),
+        ("src/kernel_frontier_ep.cu", "kernel_frontier.ptx"),
+    ];
+    // Integration tests read the PTX paths via rustc-env vars
+    // rather than re-deriving OUT_DIR at test time. One var per
+    // kernel, matching the runtime KERNEL_PTX_{SEARCH,PILOT,FRONTIER}
+    // override naming so the two sets are obviously related.
+    let search_ptx = format!("{out_dir}/kernel_search.ptx");
+    let pilot_ptx = format!("{out_dir}/kernel_pilot.ptx");
+    let frontier_ptx = format!("{out_dir}/kernel_frontier.ptx");
+    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SEARCH_PTX={search_ptx}");
+    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_PILOT_PTX={pilot_ptx}");
+    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_FRONTIER_PTX={frontier_ptx}");
 
+    // Parallelize nvcc: each kernel TU is a ~2 min single-threaded
+    // template instantiation, so running them concurrently roughly
+    // triples throughput on a multi-core box (bounded by the
+    // slowest TU instead of the sum of all three). Each nvcc can
+    // reach ~2 GB RAM during instantiation; on a machine with
+    // <8 GB RAM, drop to serial by setting GPU_SEARCH_SERIAL_NVCC=1.
+    let serial = std::env::var("GPU_SEARCH_SERIAL_NVCC").is_ok();
+    println!("cargo:rerun-if-env-changed=GPU_SEARCH_SERIAL_NVCC");
+    if serial {
+        for (src_rel, ptx_name) in &kernel_sources {
+            let ptx_path = format!("{out_dir}/{ptx_name}");
+            compile_kernel(
+                src_rel,
+                &ptx_path,
+                &arch,
+                &compiler,
+                rule_tracing,
+                &max_hits_flag,
+            );
+        }
+    } else {
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(kernel_sources.len());
+            for (src_rel, ptx_name) in &kernel_sources {
+                let ptx_path = format!("{out_dir}/{ptx_name}");
+                let arch_ref = &arch;
+                let compiler_ref = &compiler;
+                let max_hits_flag_ref = &max_hits_flag;
+                handles.push(scope.spawn(move || {
+                    compile_kernel(
+                        src_rel,
+                        &ptx_path,
+                        arch_ref,
+                        compiler_ref,
+                        rule_tracing,
+                        max_hits_flag_ref,
+                    );
+                }));
+            }
+            for h in handles {
+                // Surface a kernel-compile panic as a build.rs panic
+                // rather than silently ignoring it.
+                h.join().expect("parallel kernel compile panicked");
+            }
+        });
+    }
+
+    // Re-run ONLY when a CUDA source (.cu / .cuh) changes. A blanket
+    // `rerun-if-changed=src` treats `.rs` edits as build-script
+    // triggers too, and because this script always rebuilds every
+    // PTX, a one-line Rust change would pay the full ~3× nvcc cost.
+    // Cargo's regular dependency tracking handles `.rs` files.
+    emit_cuda_rerun(std::path::Path::new("src"));
+    println!("cargo:rerun-if-env-changed=CUDA_CC");
+    println!("cargo:rerun-if-env-changed=CUDA_ARCH");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_RULE_TRACING");
+    println!("cargo:rerun-if-env-changed=KERNEL_MAX_HITS");
+}
+
+/// Emit `cargo:rerun-if-changed=` directives for every `.cu` / `.cuh`
+/// file found recursively below `dir`. Using std's `read_dir` avoids
+/// a walkdir dep for what's a simple two-extension filter.
+fn emit_cuda_rerun(dir: &std::path::Path) {
+    let Ok(iter) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in iter.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            emit_cuda_rerun(&path);
+        } else if let Some(ext) = path.extension() {
+            if ext == "cu" || ext == "cuh" {
+                println!("cargo:rerun-if-changed={}", path.display());
+            }
+        }
+    }
+}
+
+fn compile_kernel(
+    src: &str,
+    ptx_path: &str,
+    arch: &str,
+    compiler: &str,
+    rule_tracing: bool,
+    max_hits_flag: &str,
+) {
     let status = if compiler == "clang" {
         // Clang CUDA: LLVM NVPTX backend. Requires CUDA_PATH pointing to a
         // directory containing bin/ptxas (set by the flake's shellHook).
@@ -188,8 +286,8 @@ fn main() {
             "--cuda-device-only",
             "-S",
             "-o",
-            &ptx_path,
-            "src/kernel_rewrite.cu",
+            ptx_path,
+            src,
         ])
         .env("NIX_HARDENING_ENABLE", "")
         .status()
@@ -228,20 +326,11 @@ fn main() {
             "-diag-suppress",
             "20238", // __launch_bounds__ missing — intentional
             "-o",
-            &ptx_path,
-            "src/kernel_rewrite.cu",
+            ptx_path,
+            src,
         ])
         .status()
         .unwrap_or_else(|_| panic!("nvcc not found — build with `nix develop .#cuda`"))
     };
-    assert!(status.success(), "CUDA kernel compilation failed");
-
-    // Re-run whenever any source file under src/ changes. Covers both legacy
-    // .cuh files and the new layered headers under syntax/, rewrite/,
-    // backend/, theory/.
-    println!("cargo:rerun-if-changed=src");
-    println!("cargo:rerun-if-env-changed=CUDA_CC");
-    println!("cargo:rerun-if-env-changed=CUDA_ARCH");
-    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_RULE_TRACING");
-    println!("cargo:rerun-if-env-changed=KERNEL_MAX_HITS");
+    assert!(status.success(), "CUDA kernel compilation failed for {src}");
 }

@@ -30,5 +30,11 @@ static_assert(INTERN_CAP <= POOL_SIZE, "INTERN_CAP cannot exceed POOL_SIZE");
 // compile time rather than producing silent HyloStack overflows.
 inline constexpr int HYLO_STACK_SIZE = INTERN_CAP + 4;
 inline constexpr uint32_t MAX_LEAVES = 16;
+// Binary assign_id decoding does `uint64_t{1} << (2 * num_leaves)`;
+// shift ≥ 64 is undefined behaviour. Assert the bound here rather
+// than rely on the BINARY path's runtime num_leaves ≤ MAX_LEAVES
+// expectation.
+static_assert(2u * MAX_LEAVES < 64u,
+              "MAX_LEAVES * 2 must leave headroom under uint64_t shift width");
 
 enum class SearchArity : uint8_t { UNARY, BINARY };

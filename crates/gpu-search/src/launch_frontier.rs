@@ -1,0 +1,1067 @@
+//! Frontier-DP search driver.
+//!
+//! Builds the set of canonical forms R_k layer by layer (k = 1, 3, 5, …)
+//! using GPU-side pair joins. At each size k we compute
+//!   new_forms(k) = ⋃_{a+b+1=k} { canon(eml(x, y)) : x ∈ R_a, y ∈ R_b }
+//! minus everything already seen at sizes < k. Each new canonical form
+//! is remembered by its 64-bit structural fingerprint and by a *witness
+//! bytecode* — one bytecode that evaluates to the form through the
+//! kernel's canonicalization rules. The witness, not the canonical
+//! form itself, is what later pair joins consume.
+//!
+//! The witness bytecode encoding is *concrete-leaf*: each leaf byte is
+//! the leaf kind (0=One, 1=Var0, 2=Var1, 3=NegInf), and 255 is OP_EML.
+//! This differs from `crate::bytecode`'s position-indexed encoding used
+//! by the Catalan-enumeration search kernel; a single witness byte
+//! sequence is reconstructable on its own without an assignment vector.
+//!
+//! ### Dedup architecture
+//!
+//! Host-side dedup is the dominant cost of the driver — ncu showed the
+//! kernel only takes ~100 ms at K=17 for 100M pairs. To avoid the 91M
+//! individual `Vec<u8>` allocations and hashmap inserts that a naïve
+//! implementation would do, each layer keeps its witnesses in a flat
+//! `Vec<u8>` arena (fixed stride = layer's K bytes). Dedup uses
+//! parallel sort-unique against a sorted global fingerprint registry;
+//! the final arena fill is parallel too.
+//!
+//! ### Validity side-channel
+//!
+//! The frontier kernel emits three parallel output buffers per
+//! launch: `fingerprints_lo_out: [u64; N]`,
+//! `fingerprints_hi_out: [u64; N]`, and `valid_out: [u8; N]`. A
+//! slot's 128-bit fingerprint is formed as
+//! `(hi[i] << 64) | lo[i]` and is meaningful only when
+//! `valid[i] == 1`; `valid[i] == 0` means the thread produced
+//! Undef or overflowed its per-thread pool. Host dedup filters by
+//! the validity byte, not by any magic fingerprint value. This
+//! replaces an earlier magic-sentinel scheme whose 2⁻⁶⁴ collision
+//! probability per form dropped any real form whose FNV-1a hash
+//! happened to equal 0.
+//!
+//! **Load-bearing invariant:** the output buffers are allocated
+//! via `alloc_zeros`, so any slot NOT written by a kernel thread
+//! stays as `valid = 0`. The kernel's contract is that every
+//! thread with `global_id < total` writes both buffers exactly
+//! once (either valid=1 with a hash, or valid=0 with zeros).
+//! Threads with `global_id >= total` early-return without writing
+//! — but those slots don't exist (buffers are sized `total`). If
+//! either invariant breaks, silent data corruption can result;
+//! the `fp.len() == valid.len()` assertion in the dedup loop is
+//! the closest defensive check.
+//!
+//! ### Fingerprint width
+//!
+//! Fingerprints are 128-bit (two independent FNV-1a channels with
+//! distinct init/prime constants). At K=19 with ~10⁹ forms the
+//! probability of a form-to-form collision is ~5 × 10⁻¹²; with
+//! single-channel 64-bit it was ~2.7%.
+//!
+//! Costs that came with the width doubling (post-change ncu
+//! measurements at K=17 on RTX 4090, sm_89):
+//!
+//! | Kernel           | Duration  | Compute % | Mem %   | Mem GB/s |
+//! |------------------|-----------|-----------|---------|----------|
+//! | search baseline  | 80 ms     | 81%       | 72%     | 80       |
+//! | pilot (new 128-bit) | 188 ms | 34%       | 62%     | **608**  |
+//! | pilot (old 64-bit)  | 97 ms  | 65%       | 83%     | 600      |
+//! | frontier (new)    | 64 ms    | 76%       | 72%     | 326      |
+//! | frontier (old)    | 50 ms    | 78%       | 70%     | 192      |
+//!
+//! Summary: **pilot ~2× slower; frontier ~28% slower**; search
+//! unchanged (doesn't use fingerprints). The pilot kernel is now
+//! firmly memory-bound — its compute SM throughput halved (65% →
+//! 34%) because the doubled local-memory footprint stalls SMs
+//! waiting on L2/DRAM. Frontier uses the hash only once per thread
+//! (after the main combine work), so the slowdown is smaller.
+//!
+//! Other costs:
+//!
+//! * **Output memory grew ~89%**: 8+1 bytes per thread → 16+1
+//!   bytes per thread. At K=19 (~1.17 B pairs) the kernel output
+//!   buffer is ~20 GB (was ~10 GB); combined with ~19 GB of
+//!   R_17 witnesses on-device, K=19 is now ~39 GB peak on
+//!   24 GB VRAM — must be processed layer-at-a-time with the
+//!   witness arena on host, not simultaneously resident.
+//! * **Host memory doubled**: `fps: Vec<u128>` is 16 B/entry vs
+//!   8 B. `all_fps` at K=19 reaches ~16 GB host RAM.
+//! * **Binary search is ~2× slower**: u128 comparisons compile to
+//!   two `cmpq` instructions on x86_64 vs one for u64. The Phase-1
+//!   dedup (N log N compares into the global fp registry) roughly
+//!   doubles in CPU time.
+//! * **Kernel local memory doubled**: `Fp128 h[POOL_SIZE]` is
+//!   2 KiB/thread (was 1 KiB). With 4 blocks/SM × 256 threads
+//!   that's 2 MiB per SM vs the L1's 100 KiB — heavy L2 traffic,
+//!   reflected in the 608 GB/s memory throughput of the pilot
+//!   kernel (60% of 4090's 1008 GB/s peak).
+//!
+//! These costs are deemed acceptable vs the collision risk the
+//! 64-bit version had at K=19+. For K≤17 the 64-bit version was
+//! fine empirically; the 128-bit version is forward-looking.
+
+use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
+use cudarc::nvrtc::Ptx;
+use rayon::prelude::*;
+
+/// Leaf-kind byte in a witness bytecode.
+pub const LEAF_ONE: u8 = 0;
+pub const LEAF_VAR0: u8 = 1;
+pub const LEAF_VAR1: u8 = 2;
+pub const LEAF_NEGINF: u8 = 3;
+/// OP_EML: pop two, combine.
+pub const OP_EML_WITNESS: u8 = 255;
+
+/// Canonical forms discovered at a single size k. Witnesses are packed
+/// into `arena` with fixed `stride` bytes per entry; `fps[i]` is the
+/// fingerprint of the witness at arena offset `i * stride`. The `fps`
+/// array is sorted in ascending order so the layer's registry can be
+/// merged into the global sorted array via an O(n + m) merge pass.
+///
+/// **Witness-representative contract.** Each witness is *a* form
+/// with the stored fingerprint — it is NOT guaranteed to be the
+/// shortest, cheapest, or structurally canonical representative of
+/// its equivalence class. When several pairs at this layer produce
+/// the same fingerprint, the dedup keeps the FIRST surviving
+/// `(decomp_idx, pair_idx)` entry after a stable sort, which is
+/// reproducible across runs but not meaningful beyond "a valid
+/// witness was available." Callers that need a canonical
+/// representative should post-process via the audit pipeline.
+#[derive(Default)]
+pub struct FrontierLevel {
+    /// Flat storage: `num_forms * stride` bytes.
+    pub arena: Vec<u8>,
+    /// Bytes per witness (== k for layer k).
+    pub stride: u32,
+    /// Fingerprints parallel to arena rows, sorted ascending.
+    /// 128-bit: collision probability at K=19 (10⁹ forms) drops from
+    /// ~2.7% (single 64-bit FNV) to ~5×10⁻¹² (dual 64-bit FNVs).
+    pub fps: Vec<u128>,
+}
+
+impl FrontierLevel {
+    pub fn num_forms(&self) -> usize {
+        self.fps.len()
+    }
+
+    /// Slice view into witness `i`.
+    pub fn witness(&self, i: usize) -> &[u8] {
+        let s = self.stride as usize;
+        &self.arena[i * s..i * s + s]
+    }
+}
+
+/// Search state across layers. The sorted global `all_fps` array is
+/// the single source of truth for "have we seen this fingerprint";
+/// binary search into it gates whether a candidate is emitted into the
+/// current layer.
+pub struct FrontierIndex {
+    /// Sorted union of all fingerprints observed so far. Binary search
+    /// here is O(log |R|). |R| at K=17 is ~100M → 27 compares per probe.
+    pub all_fps: Vec<u128>,
+    /// Per-layer storage. Keyed by odd k.
+    pub levels: std::collections::HashMap<u32, FrontierLevel>,
+    /// Reusable scratch buffer for the layer-end sorted merge into
+    /// `all_fps`. At K=19 the merged output is ~16 GB (10⁹ × 16);
+    /// reallocating per layer was a significant source of host-side
+    /// churn. Held across layers and `std::mem::swap`'d on merge.
+    merge_scratch: Vec<u128>,
+}
+
+impl Default for FrontierIndex {
+    fn default() -> Self {
+        Self {
+            all_fps: Vec::new(),
+            levels: std::collections::HashMap::new(),
+            merge_scratch: Vec::new(),
+        }
+    }
+}
+
+impl FrontierIndex {
+    /// Seed R_1 with the basis's leaves.
+    pub fn seed_from_leaves(&mut self, leaves: &[(u8, u128)]) {
+        let mut arena = Vec::with_capacity(leaves.len());
+        let mut fps_with_leaf: Vec<(u128, u8)> =
+            leaves.iter().map(|&(leaf, fp)| (fp, leaf)).collect();
+        fps_with_leaf.sort_unstable_by_key(|(fp, _)| *fp);
+        for &(_, leaf) in &fps_with_leaf {
+            arena.push(leaf);
+        }
+        let fps: Vec<u128> = fps_with_leaf.into_iter().map(|(fp, _)| fp).collect();
+        // `fps` is already sorted (we sorted `fps_with_leaf` by fp),
+        // so all_fps is a direct copy. No need to re-sort.
+        self.all_fps = fps.clone();
+        self.levels.insert(
+            1,
+            FrontierLevel {
+                arena,
+                stride: 1,
+                fps,
+            },
+        );
+    }
+
+    pub fn level(&self, k: u32) -> Option<&FrontierLevel> {
+        self.levels.get(&k)
+    }
+}
+
+/// Reusable device-side output buffers for the frontier join
+/// kernel. Sized to the largest layer the caller has seen; grown
+/// on demand.
+///
+/// Exposed as public + part of [`FrontierWorkspace`] so callers
+/// running multiple `run_frontier_search_with` invocations can
+/// amortize allocations across them. Single-shot callers using
+/// [`run_frontier_search`] get a fresh workspace implicitly.
+///
+/// Safety: slots in these buffers are written unconditionally by
+/// in-bounds kernel threads (see module doc's "Load-bearing
+/// invariant"), so stale data from a previous call in unwritten
+/// slots can't be read by host code as long as we bound reads to
+/// the current call's `total` elements.
+pub struct JoinOutputs {
+    fp_lo: Option<CudaSlice<u64>>,
+    fp_hi: Option<CudaSlice<u64>>,
+    valid: Option<CudaSlice<u8>>,
+    capacity: usize,
+}
+
+impl JoinOutputs {
+    pub fn new() -> Self {
+        Self {
+            fp_lo: None,
+            fp_hi: None,
+            valid: None,
+            capacity: 0,
+        }
+    }
+}
+
+/// Reusable state for the frontier DP driver. Owns the device
+/// allocator state (currently the `JoinOutputs` pool) that an
+/// outer loop wants to keep warm across successive
+/// `run_frontier_search_with` calls. Use
+/// [`FrontierWorkspace::default()`] to construct.
+pub struct FrontierWorkspace {
+    pub outputs: JoinOutputs,
+}
+
+impl Default for FrontierWorkspace {
+    fn default() -> Self {
+        Self {
+            outputs: JoinOutputs::new(),
+        }
+    }
+}
+
+impl JoinOutputs {
+    /// Grow the three output buffers to at least `needed` elements.
+    /// If already ≥ `needed`, does nothing.
+    ///
+    /// Allocation is transactional: new buffers are allocated in
+    /// local temporaries first; only if all three succeed do we
+    /// install them into `self` (replacing + freeing the old ones).
+    /// If any alloc fails, `self` remains at its previous valid
+    /// state and the error propagates up. This replaces an earlier
+    /// drop-then-alloc pattern that left `self` in an empty state
+    /// on failure.
+    ///
+    /// `alloc_zeros` is used (vs uninitialized `alloc`) for safety:
+    /// the kernel's contract is that every in-bounds thread writes
+    /// every output slot, so uninitialized memory *should* be
+    /// equivalent. The cost of zeroing is ~1 ms per GB, small vs
+    /// kernel runtime. Kept as a belt for a suspenders-and-belt
+    /// setup — a future kernel bug that skips writes would surface
+    /// as valid=0 slots rather than garbage.
+    fn ensure_capacity(
+        &mut self,
+        stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+        needed: usize,
+    ) -> Result<(), String> {
+        if self.capacity >= needed && self.fp_lo.is_some() {
+            return Ok(());
+        }
+        // Allocate into temporaries first. If any allocation fails,
+        // `self` stays at its current valid state — the previous
+        // buffers aren't dropped until the swap succeeds.
+        let new_fp_lo = stream
+            .alloc_zeros::<u64>(needed)
+            .map_err(|e| format!("JoinOutputs fp_lo alloc: {e}"))?;
+        let new_fp_hi = stream
+            .alloc_zeros::<u64>(needed)
+            .map_err(|e| format!("JoinOutputs fp_hi alloc: {e}"))?;
+        let new_valid = stream
+            .alloc_zeros::<u8>(needed)
+            .map_err(|e| format!("JoinOutputs valid alloc: {e}"))?;
+        // All three succeeded — install. The old Option<CudaSlice>s
+        // drop at the end of this block, implicitly freeing their
+        // device memory.
+        self.fp_lo = Some(new_fp_lo);
+        self.fp_hi = Some(new_fp_hi);
+        self.valid = Some(new_valid);
+        self.capacity = needed;
+        Ok(())
+    }
+}
+
+/// Invoke the join kernel for a single (k_a, k_b) decomposition.
+/// Returns `(fp_lo, fp_hi, valid, overflow_count)`: a form's
+/// 128-bit fingerprint is `(fp_hi[i] << 64) | fp_lo[i]`, meaningful
+/// iff `valid[i] == 1`.
+///
+/// `outputs` is a reusable device-buffer pool; pass the same
+/// reference across all decompositions of a layer to amortize the
+/// largest alloc. Each returned Vec reads only the first `total`
+/// elements of the pool's backing buffer, so stale data in larger
+/// buffers from earlier calls can't leak into the result.
+fn launch_frontier_join(
+    ctx: &std::sync::Arc<CudaContext>,
+    func: &cudarc::driver::CudaFunction,
+    outputs: &mut JoinOutputs,
+    witnesses_a: &[u8],
+    witness_len_a: u32,
+    num_a_full: u64,
+    witnesses_b: &[u8],
+    witness_len_b: u32,
+    num_b_full: u64,
+) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, u32), String> {
+    // Guard at the lowest level: if num_a or num_b exceeds u32 the
+    // kernel would silently truncate, producing wrong indices. Every
+    // caller of this function benefits from the check.
+    if num_a_full > u32::MAX as u64 {
+        return Err(format!(
+            "launch_frontier_join: num_a={num_a_full} exceeds u32::MAX; \
+             switch to u64 indexing before attempting larger K."
+        ));
+    }
+    if num_b_full > u32::MAX as u64 {
+        return Err(format!(
+            "launch_frontier_join: num_b={num_b_full} exceeds u32::MAX."
+        ));
+    }
+    let num_a = num_a_full as u32;
+    let num_b = num_b_full as u32;
+    let stream = ctx.default_stream();
+    let total = num_a as u64 * num_b as u64;
+    if total == 0 {
+        return Ok((Vec::new(), Vec::new(), Vec::new(), 0));
+    }
+
+    // Same-layer optimization: when ka == kb the two witness slices
+    // share a backing Vec, and uploading them twice wastes PCIe
+    // bandwidth (non-trivial at K=19 where each upload is ~20 GB).
+    // Detect via pointer+length equality and rebind both kernel
+    // args to a single device buffer when possible.
+    let same_buffer = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
+        && witnesses_a.len() == witnesses_b.len()
+        && witness_len_a == witness_len_b;
+    let d_witnesses_a = stream
+        .memcpy_stod(witnesses_a)
+        .map_err(|e| format!("witnesses_a upload: {e}"))?;
+    let d_witnesses_b_owned: Option<CudaSlice<u8>> = if same_buffer {
+        None
+    } else {
+        Some(
+            stream
+                .memcpy_stod(witnesses_b)
+                .map_err(|e| format!("witnesses_b upload: {e}"))?,
+        )
+    };
+    let d_witnesses_b_ref: &CudaSlice<u8> = if let Some(ref b) = d_witnesses_b_owned {
+        b
+    } else {
+        &d_witnesses_a
+    };
+
+    // Reuse pooled output buffers, growing to fit if needed.
+    outputs.ensure_capacity(&stream, total as usize)?;
+    let d_fp_lo = outputs
+        .fp_lo
+        .as_mut()
+        .expect("ensure_capacity post-invariant");
+    let d_fp_hi = outputs
+        .fp_hi
+        .as_mut()
+        .expect("ensure_capacity post-invariant");
+    let d_valid = outputs
+        .valid
+        .as_mut()
+        .expect("ensure_capacity post-invariant");
+    let mut d_overflow: CudaSlice<u32> = stream
+        .alloc_zeros(1)
+        .map_err(|e| format!("overflow counter alloc: {e}"))?;
+
+    let block_size = 256u32;
+    let grid = (total + block_size as u64 - 1) / block_size as u64;
+    if grid > u32::MAX as u64 {
+        return Err(format!("grid {grid} > u32::MAX"));
+    }
+    let cfg = LaunchConfig {
+        grid_dim: (grid as u32, 1, 1),
+        block_dim: (block_size, 1, 1),
+        shared_mem_bytes: 0,
+    };
+
+    // `&mut *d_fp_lo` is a reborrow: `d_fp_lo` is
+    // `&mut CudaSlice<u64>` (from `outputs.fp_lo.as_mut()`), and
+    // cudarc's `.arg()` takes `&mut CudaSlice` *by value*, which
+    // would consume `d_fp_lo` on the first call and break the
+    // subsequent `.slice(..total_usize)` reads below. The reborrow
+    // creates a fresh short-lived `&mut` that `.arg()` consumes
+    // without moving the original. Same applies to `d_fp_hi` and
+    // `d_valid`.
+    unsafe {
+        stream
+            .launch_builder(func)
+            .arg(&d_witnesses_a)
+            .arg(&witness_len_a)
+            .arg(&num_a)
+            .arg(d_witnesses_b_ref)
+            .arg(&witness_len_b)
+            .arg(&num_b)
+            .arg(&mut *d_fp_lo)
+            .arg(&mut *d_fp_hi)
+            .arg(&mut *d_valid)
+            .arg(&mut d_overflow)
+            .launch(cfg)
+            .map_err(|e| format!("frontier_join launch: {e}"))?;
+    }
+
+    // Read only the current call's `total` elements even if the
+    // pool buffer is larger from a previous call. cudarc's
+    // `memcpy_dtov` reads the full slice, so slice down first.
+    let total_usize = total as usize;
+    let fp_lo_view = d_fp_lo.slice(..total_usize);
+    let fp_hi_view = d_fp_hi.slice(..total_usize);
+    let valid_view = d_valid.slice(..total_usize);
+    let fp_lo = stream
+        .memcpy_dtov(&fp_lo_view)
+        .map_err(|e| format!("fp_lo D→H: {e}"))?;
+    let fp_hi = stream
+        .memcpy_dtov(&fp_hi_view)
+        .map_err(|e| format!("fp_hi D→H: {e}"))?;
+    let valid = stream
+        .memcpy_dtov(&valid_view)
+        .map_err(|e| format!("valid D→H: {e}"))?;
+    let overflow = stream
+        .memcpy_dtov(&d_overflow)
+        .map_err(|e| format!("overflow D→H: {e}"))?;
+    Ok((fp_lo, fp_hi, valid, overflow[0]))
+}
+
+// ---------- CPU-side 128-bit fingerprint computation ----------
+//
+// Mirrors the device `pool_subtree_hash` exactly. Two independent
+// 64-bit FNV channels produce a 128-bit fingerprint used everywhere
+// downstream. Constants must match `kernel_pilot_fingerprint.cuh`
+// (fnv1a_{lo,hi}_init / _step). Any drift is caught by the
+// kernel-round-trip test in `tests/kernel_hash_crosscheck.rs`.
+//
+// ### Constant selection
+//
+// Low channel: the original FNV-1a 64-bit constants from Noll's
+// paper — offset basis 0xcbf29ce484222325, prime 0x100000001b3.
+// Well-studied avalanche properties.
+//
+// High channel: a second FNV instance with constants chosen so the
+// two channels' outputs are (practically) statistically independent:
+//   - init = (golden-ratio const ^ π-approx const)
+//       0x176646e000000000 ^ 0x9e3779b97f4a7c15
+//     The π-derivation (176646e0… ≈ π·2⁶¹) and golden-ratio constant
+//     share no factors; XORing produces a "nothing-up-my-sleeve"
+//     value distant from the low channel's init in Hamming distance.
+//   - prime = 0xc6bc279692b5c323, a large 64-bit prime recommended
+//     by the xxHash literature as unrelated to FNV's 0x100000001b3.
+//
+// Independence is not rigorously proven — FNV is not a cryptographic
+// hash. Practical collision probability at K=19 (10⁹ forms) with the
+// full 128-bit key is ~(10⁹)² / 2¹²⁹ ≈ 5×10⁻¹². The kernel-hash
+// cross-check test verifies bit-exact agreement between CPU and GPU
+// implementations of these constants.
+//
+// Endianness: the `fp128(lo, hi)` packing is
+// `((hi as u128) << 64) | (lo as u128)`. This is
+// endianness-neutral on a little-endian host (every CUDA host in
+// practice); on big-endian hosts the bit pattern differs but the
+// u128 ordering semantics are preserved. The static assert below
+// fails the build on big-endian hosts to keep the invariant
+// explicit.
+
+const FNV_LO_INIT: u64 = 0xcbf29ce484222325;
+const FNV_LO_PRIME: u64 = 0x100000001b3;
+const FNV_HI_INIT: u64 = 0x176646e000000000 ^ 0x9e3779b97f4a7c15;
+const FNV_HI_PRIME: u64 = 0xc6bc279692b5c323;
+
+// Little-endian host assumption: Rust's u128 layout and cudarc's
+// device-to-host memcpy both assume little-endian, and the
+// `fp128()` packing formula is only meaningful under that
+// assumption. Every platform cudarc supports today is LE, but
+// enforce explicitly so a future port to BE fails loudly.
+const _: () = assert!(
+    cfg!(target_endian = "little"),
+    "gpu-search requires a little-endian host for fp128 packing"
+);
+
+#[inline]
+pub fn fnv1a_lo_step(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(FNV_LO_PRIME)
+}
+#[inline]
+pub fn fnv1a_hi_step(h: u64, x: u64) -> u64 {
+    (h ^ x).wrapping_mul(FNV_HI_PRIME)
+}
+
+/// Initial state of the low hash channel. Exposed for tests that
+/// want to reproduce the kernel's hash bit-exactly.
+pub const fn fnv1a_lo_init() -> u64 {
+    FNV_LO_INIT
+}
+/// Initial state of the high hash channel.
+pub const fn fnv1a_hi_init() -> u64 {
+    FNV_HI_INIT
+}
+
+/// Combine two 64-bit halves into the 128-bit fingerprint used
+/// host-side. Matches the kernel's `(hi << 64) | lo` layout.
+#[inline]
+pub fn fp128(lo: u64, hi: u64) -> u128 {
+    ((hi as u128) << 64) | (lo as u128)
+}
+
+/// Nullary leaf fingerprint: disc alone determines the hash.
+/// Exposed `pub(crate)` so the kernel-hash cross-check test can
+/// use a single source of truth.
+pub fn nullary_fingerprint(disc: u8) -> u128 {
+    let lo = fnv1a_lo_step(FNV_LO_INIT, disc as u64);
+    let hi = fnv1a_hi_step(FNV_HI_INIT, disc as u64);
+    fp128(lo, hi)
+}
+
+/// Unary compound-node fingerprint: disc + child's fingerprint.
+pub fn unary_fp(disc: u8, child: u128) -> u128 {
+    let (c_lo, c_hi) = (child as u64, (child >> 64) as u64);
+    let mut lo = fnv1a_lo_step(FNV_LO_INIT, disc as u64);
+    let mut hi = fnv1a_hi_step(FNV_HI_INIT, disc as u64);
+    lo = fnv1a_lo_step(lo, c_lo);
+    hi = fnv1a_hi_step(hi, c_hi);
+    fp128(lo, hi)
+}
+
+/// Binary compound-node fingerprint: disc + left + right.
+///
+/// For commutative discs (Add=10, Mul=11), children are sorted
+/// lexicographically by (hi, lo) before folding so the fingerprint
+/// is invariant under intern order. This mirrors the kernel-side
+/// sort in `pool_subtree_hash`; the two algorithms must stay in
+/// lockstep or the kernel/CPU cross-check will fail.
+pub fn binary_fp(disc: u8, left: u128, right: u128) -> u128 {
+    let (l_lo, l_hi) = (left as u64, (left >> 64) as u64);
+    let (r_lo, r_hi) = (right as u64, (right >> 64) as u64);
+    let ((a_lo, a_hi), (b_lo, b_hi)) = if is_commutative_disc(disc) && (l_hi, l_lo) > (r_hi, r_lo) {
+        ((r_lo, r_hi), (l_lo, l_hi))
+    } else {
+        ((l_lo, l_hi), (r_lo, r_hi))
+    };
+    let mut lo = fnv1a_lo_step(FNV_LO_INIT, disc as u64);
+    let mut hi = fnv1a_hi_step(FNV_HI_INIT, disc as u64);
+    lo = fnv1a_lo_step(lo, a_lo);
+    lo = fnv1a_lo_step(lo, b_lo);
+    hi = fnv1a_hi_step(hi, a_hi);
+    hi = fnv1a_hi_step(hi, b_hi);
+    fp128(lo, hi)
+}
+
+/// Matches the kernel's disc layout: 9=Sub (non-commutative),
+/// 10=Add, 11=Mul (commutative). Kept as a small free function so
+/// the sort condition in `binary_fp` and any future caller share
+/// one predicate.
+#[inline]
+fn is_commutative_disc(disc: u8) -> bool {
+    disc == 10 || disc == 11
+}
+
+/// Rat literal fingerprint: (disc=Rat, value). Exposed `pub(crate)`
+/// so tests can reach it without re-declaring constants.
+pub fn rat_fingerprint(value: i8) -> u128 {
+    let mut lo = fnv1a_lo_step(FNV_LO_INIT, 5);
+    let mut hi = fnv1a_hi_step(FNV_HI_INIT, 5);
+    lo = fnv1a_lo_step(lo, value as i64 as u64);
+    hi = fnv1a_hi_step(hi, value as i64 as u64);
+    fp128(lo, hi)
+}
+
+pub fn default_binary_seeds() -> Vec<(u8, u128)> {
+    vec![
+        (LEAF_ONE, rat_fingerprint(1)),
+        (LEAF_VAR0, nullary_fingerprint(3)),
+        (LEAF_VAR1, nullary_fingerprint(4)),
+        (LEAF_NEGINF, nullary_fingerprint(1)),
+    ]
+}
+
+pub fn target_fingerprint(name: &str) -> Option<u128> {
+    let h_var0 = nullary_fingerprint(3);
+    let h_var1 = nullary_fingerprint(4);
+    match name {
+        "mul" => Some(binary_fp(11, h_var0, h_var1)),
+        "sub" => Some(binary_fp(9, h_var0, h_var1)),
+        "add" => Some(binary_fp(10, h_var0, h_var1)),
+        "exp" => Some(unary_fp(6, h_var0)),
+        "ln" => Some(unary_fp(7, h_var0)),
+        "sqr" => Some(binary_fp(11, h_var0, h_var0)),
+        "recip" => Some(unary_fp(8, h_var0)),
+        "neg" => {
+            // neg(x) = Sub(0, x). Pool: RatZero at idx 1, Var0 at idx 5.
+            let h_zero = rat_fingerprint(0);
+            Some(binary_fp(9, h_zero, h_var0))
+        }
+        "div" => {
+            // div(x, y) = Mul(x, Recip(y)). Mul is commutative, so
+            // binary_fp sorts its children by hash internally.
+            let h_recip_y = unary_fp(8, h_var1);
+            Some(binary_fp(11, h_var0, h_recip_y))
+        }
+        _ => None,
+    }
+}
+
+pub struct FrontierSearchResult {
+    pub per_level_sizes: Vec<(u32, u32)>,
+    pub per_layer_timing: Vec<LayerTiming>,
+    /// First K at which `target_fingerprint` (if provided) was observed.
+    pub target_k: Option<u32>,
+    /// Witness bytecode at the first observed target hit, if any.
+    /// `None` when no target was supplied or the target wasn't reached
+    /// within `max_k`.
+    pub target_witness: Option<Vec<u8>>,
+    pub total_pairs: u64,
+    pub total_overflow: u64,
+    /// Full index — retained so downstream tools (e.g. equiv_audit)
+    /// can walk the per-layer witness arenas without rerunning the
+    /// search.
+    pub index: FrontierIndex,
+}
+
+pub struct LayerTiming {
+    pub k: u32,
+    pub pairs: u64,
+    pub kernel_ms: u64,
+    pub dedup_ms: u64,
+    pub arena_ms: u64,
+    pub merge_ms: u64,
+    pub new_forms: u32,
+}
+
+/// Drive the frontier DP up to `max_k` with a fresh workspace.
+/// For single-shot callers this is all you need.
+pub fn run_frontier_search(
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+) -> Result<FrontierSearchResult, String> {
+    let mut workspace = FrontierWorkspace::default();
+    run_frontier_search_with(seed_leaves, target_fingerprint, max_k, &mut workspace)
+}
+
+/// Drive the frontier DP up to `max_k`, reusing the given workspace
+/// for device buffer allocations. If `target_fingerprint` is
+/// `Some(fp)`, the search records the first layer at which that fp
+/// appears in `target_k` (but does not early-terminate — we always
+/// build every layer up to `max_k` so `index` is fully populated for
+/// downstream tools).
+///
+/// Across repeated calls, the workspace keeps its largest-allocated
+/// device buffers, so subsequent searches at similar scales avoid
+/// re-alloc. Callers running many searches (e.g., a sweep over
+/// different targets or `max_k` values) should construct a single
+/// `FrontierWorkspace::default()` and thread it through.
+pub fn run_frontier_search_with(
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    workspace: &mut FrontierWorkspace,
+) -> Result<FrontierSearchResult, String> {
+    if max_k < 3 || max_k % 2 != 1 {
+        return Err(format!("max_k must be odd and ≥ 3, got {max_k}"));
+    }
+    let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
+
+    unsafe {
+        use cudarc::driver::sys::{CUlimit::CU_LIMIT_STACK_SIZE, cuCtxSetLimit};
+        let result = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 1536);
+        if result != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
+            return Err(format!("set stack size failed: {result:?}"));
+        }
+    }
+
+    // Launcher-specific env var so the frontier PTX override
+    // doesn't collide with the search or pilot launchers.
+    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_FRONTIER") {
+        let src =
+            std::fs::read_to_string(&path).map_err(|e| format!("KERNEL_PTX_FRONTIER read: {e}"))?;
+        Ptx::from_src(src)
+    } else {
+        Ptx::from_src(include_str!(concat!(
+            env!("OUT_DIR"),
+            "/kernel_frontier.ptx"
+        )))
+    };
+    let module = ctx.load_module(ptx).map_err(|e| format!("PTX load: {e}"))?;
+    let func = module
+        .load_function(crate::kernels::FRONTIER_BINARY)
+        .map_err(|e| format!("{} not found: {e}", crate::kernels::FRONTIER_BINARY))?;
+
+    let mut index = FrontierIndex::default();
+    index.seed_from_leaves(seed_leaves);
+
+    // Reusable device-side output pool for the join kernel. Grows
+    // to fit the largest decomposition; reused across every launch
+    // in the lifetime of this search AND across repeated calls
+    // that share the workspace.
+    let outputs = &mut workspace.outputs;
+
+    let mut per_level_sizes = vec![(1, seed_leaves.len() as u32)];
+    let mut per_layer_timing = Vec::new();
+    let mut target_k = None;
+    let mut target_witness: Option<Vec<u8>> = None;
+    let mut total_pairs = 0u64;
+    let mut total_overflow = 0u64;
+
+    // Seed target_k if already in the initial registry.
+    if let Some(fp) = target_fingerprint {
+        if index.all_fps.binary_search(&fp).is_ok() {
+            target_k = Some(1);
+            // Find the seed leaf with this fp to record as witness.
+            for (leaf, leaf_fp) in seed_leaves {
+                if *leaf_fp == fp {
+                    target_witness = Some(vec![*leaf]);
+                    break;
+                }
+            }
+        }
+    }
+
+    for k in (3..=max_k).step_by(2) {
+        let layer_start = std::time::Instant::now();
+        let mut layer_pairs = 0u64;
+        let mut layer_overflow = 0u64;
+        let mut kernel_ms = 0u64;
+        let mut dedup_ms = 0u64;
+        let mut arena_ms = 0u64;
+
+        // Accumulate candidates (fp, decomp_idx, pair_idx) from every
+        // decomposition at this layer. Stored compactly so the later
+        // arena fill can parallelize across the full set.
+        // decomp_idx indexes into the decomps[] array below.
+        let mut decomps: Vec<(u32, u32)> = Vec::new();
+        let mut a = 1u32;
+        while 2 * a + 1 <= k {
+            let b = k - a - 1;
+            decomps.push((a, b));
+            if a != b {
+                decomps.push((b, a));
+            }
+            a += 2;
+        }
+
+        // Per-decomp witness source slices plus paired num_b for
+        // pair_idx → (i, j) reconstruction during arena fill.
+        // (num_a is implied by len(sources_a)/stride_a, not stored.)
+        struct DecompSrc<'a> {
+            witnesses_a: &'a [u8],
+            stride_a: usize,
+            witnesses_b: &'a [u8],
+            stride_b: usize,
+            num_b: u32,
+        }
+        let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
+
+        // (fp128, decomp_idx, pair_idx)
+        let mut candidates: Vec<(u128, u16, u32)> = Vec::new();
+
+        for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
+            // Explicit u16 conversion on decomp index — `as u16`
+            // would silently truncate if `decomps.len()` ever grew
+            // past 65535. At K=19 the count is ~10; keep the check
+            // so a future refactor that inflates the list doesn't
+            // corrupt the pair-index reconstruction below.
+            let d_idx_u16: u16 = u16::try_from(d_idx).map_err(|_| {
+                format!(
+                    "decomp index {d_idx} exceeds u16 — refactor \
+                     (fp, u16, u32) tuple to widen the decomp field."
+                )
+            })?;
+            let Some(ra) = index.level(ka) else {
+                continue;
+            };
+            let Some(rb) = index.level(kb) else {
+                continue;
+            };
+            if ra.num_forms() == 0 || rb.num_forms() == 0 {
+                continue;
+            }
+            let num_a_u64 = ra.num_forms() as u64;
+            let num_b_u64 = rb.num_forms() as u64;
+            // Local num_b for pair_idx → (i, j) reconstruction in
+            // `sources`. The u32 overflow guard lives in
+            // launch_frontier_join; this cast is safe because the
+            // guard would reject the layer before we get here — but
+            // we do the cast with `try_into` anyway to defend
+            // against future refactors that bypass the launcher.
+            let num_b: u32 = num_b_u64
+                .try_into()
+                .map_err(|_| format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"))?;
+
+            sources.push(DecompSrc {
+                witnesses_a: &ra.arena,
+                stride_a: ra.stride as usize,
+                witnesses_b: &rb.arena,
+                stride_b: rb.stride as usize,
+                num_b,
+            });
+            let pairs = num_a_u64 * num_b_u64;
+            layer_pairs += pairs;
+
+            // Packed witnesses are just ra.arena and rb.arena — already
+            // laid out at the right stride.
+            let kernel_start = std::time::Instant::now();
+            let (fp_lo, fp_hi, valid, overflow) = launch_frontier_join(
+                &ctx, &func, outputs, &ra.arena, ra.stride, num_a_u64, &rb.arena, rb.stride,
+                num_b_u64,
+            )?;
+            kernel_ms += kernel_start.elapsed().as_millis() as u64;
+            layer_overflow += overflow as u64;
+
+            // Defense-in-depth: all three parallel output buffers
+            // must agree in length; the host dedup's .zip() would
+            // otherwise silently truncate to the shortest one.
+            assert_eq!(fp_lo.len(), fp_hi.len());
+            assert_eq!(fp_lo.len(), valid.len());
+
+            let dedup_start = std::time::Instant::now();
+            // Phase 1: parallel filter against the global sorted fp
+            // registry. A new candidate has valid[i] == 1 AND its fp
+            // (combined 128-bit from the two channels) is not
+            // already in `all_fps`. The explicit valid array removes
+            // sentinel-collision risk; the 128-bit fp makes
+            // form-to-form collisions astronomically unlikely at
+            // scale (~5e-12 at K=19).
+            let all_fps = &index.all_fps;
+            let mut new_candidates: Vec<(u128, u16, u32)> = (0..fp_lo.len())
+                .into_par_iter()
+                .filter_map(|idx| {
+                    if valid[idx] == 0 {
+                        return None;
+                    }
+                    let fp = fp128(fp_lo[idx], fp_hi[idx]);
+                    if all_fps.binary_search(&fp).is_ok() {
+                        return None;
+                    }
+                    Some((fp, d_idx_u16, idx as u32))
+                })
+                .collect();
+            dedup_ms += dedup_start.elapsed().as_millis() as u64;
+
+            candidates.append(&mut new_candidates);
+        }
+
+        // After all decompositions for this layer are processed,
+        // dedup within candidates (same fp from multiple decomps or
+        // multiple pairs) by sort + unique. `prev` is Option<u128>
+        // so a real fingerprint equal to any sentinel value (e.g. a
+        // 2⁻¹²⁸-probability u128::MAX collision) is never silently
+        // dropped on the first iteration.
+        //
+        // Stable sort so ties break by input order — the arena build
+        // and target-witness reconstruction thus pick a deterministic
+        // representative when multiple (d_idx, pair_idx) pairs share
+        // a fingerprint. Unstable would scramble ties across runs and
+        // make debugging spurious witness divergence painful.
+        let dedup_start = std::time::Instant::now();
+        candidates.par_sort_by_key(|(fp, _, _)| *fp);
+        let mut unique: Vec<(u128, u16, u32)> = Vec::with_capacity(candidates.len());
+        let mut prev: Option<u128> = None;
+        for c in &candidates {
+            if prev != Some(c.0) {
+                unique.push(*c);
+                prev = Some(c.0);
+            }
+        }
+        dedup_ms += dedup_start.elapsed().as_millis() as u64;
+
+        // Target hit check.
+        if let Some(target_fp) = target_fingerprint {
+            if target_k.is_none() {
+                if let Some((_, d_idx, pair_idx)) =
+                    unique.iter().find(|(fp, _, _)| *fp == target_fp)
+                {
+                    target_k = Some(k);
+                    // Reconstruct witness for the first target hit.
+                    let src = &sources[*d_idx as usize];
+                    let i = (*pair_idx as usize) / src.num_b as usize;
+                    let j = (*pair_idx as usize) % src.num_b as usize;
+                    let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                    let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                    let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
+                    w.extend_from_slice(wa);
+                    w.extend_from_slice(wb);
+                    w.push(OP_EML_WITNESS);
+                    target_witness = Some(w);
+                }
+            }
+        }
+
+        // Phase 3: build the layer's flat arena in parallel. One
+        // allocation for all new witnesses; each row is
+        //   witness_a ++ witness_b ++ OP_EML
+        // of length k (stride = k).
+        let arena_start = std::time::Instant::now();
+        let stride = k as usize;
+        let n_new = unique.len();
+        let mut arena: Vec<u8> = vec![0u8; n_new * stride];
+        // Parallel fill — each row is a disjoint slice, so
+        // split_mut suffices.
+        arena
+            .par_chunks_mut(stride)
+            .enumerate()
+            .for_each(|(out_idx, out_slice)| {
+                let (_, d_idx, pair_idx) = unique[out_idx];
+                let src = &sources[d_idx as usize];
+                let i = (pair_idx as usize) / src.num_b as usize;
+                let j = (pair_idx as usize) % src.num_b as usize;
+                let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                out_slice[..wa.len()].copy_from_slice(wa);
+                out_slice[wa.len()..wa.len() + wb.len()].copy_from_slice(wb);
+                out_slice[wa.len() + wb.len()] = OP_EML_WITNESS;
+            });
+        arena_ms += arena_start.elapsed().as_millis() as u64;
+
+        // Phase 4: extract sorted fingerprint list for this layer and
+        // merge into the global sorted registry. The merge output is
+        // written into `index.merge_scratch` (reused across layers)
+        // and then swapped into `all_fps`. At K=19 the merged buffer
+        // is ~10 GB; reallocating every layer was measurable host
+        // churn.
+        let merge_start = std::time::Instant::now();
+        let fps_sorted: Vec<u128> = unique.iter().map(|(fp, _, _)| *fp).collect();
+        let need = index.all_fps.len() + fps_sorted.len();
+        index.merge_scratch.clear();
+        index.merge_scratch.reserve(need);
+        let (mut i_glob, mut i_new) = (0usize, 0usize);
+        let glob = &index.all_fps;
+        while i_glob < glob.len() && i_new < fps_sorted.len() {
+            if glob[i_glob] <= fps_sorted[i_new] {
+                index.merge_scratch.push(glob[i_glob]);
+                i_glob += 1;
+            } else {
+                index.merge_scratch.push(fps_sorted[i_new]);
+                i_new += 1;
+            }
+        }
+        while i_glob < glob.len() {
+            index.merge_scratch.push(glob[i_glob]);
+            i_glob += 1;
+        }
+        while i_new < fps_sorted.len() {
+            index.merge_scratch.push(fps_sorted[i_new]);
+            i_new += 1;
+        }
+        // Swap: now `all_fps` holds the new merged sequence and
+        // `merge_scratch` holds the old `all_fps` capacity. Next
+        // layer's merge starts with the old all_fps's capacity as
+        // scratch — a natural reuse.
+        std::mem::swap(&mut index.all_fps, &mut index.merge_scratch);
+        let merge_ms = merge_start.elapsed().as_millis() as u64;
+
+        index.levels.insert(
+            k,
+            FrontierLevel {
+                arena,
+                stride: k,
+                fps: fps_sorted,
+            },
+        );
+
+        per_level_sizes.push((k, n_new as u32));
+        per_layer_timing.push(LayerTiming {
+            k,
+            pairs: layer_pairs,
+            kernel_ms,
+            dedup_ms,
+            arena_ms,
+            merge_ms,
+            new_forms: n_new as u32,
+        });
+        total_pairs += layer_pairs;
+        total_overflow += layer_overflow;
+
+        let layer_elapsed = layer_start.elapsed();
+        eprintln!(
+            "  frontier K={k}: {} pairs → {} new forms \
+             (kernel {}ms, dedup {}ms, arena {}ms, merge {}ms, total {}ms, overflow {})",
+            layer_pairs,
+            n_new,
+            kernel_ms,
+            dedup_ms,
+            arena_ms,
+            merge_ms,
+            layer_elapsed.as_millis(),
+            layer_overflow
+        );
+    }
+
+    Ok(FrontierSearchResult {
+        per_level_sizes,
+        per_layer_timing,
+        target_k,
+        target_witness,
+        total_pairs,
+        total_overflow,
+        index,
+    })
+}
+
+#[cfg(test)]
+mod fp_tests {
+    use super::*;
+
+    /// Commutative discs must produce an order-invariant fingerprint;
+    /// non-commutative discs must not. If `binary_fp` stops sorting
+    /// (or starts sorting for Sub), every downstream pilot / frontier
+    /// result becomes pool-layout-dependent — the kind of drift that's
+    /// almost invisible until `|R_k|` inflates mysteriously.
+    #[test]
+    fn binary_fp_commutative_is_order_invariant() {
+        let a = nullary_fingerprint(3);
+        let b = nullary_fingerprint(4);
+        assert_ne!(a, b);
+
+        // Add (disc 10) and Mul (disc 11) are commutative.
+        for disc in [10u8, 11u8] {
+            assert_eq!(
+                binary_fp(disc, a, b),
+                binary_fp(disc, b, a),
+                "disc {disc} (commutative) must be order-invariant"
+            );
+        }
+
+        // Sub (disc 9) is not commutative — swapping children MUST
+        // change the fingerprint.
+        assert_ne!(
+            binary_fp(9, a, b),
+            binary_fp(9, b, a),
+            "Sub must not collapse asymmetric children"
+        );
+    }
+
+    /// Ensure the commutative sort doesn't accidentally collide Add
+    /// and Mul at the same children — their disc still enters the hash.
+    #[test]
+    fn binary_fp_disc_distinguishes_commutative_ops() {
+        let a = nullary_fingerprint(3);
+        let b = nullary_fingerprint(4);
+        assert_ne!(binary_fp(10, a, b), binary_fp(11, a, b));
+    }
+}

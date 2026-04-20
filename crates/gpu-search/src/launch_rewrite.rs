@@ -70,9 +70,9 @@ pub fn gpu_search_rewrite_at_k(
     };
     let num_types = leaves.len() as u64;
     let kernel_name = if is_binary {
-        "search_kernel_rewrite_binary_batched"
+        crate::kernels::SEARCH_BINARY
     } else {
-        "search_kernel_rewrite_unary_batched"
+        crate::kernels::SEARCH_UNARY
     };
     let assignments_per_shape = num_types.pow(num_leaves);
 
@@ -107,17 +107,16 @@ pub fn gpu_search_rewrite_at_k(
 
     let stream = ctx.default_stream();
 
-    // Load PTX — honor KERNEL_PTX env var for rapid iteration
-    // (overrides the compile-time embedded PTX).
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX") {
+    // Load PTX — honor KERNEL_PTX_SEARCH env var for rapid
+    // iteration (overrides the compile-time embedded PTX). Each
+    // launcher uses a launcher-specific env var so a stray export
+    // can't silently inject the wrong PTX into a different kernel.
+    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_SEARCH") {
         let src = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read KERNEL_PTX={path}: {e}"))?;
+            .map_err(|e| format!("Failed to read KERNEL_PTX_SEARCH={path}: {e}"))?;
         Ptx::from_src(src)
     } else {
-        Ptx::from_src(include_str!(concat!(
-            env!("OUT_DIR"),
-            "/kernel_rewrite.ptx"
-        )))
+        Ptx::from_src(include_str!(concat!(env!("OUT_DIR"), "/kernel_search.ptx")))
     };
     let module = ctx
         .load_module(ptx)

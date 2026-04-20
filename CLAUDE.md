@@ -10,8 +10,25 @@ environment (cargo, rustc, gcc).
 
 ```
 cargo build --release        # Build all crates
-cargo test                   # Run all tests (18 tests, ~15s)
+cargo test                   # Run all tests (~30 tests, ~15s)
+cargo test -- --ignored      # Include egglog-based audit oracle tests (~30s)
 ```
+
+### Rule-tracing builds are isolated
+
+`rule_tracing_e2e::captures_rule_firings_for_mul_k3` rebuilds
+`crates/search` with `--features rule-tracing` into its own
+target directory (`target/rule-tracing-e2e/`) so the canonical
+`target/release/tree-search` stays untouched. Any subsequent
+benchmark or timing run sees the non-tracing binary at full
+speed. If you invoke `cargo build --features rule-tracing`
+manually into the default `target/`, expect the resulting
+binary to run 3-4 orders of magnitude slower (each rule firing
+stalls the kernel while the host drains stdout); force a rebuild
+by touching one of the kernel sources
+(`crates/gpu-search/src/kernel_search.cu`,
+`kernel_pilot.cu`, or `kernel_frontier_ep.cu`) and rebuilding
+without the feature.
 
 ## Tools
 
@@ -37,6 +54,67 @@ cargo run --release -p tree-search -- generate \
 The `generate` command caches results in `reductions.csv`. Existing entries
 are preserved; only missing targets are searched. To force a full re-search,
 delete `reductions.csv` first.
+
+## GPU search pipeline
+
+`tree-search` has four GPU-accelerated subcommands, each answering a
+different question and invoking a different CUDA kernel. They share
+a common runtime (pool machine + rewrite framework); the kernels
+differ only in what they emit.
+
+| Subcommand    | Question answered                                          | Kernel PTX                           | Notes |
+|---------------|------------------------------------------------------------|--------------------------------------|-------|
+| `search`      | For each K, list trees evaluating to target                | `kernel_search.ptx`                  | Catalan×assignments grid, baseline |
+| `pilot`       | Cardinality `|R(K)|` of distinct canonical forms           | `kernel_pilot.ptx`                   | Per-thread 128-bit FNV-1a, host dedup |
+| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | `kernel_frontier.ptx`              | Layer-by-layer pair-join DP |
+| `equiv-audit` | Which frontier forms would egglog merge?                   | `kernel_frontier.ptx` then host egglog | Lower-bounds the kernel's theory incompleteness |
+
+Kernel source files live in `crates/gpu-search/src/`; launchers are
+`launch_{rewrite,pilot,frontier}.rs` + the host-side `equiv_audit.rs`.
+`crates/gpu-search/src/lib.rs` has the full file layout, the module
+visibility table, and a fingerprint-contract summary.
+
+### When to use which
+
+- **`search <max_k> <target>`** — the original use case: prove a
+  K-minimal tree exists for `target`. Fast; every hit is exact (no FP
+  verification needed).
+- **`pilot --k-list 3,5,7,9,11`** — diagnostic. Reports
+  `|R(K)|` per K to decide whether a size-layered enumeration is
+  tractable (low millions) or intractable (hundreds of millions).
+- **`frontier <target> --max-k 17`** — build every `R_k` layer up to
+  `max_k` and report the smallest K at which `target` appears. The
+  frontier's output is retained in host memory and can be walked by
+  downstream tools.
+- **`equiv-audit --max-k 11`** — runs `frontier` then egglog-reduces
+  every form in every layer to group them by true equivalence.
+  Reports "missed merges" — structurally-distinct GPU canonical forms
+  that egglog proves equal. Use to find weaknesses in the kernel's
+  rewrite theory. OOM-prone: layers exceeding `--max-audit-size`
+  (default 10k) are skipped and reported.
+
+### Kernel PTX overrides
+
+Each launcher honours a launcher-specific `KERNEL_PTX_*` env var for
+rapid iteration without a full cargo rebuild:
+
+```bash
+export KERNEL_PTX_SEARCH=/tmp/my_search.ptx
+# or KERNEL_PTX_PILOT, KERNEL_PTX_FRONTIER
+```
+
+Compile a single kernel manually:
+
+```bash
+cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
+    --expt-relaxed-constexpr --extra-device-vectorization \
+    -Xptxas --allow-expensive-optimizations=true \
+    -o /tmp/my_search.ptx src/kernel_search.cu
+```
+
+Integration tests read PTX paths via build-script env vars
+(`GPU_SEARCH_KERNEL_{SEARCH,PILOT,FRONTIER}_PTX`); those point at
+the compiled artifacts for this build's feature set.
 
 ## Survey regeneration
 
@@ -123,10 +201,13 @@ target/release/tree-search bench mul --max-k 17 --runs 3 --baseline /tmp/baselin
 target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
 
 # Quick CUDA-only compile check (no cargo rebuild, ~11s)
+# Kernels are split across three source files — check each one
+# as needed:
 cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
-    -o /tmp/test_kernel.ptx src/kernel_rewrite.cu
+    -o /tmp/test_kernel_search.ptx src/kernel_search.cu
+# likewise src/kernel_pilot.cu, src/kernel_frontier_ep.cu
 ```
 
 The bench subcommand outputs a formatted table of key ncu metrics:

@@ -1,14 +1,21 @@
 //! GPU kernel benchmarking and profiling via ncu.
 //!
-//! Automates: wall-clock timing (N runs), ncu profiling, CSV metric
-//! extraction, formatted output, and optional baseline comparison.
+//! Automates: wall-clock timing (N runs), ncu profiling (one kernel
+//! launch per run), CSV metric extraction, formatted output, and
+//! optional baseline comparison.
+//!
+//! Covers all three kernels — `search`, `pilot`, `frontier` — via
+//! the [`KernelKind`] selector. Kernel entry-point names come from
+//! [`gpu_search::kernels`] (the single source of truth).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
-/// Metrics we extract from the ncu details CSV.
+/// Metrics we extract from the ncu details CSV. Section / metric
+/// pairs shared across every kernel — if a kernel's profile omits
+/// a metric the table prints `—` rather than failing.
 const METRICS: &[(&str, &str)] = &[
     ("GPU Speed Of Light Throughput", "Duration"),
     ("Compute Workload Analysis", "Executed Ipc Active"),
@@ -30,6 +37,114 @@ const METRICS: &[(&str, &str)] = &[
     ("Occupancy", "Theoretical Occupancy"),
     ("Occupancy", "Achieved Occupancy"),
 ];
+
+/// Which kernel to profile. Each variant maps to a tree-search
+/// subcommand, an ncu `--kernel-name`, and a launch-selection rule
+/// (skip + count) that picks a single representative launch.
+#[derive(Copy, Clone, Debug)]
+pub enum KernelKind {
+    Search,
+    Pilot,
+    Frontier,
+}
+
+impl KernelKind {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "search" => Ok(Self::Search),
+            "pilot" => Ok(Self::Pilot),
+            "frontier" => Ok(Self::Frontier),
+            other => Err(format!(
+                "unknown kernel '{other}'; expected search | pilot | frontier"
+            )),
+        }
+    }
+
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Search => "search",
+            Self::Pilot => "pilot",
+            Self::Frontier => "frontier",
+        }
+    }
+
+    /// ncu `--kernel-name` argument. Always the *binary* arity —
+    /// every path in this bench uses binary leaves.
+    fn ncu_kernel_name(&self) -> &'static str {
+        match self {
+            Self::Search => gpu_search::kernels::SEARCH_BINARY,
+            Self::Pilot => gpu_search::kernels::PILOT_BINARY,
+            Self::Frontier => gpu_search::kernels::FRONTIER_BINARY,
+        }
+    }
+
+    /// Build the subcommand + args tree-search invokes for this kernel.
+    ///
+    /// `target` is used by search and frontier; pilot ignores it.
+    /// `max_k` controls depth everywhere.
+    fn subcommand_args(&self, target: &str, max_k: u32) -> Vec<String> {
+        match self {
+            Self::Search => vec![
+                "search".into(),
+                max_k.to_string(),
+                target.into(),
+                "--base".into(),
+                "eml".into(),
+                "--gpu".into(),
+            ],
+            Self::Pilot => vec!["pilot".into(), "--k-list".into(), max_k.to_string()],
+            Self::Frontier => vec![
+                "frontier".into(),
+                target.into(),
+                "--max-k".into(),
+                max_k.to_string(),
+            ],
+        }
+    }
+
+    /// How many kernel launches occur before the one we want to
+    /// profile, so `ncu --launch-skip N --launch-count 1` points at
+    /// the "representative" launch.
+    ///
+    /// * Search — batched kernel, one launch per odd K, so at
+    ///   `--max-k K` the K-th launch is index (K-1)/2, skip that-1.
+    /// * Pilot — one launch per K value in `--k-list`. We pass a
+    ///   single K so skip 0.
+    /// * Frontier — one launch per decomposition per k. At `--max-k K`
+    ///   total launches = Σ_{k=3,5,…,K} (decomps at k, doubled when
+    ///   asymmetric). The last launch (the final decomp at max_k) is
+    ///   the one with the most pair-work; that's the interesting one
+    ///   to profile.
+    fn launch_skip(&self, max_k: u32) -> u32 {
+        match self {
+            Self::Search => (max_k + 1) / 2 - 1,
+            Self::Pilot => 0,
+            Self::Frontier => frontier_total_launches(max_k).saturating_sub(1),
+        }
+    }
+}
+
+/// Matches the decomposition enumeration in
+/// `launch_frontier.rs::run_frontier_search_with`. Used to derive
+/// the `--launch-skip` that lands on the final, largest-pair-count
+/// kernel invocation at K = max_k.
+fn frontier_total_launches(max_k: u32) -> u32 {
+    let mut total = 0u32;
+    let mut k = 3u32;
+    while k <= max_k {
+        let mut a = 1u32;
+        while 2 * a + 1 <= k {
+            let b = k - a - 1;
+            total += 1;
+            if a != b {
+                total += 1;
+            }
+            a += 2;
+        }
+        k += 2;
+    }
+    total
+}
 
 /// A parsed set of ncu metrics.
 #[derive(Default)]
@@ -97,35 +212,12 @@ impl NcuMetrics {
 }
 
 /// Result of a full benchmark run.
+#[allow(dead_code)]
 pub struct BenchResult {
     pub wall_times_ms: Vec<f64>,
     pub hits: u32,
     pub ncu_report_path: Option<PathBuf>,
     pub metrics: Option<NcuMetrics>,
-}
-
-impl BenchResult {
-    pub fn best_wall_ms(&self) -> f64 {
-        self.wall_times_ms
-            .iter()
-            .copied()
-            .reduce(f64::min)
-            .unwrap_or(0.0)
-    }
-
-    pub fn median_wall_ms(&self) -> f64 {
-        let mut sorted = self.wall_times_ms.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        if sorted.is_empty() {
-            return 0.0;
-        }
-        let mid = sorted.len() / 2;
-        if sorted.len() % 2 == 0 {
-            (sorted[mid - 1] + sorted[mid]) / 2.0
-        } else {
-            sorted[mid]
-        }
-    }
 }
 
 fn find_self() -> PathBuf {
@@ -146,85 +238,107 @@ fn find_ncu() -> Option<PathBuf> {
     None
 }
 
-/// Run the benchmark: N wall-clock runs + one ncu profile.
-pub fn run_bench(
-    target: &str,
-    max_k: u32,
-    runs: u32,
-    profile: bool,
-    ncu_report: Option<&Path>,
-    baseline_report: Option<&Path>,
-) -> BenchResult {
+/// Full bench configuration. Stays a plain struct so the CLI
+/// can set fields individually without constructing defaults first.
+pub struct BenchConfig<'a> {
+    pub kernel: KernelKind,
+    pub target: &'a str,
+    pub max_k: u32,
+    pub runs: u32,
+    pub profile: bool,
+    pub ncu_report: Option<&'a Path>,
+    pub baseline_report: Option<&'a Path>,
+}
+
+/// Run the benchmark: N wall-clock runs + one ncu profile (if
+/// `profile` is set and ncu is on PATH).
+pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
     let exe = find_self();
-    let k_str = max_k.to_string();
+    let kernel_str = cfg.kernel.as_str();
+    let base_args = cfg.kernel.subcommand_args(cfg.target, cfg.max_k);
 
     // --- Wall-clock runs ---
-    eprintln!("Running {runs} wall-clock iterations...");
-    let mut wall_times_ms = Vec::with_capacity(runs as usize);
+    eprintln!(
+        "Running {} wall-clock iteration(s) for {kernel_str} kernel (target={}, max_k={})...",
+        cfg.runs, cfg.target, cfg.max_k
+    );
+    let mut wall_times_ms = Vec::with_capacity(cfg.runs as usize);
     let mut last_hits = 0u32;
 
-    for i in 1..=runs {
+    for i in 1..=cfg.runs {
         let start = Instant::now();
         let output = Command::new(&exe)
-            .args(["search", &k_str, target, "--base", "eml", "--gpu"])
+            .args(&base_args)
             .output()
-            .expect("failed to run search");
+            .expect("failed to run tree-search subcommand");
         let elapsed = start.elapsed();
         wall_times_ms.push(elapsed.as_secs_f64() * 1000.0);
 
-        // Parse hits from stderr (format: "Time: ..., Hits: N")
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if let Some(hits_str) = stderr
-            .lines()
-            .rev()
-            .find_map(|l| l.strip_prefix("Time: "))
-            .and_then(|l| l.split("Hits: ").nth(1))
-        {
-            last_hits = hits_str.trim().parse().unwrap_or(0);
+        // Search reports "Time: ..., Hits: N" on stderr. Pilot and
+        // frontier don't have a hits notion; leave last_hits at 0.
+        if matches!(cfg.kernel, KernelKind::Search) {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if let Some(hits_str) = stderr
+                .lines()
+                .rev()
+                .find_map(|l| l.strip_prefix("Time: "))
+                .and_then(|l| l.split("Hits: ").nth(1))
+            {
+                last_hits = hits_str.trim().parse().unwrap_or(0);
+            }
         }
 
+        let hit_suffix = if matches!(cfg.kernel, KernelKind::Search) {
+            format!(", {last_hits} hits")
+        } else {
+            String::new()
+        };
         eprintln!(
-            "  run {i}/{runs}: {:.0}ms, {last_hits} hits",
+            "  run {i}/{}: {:.0}ms{hit_suffix}",
+            cfg.runs,
             elapsed.as_secs_f64() * 1000.0
         );
     }
 
     // --- ncu profile ---
-    let (ncu_path, metrics) = if profile {
+    let (ncu_path, metrics) = if cfg.profile {
         match find_ncu() {
             Some(ncu_exe) => {
-                let report_path = ncu_report.map(|p| p.to_path_buf()).unwrap_or_else(|| {
+                let report_path = cfg.ncu_report.map(|p| p.to_path_buf()).unwrap_or_else(|| {
                     let dir = std::env::temp_dir();
-                    dir.join(format!("eml_bench_{target}_k{max_k}"))
+                    dir.join(format!(
+                        "eml_bench_{kernel_str}_{}_k{}",
+                        cfg.target, cfg.max_k
+                    ))
                 });
 
-                // Determine kernel name and launch skip.
-                let kernel_name = "search_kernel_rewrite_binary_batched";
-                let launch_skip = (max_k + 1) / 2 - 1; // K=1,3,5,...,max_k → skip (n-1)
+                let kernel_name = cfg.kernel.ncu_kernel_name();
+                let launch_skip = cfg.kernel.launch_skip(cfg.max_k);
 
-                eprintln!("Profiling with ncu (this takes ~40s)...");
-                let ncu_status = Command::new(&ncu_exe)
-                    .args([
-                        "--target-processes",
-                        "application-only",
-                        "--kernel-name-base",
-                        "function",
-                        "--kernel-name",
-                        kernel_name,
-                        "--launch-skip",
-                        &launch_skip.to_string(),
-                        "--launch-count",
-                        "1",
-                        "--set",
-                        "full",
-                        "-f",
-                        "-o",
-                    ])
-                    .arg(&report_path)
-                    .arg(&exe)
-                    .args(["search", &k_str, target, "--base", "eml", "--gpu"])
-                    .status()
-                    .expect("failed to run ncu");
+                eprintln!(
+                    "Profiling {kernel_str} kernel '{kernel_name}' \
+                     (launch-skip {launch_skip}, ~40s per launch)..."
+                );
+                let mut ncu_cmd = Command::new(&ncu_exe);
+                ncu_cmd.args([
+                    "--target-processes",
+                    "application-only",
+                    "--kernel-name-base",
+                    "function",
+                    "--kernel-name",
+                    kernel_name,
+                    "--launch-skip",
+                    &launch_skip.to_string(),
+                    "--launch-count",
+                    "1",
+                    "--set",
+                    "full",
+                    "-f",
+                    "-o",
+                ]);
+                ncu_cmd.arg(&report_path);
+                ncu_cmd.arg(&exe).args(&base_args);
+                let ncu_status = ncu_cmd.status().expect("failed to run ncu");
 
                 if !ncu_status.success() {
                     eprintln!("  ncu failed (exit {}), skipping profile", ncu_status);
@@ -236,17 +350,14 @@ pub fn run_bench(
                         report_path.with_extension("ncu-rep")
                     };
 
-                    // Extract CSV
                     let csv_output = Command::new(&ncu_exe)
                         .args(["--import"])
                         .arg(&rep_file)
                         .args(["--csv", "--page", "details"])
                         .output()
                         .expect("failed to run ncu --csv");
-
                     let csv_str = String::from_utf8_lossy(&csv_output.stdout);
-                    let metrics = NcuMetrics::parse(&csv_str);
-                    (Some(rep_file), Some(metrics))
+                    (Some(rep_file), Some(NcuMetrics::parse(&csv_str)))
                 }
             }
             None => {
@@ -260,7 +371,10 @@ pub fn run_bench(
 
     // --- Print results ---
     eprintln!();
-    eprintln!("=== Results: {target} K≤{max_k} ===");
+    eprintln!(
+        "=== Results: {kernel_str} kernel, target={} K≤{} ===",
+        cfg.target, cfg.max_k
+    );
     eprintln!();
 
     let best = wall_times_ms
@@ -279,14 +393,16 @@ pub fn run_bench(
             0.0
         }
     };
-    eprintln!("Wall clock ({runs} runs):");
+    eprintln!("Wall clock ({} runs):", cfg.runs);
     eprintln!("  best:   {best:.0}ms");
     eprintln!("  median: {median:.0}ms");
-    eprintln!("  hits:   {last_hits}");
+    if matches!(cfg.kernel, KernelKind::Search) {
+        eprintln!("  hits:   {last_hits}");
+    }
     eprintln!();
 
     // --- Load baseline for comparison ---
-    let baseline_metrics = baseline_report.and_then(|bp| {
+    let baseline_metrics = cfg.baseline_report.and_then(|bp| {
         let ncu_exe = find_ncu()?;
         let csv_output = Command::new(&ncu_exe)
             .args(["--import"])
@@ -302,7 +418,6 @@ pub fn run_bench(
         eprintln!("ncu kernel profile:");
 
         if let Some(ref base_m) = baseline_metrics {
-            // Comparison table.
             eprintln!("  {:<42} {:>18} {:>18}", "Metric", "Baseline", "Current");
             eprintln!("  {}", "-".repeat(80));
             for &(_, name) in METRICS {
@@ -311,7 +426,6 @@ pub fn run_bench(
                 eprintln!("  {:<42} {:>18} {:>18}", name, base_val, curr_val);
             }
         } else {
-            // Single-column table.
             eprintln!("  {:<42} {:>18} {:>8}", "Metric", "Value", "Unit");
             eprintln!("  {}", "-".repeat(70));
             for &(_, name) in METRICS {
@@ -337,5 +451,57 @@ pub fn run_bench(
         hits: last_hits,
         ncu_report_path: ncu_path,
         metrics,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frontier launch-count counter must match the decomposition
+    /// logic in launch_frontier.rs. Catches drift between the bench
+    /// utility and the production launcher.
+    #[test]
+    fn frontier_launch_count_matches_enumeration() {
+        // Hand-enumerated counts for small K — see commentary on the
+        // function itself for the derivation.
+        assert_eq!(frontier_total_launches(3), 1);
+        assert_eq!(frontier_total_launches(5), 1 + 2);
+        assert_eq!(frontier_total_launches(7), 1 + 2 + 3);
+        assert_eq!(frontier_total_launches(11), 1 + 2 + 3 + 4 + 5);
+        assert_eq!(frontier_total_launches(17), 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8);
+    }
+
+    #[test]
+    fn kernel_kind_parse_and_name() {
+        assert!(matches!(
+            KernelKind::parse("search").unwrap(),
+            KernelKind::Search
+        ));
+        assert!(matches!(
+            KernelKind::parse("pilot").unwrap(),
+            KernelKind::Pilot
+        ));
+        assert!(matches!(
+            KernelKind::parse("frontier").unwrap(),
+            KernelKind::Frontier
+        ));
+        assert!(KernelKind::parse("bogus").is_err());
+
+        // Sanity-check that the ncu kernel names track the gpu_search
+        // constants — if the kernels module renames, the bench's name
+        // resolution rename in lockstep (and vice versa).
+        assert_eq!(
+            KernelKind::Search.ncu_kernel_name(),
+            gpu_search::kernels::SEARCH_BINARY
+        );
+        assert_eq!(
+            KernelKind::Pilot.ncu_kernel_name(),
+            gpu_search::kernels::PILOT_BINARY
+        );
+        assert_eq!(
+            KernelKind::Frontier.ncu_kernel_name(),
+            gpu_search::kernels::FRONTIER_BINARY
+        );
     }
 }

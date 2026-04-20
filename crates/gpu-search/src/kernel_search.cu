@@ -1,6 +1,12 @@
 /**
- * Internal CUDA search kernel instantiating the generic batched rewrite
- * search loop for the EML basis.
+ * search kernel: Catalan-enumeration target matching. Baseline
+ * path for `tree-search search` — no fingerprints, just
+ * stack[0] == target_root equality.
+ *
+ * Split off from the former combined `kernel_rewrite.cu` so cold
+ * PTX JIT for this kernel doesn't pay the cost of the pilot and
+ * frontier kernels (whose Fp128 hash arrays have significant local
+ * memory pressure).
  */
 
 #include "eml_search_basis.cuh"

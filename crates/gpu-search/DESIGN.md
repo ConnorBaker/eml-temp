@@ -280,7 +280,9 @@ crates/gpu-search/src/
 │
 ├── flat_pool_machine.cuh           # pool + intern (unchanged)
 ├── rewrite_search_kernel.cuh       # generic search loop (unchanged)
-└── kernel_rewrite.cu               # kernel entry
+├── kernel_search.cu                # kernel entry: search (baseline)
+├── kernel_pilot.cu                 # kernel entry: pilot (fingerprints)
+└── kernel_frontier_ep.cu           # kernel entry: frontier-DP join
 ```
 
 ### Layer responsibilities
@@ -2669,13 +2671,16 @@ Type-level classification, shape extraction, normalization, and audits
 all happen at compile time. For EML (6 operators, ~15 rules per
 operator, ~10 distinct shapes), the `InterpretOp_t` instantiation count
 is ~600 triples × several rules each ≈ 2500 `try_fire` instantiations.
-Within the 3-minute compile-time budget for `kernel_rewrite.cu`.
+Within the 3-minute compile-time budget for each kernel TU.
 
-**Mitigation if exceeded**: split `kernel_rewrite.cu` into multiple
-`.cu` TUs, one per operator's `alg_handler_for<Op>`. Each TU compiles
-~1/6 the instantiations and can link as separate device objects.
-CUDA 12 + sm_89 supports this via `-rdc=true` with `nvlink` at the
-final stage. Note: including multiple `.cuh` headers into one `.cu`
+**Mitigation already applied**: kernel entry points are split
+across `kernel_search.cu`, `kernel_pilot.cu`, and
+`kernel_frontier_ep.cu`. Each TU compiles independently, so
+adding a new kernel or growing one doesn't inflate the others'
+compile time. If a single TU ever exceeds the budget, split it
+further — one TU per operator's `alg_handler_for<Op>` works on
+CUDA 12 + sm_89 via `-rdc=true` with `nvlink` at the final
+stage. Note: including multiple `.cuh` headers into one `.cu`
 does *not* stratify instantiation; only separate TUs help, because
 NVCC memoizes per-TU, not across headers in one TU.
 
@@ -2911,7 +2916,8 @@ everything ships.
 - `bench mul --max-k 17 --runs 3` — duration, regs, occupancy, IPC, L1
   hit, L2 hit all within 5% of the 77 ms / 37 regs / 82% / 2.75 / 74% /
   100% baseline.
-- Compile time for `kernel_rewrite.cu` under 3 minutes.
+- Compile time for each kernel TU (`kernel_search.cu`,
+  `kernel_pilot.cu`, `kernel_frontier_ep.cu`) under 3 minutes.
 - Full search over the paper-verified targets (exp, ln, neg, recip, sub,
   add, mul, div, sqr) reproduces the K values from the repo's tracked
   `reductions.csv` (the 7/8 paper matches we already have).
@@ -3014,7 +3020,9 @@ Re-open this doc and update Part X if any of these happen post-landing:
 
 ### Current kernel source (unchanged by the drop)
 
-- `src/kernel_rewrite.cu` — kernel entry.
+- `src/kernel_search.cu` — kernel entry: baseline Catalan search.
+- `src/kernel_pilot.cu` — kernel entry: pilot fingerprints.
+- `src/kernel_frontier_ep.cu` — kernel entry: frontier-DP join.
 - `src/rewrite_search_kernel.cuh` — generic search loop.
 - `src/rewrite_kernel_config.cuh` — compile-time constants.
 - `src/flat_pool_machine.cuh` — State + intern.

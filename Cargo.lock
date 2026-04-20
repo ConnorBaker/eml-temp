@@ -502,6 +502,8 @@ version = "0.1.0"
 dependencies = [
  "cudarc",
  "expr-dag",
+ "rayon",
+ "rustc-hash",
 ]
 
 [[package]]

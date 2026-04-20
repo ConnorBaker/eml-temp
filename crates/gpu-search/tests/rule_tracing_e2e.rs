@@ -12,10 +12,12 @@
 //!   * `tree-search` build fails (e.g., CUDA not present — in that case
 //!     the build would fail anyway; the test reports a helpful message)
 //!
-//! Historically this test was `#[ignore]`d because it required both a
-//! GPU and a rule-tracing-enabled build. The test now invokes `cargo
-//! build` itself to guarantee the binary carries `KERNEL_TRACE_RULES`,
-//! and the GPU probe gates the rest.
+//! The test itself invokes `cargo build --features rule-tracing`
+//! into an isolated `target/rule-tracing-e2e/` directory, which
+//! costs a full release rebuild on first run (~minutes) and a cold
+//! incremental build on every rerun — too expensive for every
+//! `cargo test`. Marked `#[ignore]`; opt in with
+//! `cargo test -p gpu-search -- --ignored rule_tracing_e2e`.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -32,8 +34,20 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Separate target dir for the rule-tracing build. Keeps the
+/// canonical `target/release/tree-search` unpolluted; any other
+/// code path (benchmarks, `tree-search` invocations from shell,
+/// subsequent test runs) sees the non-tracing build and runs at
+/// normal speed. A shared target dir meant the tracing binary
+/// persisted past this test and slowed every downstream GPU run
+/// by 3-4 orders of magnitude — see CLAUDE.md's "Test-artifact
+/// pollution" section.
+fn tracing_target_dir(ws: &std::path::Path) -> PathBuf {
+    ws.join("target/rule-tracing-e2e")
+}
+
 fn tree_search_binary(ws: &std::path::Path) -> PathBuf {
-    ws.join("target/release/tree-search")
+    tracing_target_dir(ws).join("release/tree-search")
 }
 
 fn cargo_available() -> bool {
@@ -54,6 +68,7 @@ fn gpu_available() -> bool {
 }
 
 fn build_tree_search_with_tracing(ws: &std::path::Path) -> Result<(), String> {
+    let target_dir = tracing_target_dir(ws);
     let status = Command::new("cargo")
         .current_dir(ws)
         .args([
@@ -63,7 +78,9 @@ fn build_tree_search_with_tracing(ws: &std::path::Path) -> Result<(), String> {
             "tree-search",
             "--features",
             "rule-tracing",
+            "--target-dir",
         ])
+        .arg(&target_dir)
         .status()
         .map_err(|e| format!("failed to spawn cargo: {e}"))?;
     if !status.success() {
@@ -76,6 +93,7 @@ fn build_tree_search_with_tracing(ws: &std::path::Path) -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "rebuilds tree-search with --features rule-tracing; run with --ignored"]
 fn captures_rule_firings_for_mul_k3() {
     if !cargo_available() {
         eprintln!(

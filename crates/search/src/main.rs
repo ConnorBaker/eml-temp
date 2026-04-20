@@ -59,10 +59,15 @@ enum Commands {
     },
     /// Benchmark GPU kernel: wall-clock timing + ncu profiling.
     Bench {
-        /// Target function
+        /// Which kernel to profile: search | pilot | frontier.
+        /// Each routes to the matching tree-search subcommand and
+        /// ncu --kernel-name.
+        #[arg(long, default_value = "search")]
+        kernel: String,
+        /// Target function (used by search and frontier; ignored by pilot).
         #[arg(default_value = "mul")]
         target: String,
-        /// Maximum K value
+        /// Maximum K value. For pilot, this is the single K to profile.
         #[arg(long, default_value = "17")]
         max_k: u32,
         /// Number of wall-clock runs
@@ -77,6 +82,65 @@ enum Commands {
         /// Baseline ncu report for comparison
         #[arg(long)]
         baseline: Option<String>,
+    },
+    /// Numerical equivalence audit: find canonical forms the kernel
+    /// treats as distinct but which evaluate to the same function.
+    /// Each such pair is a "missed equivalence" — a place where the
+    /// current rewrite theory is incomplete. Reports per-layer
+    /// compression potential and concrete structural examples.
+    EquivAudit {
+        /// Maximum K to audit.
+        #[arg(long, default_value = "11")]
+        max_k: u32,
+        /// How many example merged classes to print per layer.
+        #[arg(long, default_value = "5")]
+        show_examples: usize,
+        /// Maximum |R_k| per layer. Layers exceeding this are
+        /// skipped (and the skip is reported). Default 10000 is
+        /// conservative: larger layers pile concurrent egglog
+        /// saturations into host RAM and have OOM'd this box
+        /// before. Raise if you have tens of GB of RAM to spare.
+        //
+        // Hardcoded rather than referencing `gpu_search::DEFAULT_AUDIT_SIZE_LIMIT`
+        // so this variant compiles when the `gpu` feature is off
+        // (clap evaluates `default_value_t` even though the match
+        // arm that consumes it is `#[cfg]`-gated). The equiv-audit
+        // command still exits with "requires --features gpu" in
+        // that configuration. If the library constant is ever
+        // retuned, update this literal in lockstep — a debug
+        // assertion in the gpu-feature path could enforce it.
+        #[arg(long, default_value_t = 10_000)]
+        max_audit_size: u32,
+        /// Concurrent egglog saturations per layer. `0` uses the
+        /// default (min of num_cpus and 4). Raise for machines with
+        /// more RAM; each concurrent saturation can reach hundreds
+        /// of MB on a complex K=11+ tree.
+        #[arg(long, default_value = "0")]
+        audit_threads: usize,
+    },
+    /// Frontier DP search: size-layered bottom-up enumeration over
+    /// canonical forms. Computes R_k for k ∈ [1, max_k] and reports
+    /// the first K at which the target fingerprint appears.
+    Frontier {
+        /// Target function. Must have a known CPU-computable fingerprint
+        /// (see `gpu_search::target_fingerprint`).
+        #[arg(default_value = "mul")]
+        target: String,
+        /// Maximum K value.
+        #[arg(long, default_value = "17")]
+        max_k: u32,
+    },
+    /// Pilot: estimate |R(K)| — the count of distinct canonical forms
+    /// reachable by trees of leaf count (K+1)/2. Decides whether a
+    /// size-layered frontier DP is tractable vs. requires a relational
+    /// GDlog-style back-end.
+    Pilot {
+        /// K values to run (odd; comma-separated). Default: 3,5,7,9,11,13,15.
+        #[arg(long, default_value = "3,5,7,9,11,13,15")]
+        k_list: String,
+        /// Treat leaves as the unary alphabet (3 leaves) instead of binary (4 leaves).
+        #[arg(long)]
+        unary_leaves: bool,
     },
     /// Generate reductions.csv and bench_c files for a base.
     Generate {
@@ -139,6 +203,7 @@ fn main() {
             generate::cmd_search(base_obj.as_ref(), &target_def, max_k, &output, &target, gpu);
         }
         Commands::Bench {
+            kernel,
             target,
             max_k,
             runs,
@@ -146,14 +211,293 @@ fn main() {
             report,
             baseline,
         } => {
-            bench::run_bench(
-                &target,
+            let kernel_kind = match bench::KernelKind::parse(&kernel) {
+                Ok(k) => k,
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            };
+            bench::run_bench(bench::BenchConfig {
+                kernel: kernel_kind,
+                target: &target,
                 max_k,
                 runs,
-                !no_profile,
-                report.as_deref().map(std::path::Path::new),
-                baseline.as_deref().map(std::path::Path::new),
-            );
+                profile: !no_profile,
+                ncu_report: report.as_deref().map(std::path::Path::new),
+                baseline_report: baseline.as_deref().map(std::path::Path::new),
+            });
+        }
+        Commands::EquivAudit {
+            max_k,
+            show_examples,
+            max_audit_size,
+            audit_threads,
+        } => {
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (max_k, show_examples, max_audit_size, audit_threads);
+                eprintln!("equiv-audit requires --features gpu");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "gpu")]
+            {
+                use gpu_search::{
+                    AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, audit_layer_with, build_eml_preamble,
+                    witness_to_sexp,
+                };
+                // Sanity-check the hardcoded clap default tracks the
+                // library constant. Kept as a runtime check (rather
+                // than `const_assert`) because the literal lives in
+                // an attribute that can't reference external items
+                // at const-eval time without re-introducing the
+                // feature-gate regression.
+                debug_assert_eq!(
+                    10_000u32, DEFAULT_AUDIT_SIZE_LIMIT,
+                    "clap default_value_t for --max-audit-size drifted \
+                     from gpu_search::DEFAULT_AUDIT_SIZE_LIMIT"
+                );
+                let cfg = AuditConfig {
+                    max_forms: max_audit_size,
+                    threads: audit_threads,
+                };
+                let seeds = gpu_search::default_binary_seeds();
+                // No target — the audit builds R_k for every k and
+                // analyzes each layer, so early-termination isn't useful.
+                eprintln!("Running frontier up to K={max_k} to build R_k...");
+                let result = match gpu_search::run_frontier_search(&seeds, None, max_k) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("frontier failed: {e}");
+                        std::process::exit(1);
+                    }
+                };
+
+                // Build the egglog preamble once and reuse across layers.
+                let preamble = match build_eml_preamble() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("preamble: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                eprintln!("\n=== Equivalence audit via egglog (130+ rules, exact symbolic) ===");
+                println!("k,num_forms,egglog_classes,missed_merges,compression_ratio,failed");
+
+                // Audit layers in order (smallest k first, since those
+                // are fastest). Layers that exceed `max_audit_size`
+                // are logged and skipped explicitly so the user
+                // knows their K ceiling vs what the tool actually
+                // processed.
+                let mut ks: Vec<u32> = result.index.levels.keys().copied().collect();
+                ks.sort();
+                let mut skipped: Vec<(u32, u32)> = Vec::new();
+                for k in ks {
+                    let level = &result.index.levels[&k];
+                    if level.num_forms() == 0 {
+                        continue;
+                    }
+                    let n = level.num_forms() as u32;
+                    if n > cfg.max_forms {
+                        eprintln!(
+                            "  k={k}: SKIP ({n} forms > --max-audit-size {}); \
+                             pass --max-audit-size {} or higher to include",
+                            cfg.max_forms, n
+                        );
+                        skipped.push((k, n));
+                        continue;
+                    }
+                    eprintln!("  auditing k={k} ({n} forms)...");
+                    let start = std::time::Instant::now();
+                    let audit = match audit_layer_with(k, level, &preamble, &cfg) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            eprintln!("  audit k={k} failed: {e}");
+                            continue;
+                        }
+                    };
+                    let elapsed = start.elapsed();
+                    let ratio = audit.compression_ratio();
+                    println!(
+                        "{},{},{},{},{:.4},{}",
+                        audit.k,
+                        audit.num_forms,
+                        audit.num_equivalence_classes,
+                        audit.missed_merge_count(),
+                        ratio,
+                        audit.failed_reductions,
+                    );
+                    eprintln!(
+                        "  k={k}: {} forms → {} classes ({} missed merges, {} failed) \
+                         in {:.1}s",
+                        audit.num_forms,
+                        audit.num_equivalence_classes,
+                        audit.missed_merge_count(),
+                        audit.failed_reductions,
+                        elapsed.as_secs_f64()
+                    );
+
+                    if audit.missed_classes.is_empty() {
+                        continue;
+                    }
+                    let mut sorted: Vec<_> = audit.missed_classes.iter().collect();
+                    sorted.sort_by(|a, b| b.member_indices.len().cmp(&a.member_indices.len()));
+                    let stride = level.stride as usize;
+                    for (i, cls) in sorted.iter().take(show_examples).enumerate() {
+                        let n = cls.member_indices.len();
+                        eprintln!("    Class #{i} ({n} forms → {}):", cls.canonical_sexp);
+                        for &idx in cls.member_indices.iter().take(4) {
+                            let w =
+                                &level.arena[idx as usize * stride..(idx as usize + 1) * stride];
+                            eprintln!("      {}", witness_to_sexp(w));
+                        }
+                        if n > 4 {
+                            eprintln!("      ...and {} more", n - 4);
+                        }
+                    }
+                }
+
+                // Prominent summary of skipped layers so users who
+                // hit the default --max-audit-size know exactly
+                // which Ks weren't examined.
+                if !skipped.is_empty() {
+                    eprintln!();
+                    eprintln!("=== Skipped layers (exceeded --max-audit-size) ===");
+                    for (k, n) in &skipped {
+                        eprintln!("  k={k}: {n} forms");
+                    }
+                    let largest = skipped.iter().map(|(_, n)| *n).max().unwrap();
+                    eprintln!(
+                        "To include these, re-run with --max-audit-size {} \
+                         (and expect each egglog saturation to use up to \
+                         several hundred MB host RAM).",
+                        largest
+                    );
+                }
+            }
+        }
+        Commands::Frontier { target, max_k } => {
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (target, max_k);
+                eprintln!("frontier requires --features gpu");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "gpu")]
+            {
+                let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
+                    eprintln!(
+                        "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                    );
+                    std::process::exit(1);
+                });
+                let seeds = gpu_search::default_binary_seeds();
+                let start = std::time::Instant::now();
+                match gpu_search::run_frontier_search(&seeds, Some(target_fp), max_k) {
+                    Ok(r) => {
+                        eprintln!(
+                            "\n=== Frontier search summary (target={target}, max_k={max_k}) ==="
+                        );
+                        println!("k,new_forms");
+                        let mut cum = 0u64;
+                        for (k, sz) in &r.per_level_sizes {
+                            cum += *sz as u64;
+                            println!("{k},{sz}");
+                            eprintln!("  R_{k} = {sz}   cumulative = {cum}");
+                        }
+                        eprintln!("Total pairs: {}", r.total_pairs);
+                        eprintln!("Total overflow: {}", r.total_overflow);
+                        match r.target_k {
+                            Some(k) => {
+                                let witness_bytes =
+                                    r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
+                                eprintln!(
+                                    "Target '{target}' first reached at K={k} \
+                                     ({witness_bytes}-byte witness)"
+                                );
+                            }
+                            None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
+                        }
+                        eprintln!("Wall clock: {:?}", start.elapsed());
+                    }
+                    Err(e) => {
+                        eprintln!("frontier search failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+        }
+        Commands::Pilot {
+            k_list,
+            unary_leaves,
+        } => {
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (k_list, unary_leaves);
+                eprintln!("pilot requires --features gpu");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "gpu")]
+            {
+                let catalan = enumerate::catalan_table(enumerate::MAX_STACK_LEAVES);
+                // Collect parse failures and abort — silently skipping
+                // invalid tokens risks running a completely different
+                // set of Ks than the user thought they were specifying.
+                let mut ks: Vec<u32> = Vec::new();
+                let mut bad: Vec<String> = Vec::new();
+                for raw in k_list.split(',') {
+                    let t = raw.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    match t.parse::<u32>() {
+                        Ok(k) => ks.push(k),
+                        Err(_) => bad.push(t.to_string()),
+                    }
+                }
+                if !bad.is_empty() {
+                    eprintln!("pilot: --k-list contains non-integer token(s): {bad:?}");
+                    std::process::exit(1);
+                }
+                if ks.is_empty() {
+                    eprintln!("pilot: --k-list must contain at least one integer");
+                    std::process::exit(1);
+                }
+                println!("k,total_trees,unique_forms,undef_count,overflow_count,elapsed_ms");
+                for &k in &ks {
+                    if k % 2 != 1 {
+                        eprintln!("pilot: K must be odd; got K={k}. Skipping.");
+                        continue;
+                    }
+                    let start = std::time::Instant::now();
+                    match gpu_search::gpu_pilot_at_k(k, &expr_dag::Eml, !unary_leaves, &catalan) {
+                        Ok(r) => {
+                            let ms = start.elapsed().as_millis();
+                            println!(
+                                "{},{},{},{},{},{}",
+                                r.k,
+                                r.total_trees,
+                                r.unique_forms,
+                                r.undef_count,
+                                r.overflow_count,
+                                ms
+                            );
+                            eprintln!(
+                                "  K={}: {} unique forms from {} trees ({} Undef, {} overflow) in {}ms",
+                                r.k,
+                                r.unique_forms,
+                                r.total_trees,
+                                r.undef_count,
+                                r.overflow_count,
+                                ms
+                            );
+                        }
+                        Err(e) => {
+                            eprintln!("pilot K={k} failed: {e}");
+                        }
+                    }
+                }
+            }
         }
         Commands::Generate {
             base,
