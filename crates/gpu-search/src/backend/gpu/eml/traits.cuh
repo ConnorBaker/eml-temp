@@ -53,6 +53,15 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
         return backend::gpu::eml::intern_for<Op>(s, args...);
     }
 
+    // For unary Op only: decode the single child of a pre-built Op
+    // node. Used by the generic AlgEntry to implement the prebuilt
+    // pass-through for non-unwrap-rule unary ops.
+    template <class Op>
+    [[nodiscard]] __forceinline__ __device__
+    static expr unary_child_for(const state& s, expr a) {
+        return backend::gpu::eml::unary_child(s, a.template as<Op>());
+    }
+
     template <class Alg>
     static constexpr uint8_t alg_index_v = backend::gpu::eml::alg_index_v<Alg>;
 };

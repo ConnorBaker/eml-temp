@@ -15,6 +15,7 @@
 #include "../../../theory/eml/seeds.cuh"
 #include "../../../theory/eml/theory.cuh"
 #include "../../../syntax/eml/dispatch.cuh"
+#include "../alg_entry.cuh"
 #include "../hylo.cuh"
 #include "alg.cuh"
 #include "supported_shapes.cuh"  // MUST precede rewrite_logic.cuh
@@ -172,39 +173,46 @@ Decision dispatch_prebuilt_binary(backend::gpu::eml::State* s, syntax::eml::Expr
 
 // ---------- Replacement alg handlers that drive InterpretForRuntime ----------
 //
-// `AlgEntry<Op>` implements both binary and unary dispatch via
-// `if constexpr` on `is_binary_v<Op>`. It accepts two conventions (per
-// DESIGN.md), signalled by the Decision's `prebuilt` bit threaded
-// through the trampoline:
-//   * prebuilt == false — (a, b) is an operand pair; dispatch on
-//     a.kind (and b.kind for binary) directly. Used by TAIL.
-//   * prebuilt == true  — `a` is a pre-built Op expression interned
-//     by a plan stage's combine. Binary: decode children via the pool.
-//     Unary: decode to the child, unless `has_unwrap_rule<Op>` (in
-//     which case plans are required never to pre-build the node).
-//     Used by DESIGN's single-arg CALL model (lines 1218-1219) flowing
-//     through TreeKont::handle's next-stage CALL emission.
+// The generic `backend::gpu::AlgEntry<Tag, Op, DispatchPolicy>`
+// (backend/gpu/alg_entry.cuh) encapsulates the prebuilt vs operand-form
+// fork and the arity-based dispatch skeleton. EML supplies the
+// `DispatchPolicy` struct below, which wraps `visit_expr` + the basis-
+// local `detail_dispatch::DispatchBinOp<Op>` / `DispatchUnOp<Op>` /
+// `dispatch_prebuilt_binary<Op>`. `AlgEntry<Op>` is then an alias for
+// the generic template keyed on `eml_tag` + this policy.
+//
+// The generic layer knows nothing about `visit_expr` or the dispatch
+// visitors; it calls through the policy, which reaches into EML's
+// dispatch namespace. TT's backend layer will define its own
+// `TtDispatchPolicy` + `AlgEntry<Op>` alias the same way.
 
-template <class Op>
-struct AlgEntry {
+struct EmlDispatchPolicy {
+    using Decision = backend::gpu::eml::Decision;
+
+    template <class Op>
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::eml::State* s,
-                          syntax::eml::Expr a, syntax::eml::Expr b,
-                          bool prebuilt) {
-        if constexpr (syntax::eml::is_binary_v<Op>) {
-            if (prebuilt) {
-                return detail_dispatch::dispatch_prebuilt_binary<Op>(s, a);
-            }
-            return visit_expr(a, detail_dispatch::DispatchBinOp<Op>{s, b});
-        } else {
-            syntax::eml::Expr target =
-                (prebuilt && !rewrite::plan::has_unwrap_rule<Op>::value)
-                    ? backend::gpu::eml::unary_child(*s, a.template as<Op>())
-                    : a;
-            return visit_expr(target, detail_dispatch::DispatchUnOp<Op>{s});
-        }
+    static Decision dispatch_binary(backend::gpu::eml::State* s,
+                                    syntax::eml::Expr a, syntax::eml::Expr b) {
+        return visit_expr(a, detail_dispatch::DispatchBinOp<Op>{s, b});
+    }
+
+    template <class Op>
+    [[nodiscard]] __forceinline__ __device__
+    static Decision dispatch_prebuilt_binary(backend::gpu::eml::State* s,
+                                             syntax::eml::Expr a) {
+        return detail_dispatch::dispatch_prebuilt_binary<Op>(s, a);
+    }
+
+    template <class Op>
+    [[nodiscard]] __forceinline__ __device__
+    static Decision dispatch_unary(backend::gpu::eml::State* s,
+                                   syntax::eml::Expr target) {
+        return visit_expr(target, detail_dispatch::DispatchUnOp<Op>{s});
     }
 };
+
+template <class Op>
+using AlgEntry = backend::gpu::AlgEntry<eml_tag, Op, EmlDispatchPolicy>;
 
 template <class AlgTag> struct entry_handler_for;
 template <> struct entry_handler_for<AlgMul>   { using type = AlgEntry<syntax::eml::Mul>;   };
