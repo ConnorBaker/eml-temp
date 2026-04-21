@@ -97,9 +97,43 @@ auto rat_arith_result(StateT* s, int v)
     return BackendRatIntern<StateT>::intern_rat(s, static_cast<int8_t>(v));
 }
 
-struct RatAdd {
-    using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
-    using output_kind = syntax::eml::Rat;
+// Rat arithmetic primitives, parameterized on the theory's Rat kind.
+// The Rat kind enters only in the input_kinds / output_kind structural
+// declarations; the runtime apply bodies are fully kind-polymorphic
+// (they dispatch via rat_value_of / rat_arith_result on StateT / ExprT).
+// Each theory's TheoryTraits exposes `using Rat = syntax::xxx::Rat`,
+// and rule authors reference `comp::RatAdd_<typename T::Rat>` (or the
+// theory-local alias `using RatAdd = comp::RatAdd_<Rat>`).
+//
+// `inverse_prim` on RatAdd_ names RatNeg_ for the same Rat; the
+// InverseOf property well-formedness check uses this member alias
+// instead of a tuple-membership test, so cross-Rat mismatches surface
+// as a type-equality failure with the offending Prim+Other spelled out
+// in the compile trace.
+
+template <class Rat> struct RatAdd_;
+template <class Rat> struct RatSub_;
+template <class Rat> struct RatMul_;
+template <class Rat> struct RatNeg_;
+
+template <class Rat>
+struct RatNeg_ {
+    using rat_kind    = Rat;
+    using input_kinds = std::tuple<Rat>;
+    using output_kind = Rat;
+    template <class StateT, class ExprT>
+    [[nodiscard]] __forceinline__ __device__
+    static ExprT apply(StateT* s, ExprT a) {
+        return rat_arith_result(s, -static_cast<int>(rat_value_of(s, a)));
+    }
+};
+
+template <class Rat>
+struct RatAdd_ {
+    using rat_kind     = Rat;
+    using input_kinds  = std::tuple<Rat, Rat>;
+    using output_kind  = Rat;
+    using inverse_prim = RatNeg_<Rat>;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a, ExprT b) {
@@ -108,9 +142,11 @@ struct RatAdd {
     }
 };
 
-struct RatSub {
-    using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
-    using output_kind = syntax::eml::Rat;
+template <class Rat>
+struct RatSub_ {
+    using rat_kind    = Rat;
+    using input_kinds = std::tuple<Rat, Rat>;
+    using output_kind = Rat;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a, ExprT b) {
@@ -119,24 +155,16 @@ struct RatSub {
     }
 };
 
-struct RatMul {
-    using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
-    using output_kind = syntax::eml::Rat;
+template <class Rat>
+struct RatMul_ {
+    using rat_kind    = Rat;
+    using input_kinds = std::tuple<Rat, Rat>;
+    using output_kind = Rat;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a, ExprT b) {
         return rat_arith_result(s,
             static_cast<int>(rat_value_of(s, a)) * static_cast<int>(rat_value_of(s, b)));
-    }
-};
-
-struct RatNeg {
-    using input_kinds = std::tuple<syntax::eml::Rat>;
-    using output_kind = syntax::eml::Rat;
-    template <class StateT, class ExprT>
-    [[nodiscard]] __forceinline__ __device__
-    static ExprT apply(StateT* s, ExprT a) {
-        return rat_arith_result(s, -static_cast<int>(rat_value_of(s, a)));
     }
 };
 
@@ -180,58 +208,78 @@ struct Involution {};
 
 // Theory-independent property declarations for each library primitive.
 // CommutativeIn / Involution / InverseOf are structural and don't
-// depend on theory-chosen seeds.
+// depend on theory-chosen seeds. Declared as primary templates on the
+// Rat kind so all theory instantiations automatically inherit the
+// same theory-independent property set.
 template <class Prim>
 struct properties_of { using type = std::tuple<>; };
 
-template <>
-struct properties_of<RatAdd> {
+template <class Rat>
+struct properties_of<RatAdd_<Rat>> {
     using type = std::tuple<
         properties::CommutativeIn<0, 1>,
-        properties::InverseOf<RatNeg>>;
+        properties::InverseOf<RatNeg_<Rat>>>;
 };
 
-template <>
-struct properties_of<RatSub> { using type = std::tuple<>; };
+template <class Rat>
+struct properties_of<RatSub_<Rat>> { using type = std::tuple<>; };
 
-template <>
-struct properties_of<RatMul> {
+template <class Rat>
+struct properties_of<RatMul_<Rat>> {
     using type = std::tuple<properties::CommutativeIn<0, 1>>;
 };
 
-template <>
-struct properties_of<RatNeg> {
+template <class Rat>
+struct properties_of<RatNeg_<Rat>> {
     using type = std::tuple<properties::Involution>;
 };
 
 // Theory-specific property extensions: IdentityOn / AbsorberOn whose
-// seeds are theory-chosen. Theories specialize this template; the
-// library's `all_properties_of_t` below concatenates both tuples.
-template <class Prim>
+// seeds are theory-chosen. Theories specialize this template on their
+// own Theory type so multiple theories coexist in a single translation
+// unit without ODR conflicts. The second parameter is the consuming
+// theory (e.g., `theory::eml::EmlTheory`); each theory specializes only
+// on its own `Theory` argument. The library's `all_properties_of_t`
+// below concatenates library-declared and theory-declared tuples.
+template <class Prim, class Theory>
 struct theory_properties_of { using type = std::tuple<>; };
 
 template <class Prim>
 using properties_of_t = typename properties_of<Prim>::type;
 
-template <class Prim>
-using theory_properties_of_t = typename theory_properties_of<Prim>::type;
+template <class Prim, class Theory>
+using theory_properties_of_t = typename theory_properties_of<Prim, Theory>::type;
 
-template <class Prim>
+template <class Prim, class Theory>
 using all_properties_of_t = decltype(std::tuple_cat(
     std::declval<properties_of_t<Prim>>(),
-    std::declval<theory_properties_of_t<Prim>>()));
+    std::declval<theory_properties_of_t<Prim, Theory>>()));
 
 namespace detail {
 
 template <class T> struct is_compose : std::false_type {};
 template <class O, class... Is> struct is_compose<Compose<O, Is...>> : std::true_type {};
 
-// Central list of library-owned Compute primitives. Adding a
-// primitive HERE automatically routes it through the library audits
-// (`is_library_primitive_v`, the per-primitive static_assert fold
-// below, and the Rust test-coverage manifest in
-// `tests/compute_primitives.rs`). Keep the three in sync.
-using library_primitives = std::tuple<RatAdd, RatSub, RatMul, RatNeg>;
+// Central list of library-owned Compute primitives, keyed at
+// library-parse time to the EML Rat kind as a canonical representative.
+// The theory-independent properties declared in `properties_of`
+// (`CommutativeIn`, `InverseOf`, `Involution`) are polymorphic in Rat,
+// so any concrete instantiation suffices to audit their structural
+// well-formedness. Per-theory audits in `theory/xxx/compute_properties.cuh`
+// redundantly validate each theory's own Rat instantiation.
+//
+// Adding a primitive HERE automatically routes it through:
+//   * `is_library_primitive_v`,
+//   * the per-primitive static_assert fold below,
+//   * the Rust test-coverage manifest
+//     (`tests/compute_primitives.rs`, fed via
+//     `build.rs::library_primitive_count`).
+// Keep all three in sync.
+using library_primitives = std::tuple<
+    RatAdd_<syntax::eml::Rat>,
+    RatSub_<syntax::eml::Rat>,
+    RatMul_<syntax::eml::Rat>,
+    RatNeg_<syntax::eml::Rat>>;
 
 template <class F, class Tuple> struct tuple_contains_type;
 template <class F>
@@ -296,11 +344,23 @@ struct property_well_formed<Prim, properties::AbsorberOn<Seed>> {
         std::is_same_v<typename Prim::output_kind, typename Seed::kind>;
 };
 
-// InverseOf<Other>: Other must be a library primitive.
+// InverseOf<Other>: Prim must declare `using inverse_prim = Other` so
+// the audit can verify the inverse relationship directly on the primitive
+// rather than via tuple-membership in a library_primitives list. This
+// makes the audit Rat-polymorphic by construction: any Prim that names
+// its own inverse_prim is self-consistent; there is no cross-Rat lookup
+// that could silently drift.
+namespace detail_inverse_of {
+template <class Prim, class Other, class = void>
+struct check : std::false_type {};
 template <class Prim, class Other>
-struct property_well_formed<Prim, properties::InverseOf<Other>> {
-    static constexpr bool value = is_library_primitive_v<Other>;
-};
+struct check<Prim, Other, std::void_t<typename Prim::inverse_prim>>
+    : std::bool_constant<std::is_same_v<Other, typename Prim::inverse_prim>> {};
+}
+
+template <class Prim, class Other>
+struct property_well_formed<Prim, properties::InverseOf<Other>>
+    : detail_inverse_of::check<Prim, Other> {};
 
 // Involution: input_kinds must be a single kind and equal output_kind.
 template <class Prim>
@@ -350,17 +410,17 @@ struct first_malformed_property<Prim, std::tuple<P, Rest...>> {
 
 }  // namespace detail
 
-template <class Prim>
+template <class Prim, class Theory>
 struct ComputePrimitiveConsistent {
     static constexpr bool value =
-        detail::all_properties_well_formed<Prim, all_properties_of_t<Prim>>::value;
+        detail::all_properties_well_formed<Prim, all_properties_of_t<Prim, Theory>>::value;
     using diagnostic = typename detail::first_malformed_property<
-        Prim, all_properties_of_t<Prim>>::type;
+        Prim, all_properties_of_t<Prim, Theory>>::type;
 };
 
-template <class Prim>
+template <class Prim, class Theory>
 inline constexpr bool ComputePrimitiveConsistent_v =
-    ComputePrimitiveConsistent<Prim>::value;
+    ComputePrimitiveConsistent<Prim, Theory>::value;
 
 // Library-owned primitives: audit their *library-declared* properties.
 // Theory-specific properties are audited in theory/eml/audits.cuh

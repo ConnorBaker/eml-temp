@@ -88,17 +88,31 @@ pub fn sexp_to_c(sexp: &str, base: &dyn Base) -> String {
         }
     }
 
-    // Base function node
+    // Base function node — arity-polymorphic. Parse exactly `base.arity()`
+    // children out of the s-expression and substitute into c_template's
+    // placeholders. Supports both positional `{0}` … `{N-1}` forms and
+    // the legacy `{L}` / `{R}` form (binary bases).
     let base_prefix = format!("({} ", base.sexp_tag());
     if s.starts_with(&base_prefix) && s.ends_with(')') {
-        let inner = &s[base_prefix.len()..s.len() - 1];
-        let split = find_sexp_split(inner).unwrap_or(inner.len());
-        let left = sexp_to_c(inner[..split].trim(), base);
-        let right = sexp_to_c(inner[split..].trim(), base);
-        return base
-            .c_template()
-            .replace("{L}", &left)
-            .replace("{R}", &right);
+        let mut rest = s[base_prefix.len()..s.len() - 1].trim();
+        let mut children: Vec<String> = Vec::with_capacity(base.arity());
+        for _ in 0..base.arity() {
+            let split = find_sexp_split(rest).unwrap_or(rest.len());
+            children.push(sexp_to_c(rest[..split].trim(), base));
+            rest = rest[split..].trim_start();
+        }
+        let mut tpl = base.c_template().to_string();
+        for (i, c) in children.iter().enumerate() {
+            tpl = tpl.replace(&format!("{{{i}}}"), c);
+        }
+        // Legacy binary placeholders for bases that haven't migrated
+        // to `{0}` / `{1}` yet.
+        if children.len() == 2 {
+            tpl = tpl
+                .replace("{L}", &children[0])
+                .replace("{R}", &children[1]);
+        }
+        return tpl;
     }
 
     // Binary semantic nodes

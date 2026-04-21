@@ -108,7 +108,7 @@ pub fn gpu_pilot_at_k(
          = {total_trees} candidate trees"
     );
 
-    let all_bytecodes = bytecode::compile_all_shapes(num_leaves, catalan);
+    let all_bytecodes = bytecode::compile_all_shapes(base.arity(), num_leaves, catalan);
     let num_instrs = all_bytecodes.first().map_or(0, |bc| bc.len()) as u32;
     let packed_bytecodes: Vec<u8> = all_bytecodes
         .iter()
@@ -285,7 +285,7 @@ pub fn gpu_pilot_raw(
         crate::kernels::PILOT_UNARY
     };
 
-    let all_bytecodes = bytecode::compile_all_shapes(num_leaves, catalan);
+    let all_bytecodes = bytecode::compile_all_shapes(base.arity(), num_leaves, catalan);
     let num_instrs = all_bytecodes.first().map_or(0, |bc| bc.len()) as u32;
     let packed_bytecodes: Vec<u8> = all_bytecodes
         .iter()

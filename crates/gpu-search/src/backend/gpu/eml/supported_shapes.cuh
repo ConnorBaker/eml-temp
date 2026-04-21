@@ -855,10 +855,10 @@ namespace backend::gpu::eml {
 using SupportedShapes = std::tuple<
     rewrite::shapes::PureReturn,
 
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatAdd>,
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatSub>,
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatMul>,
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatNeg>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatAdd_<syntax::eml::Rat>>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatSub_<syntax::eml::Rat>>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatMul_<syntax::eml::Rat>>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatNeg_<syntax::eml::Rat>>,
 
     rewrite::shapes::TailInto<syntax::eml::Mul>,
     rewrite::shapes::TailInto<syntax::eml::Sub>,

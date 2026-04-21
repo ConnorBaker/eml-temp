@@ -898,18 +898,38 @@ author-supplied `apply` body.
 ```cpp
 namespace rewrite::computes {
 
-struct RatAdd {
-    using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
-    using output_kind = syntax::eml::Rat;
+template <class Rat>
+struct RatAdd_ {
+    using rat_kind     = Rat;
+    using input_kinds  = std::tuple<Rat, Rat>;
+    using output_kind  = Rat;
+    using inverse_prim = RatNeg_<Rat>;          // consumed by InverseOf audit
     template <class StateT, class ExprT>
     [[nodiscard]] __device__ static ExprT apply(StateT* s, ExprT a, ExprT b);
 };
-// RatSub, RatMul, RatNeg follow the same pattern.
+// RatSub_<Rat>, RatMul_<Rat>, RatNeg_<Rat> follow the same pattern.
+// Every call site spells the instantiation explicitly — there are
+// no unparameterized aliases. `library_primitives` keys on
+// EML-Rat instantiations as a canonical representative for the
+// library-eager property audit; each theory validates its own
+// Rat instantiations redundantly via `ComputePrimitiveConsistent_v`
+// in `theory/xxx/compute_properties.cuh`.
 
 template <class Outer, class... Inners> struct Compose {};
 
 }
 ```
+
+Each theory's TheoryTraits exposes `using Rat = syntax::xxx::Rat`,
+and the shared rule templates instantiate the primitive against the
+theory's Rat: `act::Compute<comp::RatMul_<typename T::Rat>, …>`. The
+`inverse_prim` member alias on each primitive is how
+`property_well_formed<Prim, InverseOf<Other>>` verifies the inverse
+relationship — `is_same_v<Other, typename Prim::inverse_prim>` —
+instead of a library_primitives tuple-membership test. This keeps the
+audit Rat-polymorphic by construction: a TT rule using
+`RatAdd_<syntax::tt::Rat>` refers to its own `RatNeg_<syntax::tt::Rat>`,
+and no cross-Rat lookup can silently drift.
 
 The four primitives are implemented in
 `rewrite/computes.cuh::detail::library_primitives`; adding a
@@ -1402,10 +1422,10 @@ adjusts the saved-frame size.
 using SupportedShapes = std::tuple<
     rewrite::shapes::PureReturn,
 
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatAdd>,
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatSub>,
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatMul>,
-    rewrite::shapes::ReturnCompute<rewrite::computes::RatNeg>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatAdd_<syntax::eml::Rat>>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatSub_<syntax::eml::Rat>>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatMul_<syntax::eml::Rat>>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatNeg_<syntax::eml::Rat>>,
 
     rewrite::shapes::TailInto<syntax::eml::Mul>,
     rewrite::shapes::TailInto<syntax::eml::Sub>,
@@ -1607,7 +1627,7 @@ struct EmlTheory::ProgramFor<Mul> {
         // …
         Rule<..., meta::Tag<"mul_posinf_x">>,
         Rule<mat::Shape<Mul, RatVar<0>, RatVar<1>>,
-             act::Return<act::Compute<comp::RatMul, ...>>,
+             act::Return<act::Compute<comp::RatMul_<typename T::Rat>, ...>>,
              meta::Tag<"mul_rat_rat">>,
         Rule<mat::Shape<Mul, mat::Exactly<CanonRatOne>, mat::Var<0>>,
              act::Return<act::Ref<0>>,
@@ -2129,31 +2149,84 @@ Items named in the design but not implemented today:
   and `supported_shapes.cuh`'s `SyntheticBothDeep` static_assert
   for the routing proof.
 
+#### Active multi-basis workstream
+
+These three items are the current active workstream, ordered
+abstraction-first:
+
+- **Arbitrary-arity base support**. Today the search-basis
+  abstraction is binary-only: `expr_dag::Base::apply(&mut dag,
+  NodeId, NodeId) -> NodeId`, a single `OP_EML = 255` opcode in
+  `bytecode.rs` encoding "pop 2, push 1", and a hardcoded two-pop
+  inner loop in `rewrite_search_kernel.cuh`. TT is ternary, and
+  future bases may be higher-arity. Generalize: `Base` gains an
+  `arity()` method and a variadic apply surface; `bytecode.rs`
+  enumerates trees via Fuss-Catalan (a family indexed by arity,
+  with ordinary Catalan as the binary case); the kernel's inner
+  loop pops a compile-time-known arity of children into a
+  fixed-size array. `combine` moves from `(state, left, right)`
+  to `(state, &children[0..arity])`.
+
+- **Shared `theory::common::standard_rules::` layer** (landed).
+  EML and TT import the same rule templates parameterized over
+  `TheoryTraits` (which each theory's `EmlTheory`/`TtTheory`
+  struct exposes). Basis-specific rules (sign-propagation,
+  nested-Sub rearrangements, CallTree homomorphisms) stay inline.
+  `rewrite::computes::theory_properties_of<Prim, Theory>` takes
+  a Theory parameter so EML and TT specializations coexist in a
+  single TU.
+
+- **Rat primitive parameterization** (landed). The library's
+  Rat-arithmetic primitives are class templates on the Rat kind
+  (`RatAdd_<Rat>`, etc.), with each primitive exposing its own
+  `inverse_prim` member alias for the `InverseOf` audit. Each
+  theory instantiates against its own `Rat` kind
+  (`syntax::eml::Rat` vs `syntax::tt::Rat`), so the
+  `ComputePrimitiveConsistent_v<Prim_<Theory::Rat>, Theory>`
+  audit is live for both theories (TT's was previously suppressed
+  because library primitives hardcoded `output_kind = syntax::eml::Rat`).
+  Every call site spells the instantiation explicitly; there are
+  no unparameterized short-name aliases.
+
 - **TT GPU backend and ternary search kernel**. The TT theory
   (`syntax/tt/`, `theory/tt/`) exists at the rewrite-library level
   with every library-side audit passing. A GPU backend + kernel
   for T-basis search requires (a) a `rewrite::ternary_t` arity tag
-  + `intern_ternary<Op>` pool helper, (b) a ternary `AlgEntry<Op>`
-  dispatch path in a new `backend/gpu/tt/` layer, (c) a
-  Fuss-Catalan ternary-tree enumerator alongside `bytecode.rs`'s
-  binary-Catalan one, (d) a new `kernel_tt.cu` entry point +
-  `tt_search_basis.cuh` (Combine, Target dispatch), and (e) wiring
-  a `--base tt` option in `tree-search`. Today TT also holds off
-  on the CallTree-shaped identities (e.g., `ln_div` homomorphism
-  `Sub(Ln(a), Ln(b)) → Ln(Mul(a, Recip(b)))`) that EML uses to
-  cross the Ln-homomorphism boundary — those need backend-side
-  `canonical_plan` specs, which this follow-up would land.
+  + `intern_ternary<Op>` pool helper (library scaffold; T is not
+  in TT's canonical-form kind universe, but the arity tag makes
+  future ternary canonical ops possible), (b) a ternary
+  `AlgEntry<Op>` dispatch path in a new `backend/gpu/tt/` layer,
+  (c) a Fuss-Catalan ternary-tree enumerator delivered by the
+  arbitrary-arity-base work above, (d) a new `kernel_tt.cu` entry
+  point + `tt_search_basis.cuh` (Combine, Target dispatch), and
+  (e) wiring a `--base tt` option in `tree-search`. The new
+  `backend/gpu/tt/` mirrors `backend/gpu/eml/` but consumes
+  `syntax::tt::*` and `theory::tt::*`. Because today's
+  `backend::gpu::` "generic" layer hardcodes `syntax::eml::*`
+  types (`decision.cuh`, `hylo.cuh`, `konts.cuh`, `lower.cuh`,
+  `flat_pool_machine.cuh`), a preliminary genericization pass is
+  required before `backend::gpu::tt::` can instantiate the generic
+  machinery. Approach is under research; see deferrals below.
 
-- **Shared `standard_ops` layer**. EML and TT independently author
-  rule sets whose structure parallels closely (undef-propagation,
-  infinity arithmetic, `mul_identity`, `mul_absorber`, `recip_recip`,
-  `exp_zero`, `ln_one`, etc.). A follow-up can extract a
-  `theory::common::standard_rules::` layer parameterized over
-  `(Op, Theory)` that both theories import, leaving only the
-  basis-specific extras inline. The structure is tractable today
-  because both theories use distinct kind types (`syntax::eml::Mul`
-  vs `syntax::tt::Mul`) — the shared template can accept either via
-  its `Op` parameter.
+The following TT-related items are **explicitly deferred** and
+tracked here so they do not re-enter scope silently:
+
+- **Multi-kernel TT support**. Only the `search` kernel is in
+  scope for the initial TT backend landing. Pilot, frontier, and
+  equiv-audit parity with EML are deferred until after the search
+  kernel is working. Each additional kernel entry point is a
+  separate TU + launcher following the pattern in `kernel_pilot.cu`
+  / `kernel_frontier_ep.cu`; the library and theory layers should
+  need no further changes.
+
+- **CallTree-shape TT rules**. TT currently omits `sub_ln_ln`,
+  `add_ln_ln`, and `recip_mul`-as-`Distribution` because those
+  require backend-side `canonical_plan<Raw*>` specializations that
+  the TT backend will define. These will be added as a follow-up
+  commit once the TT backend is operational. Audit gaps from this
+  omission are already recorded in
+  `theory/tt/audits.cuh::TtRearrangementAllowList`'s context
+  comments; no new allow-list entries are required.
 
 Several concerns previously tracked here are now enforced
 structurally and need no separate follow-up:
@@ -2284,7 +2357,7 @@ through interned `Expr` handles.
 | `classify.cuh` | `ClassifyRule` + classification tag types |
 | `shape.cuh` | Shape tags, `ShapeOf`, `canonical_plan<Build>` CP, `CollectShapes` |
 | `plan.cuh` | `Stage`, `Tail`, `Seq`, `Slot`, `SavedRef`, `Result`, `BuildArgs`, `Identity`, resolvers, `has_unwrap_rule`, `BackendInternFor`, `max_saved_slots_v`, `max_plan_stages_v`, `stage_combines_to_prebuilt_v` |
-| `computes.cuh` | `RatAdd/Sub/Mul/Neg`, `Compose`, `properties::*`, `properties_of<Prim>`, `theory_properties_of<Prim>`, `OverflowPolicy<State>`, `BackendRatIntern<State>`, `rat_arith_result`, `ComputePrimitiveConsistent` |
+| `computes.cuh` | `RatAdd_<Rat>/Sub/Mul/Neg` (Rat-kind-parameterized primitives), `Compose`, `properties::*`, `properties_of<Prim>`, `theory_properties_of<Prim, Theory>`, `OverflowPolicy<State>`, `BackendRatIntern<State>`, `rat_arith_result`, `ComputePrimitiveConsistent<Prim, Theory>` |
 | `predicates.cuh` | Predicate primitives + boolean combinators |
 | `encoding.cuh` | `encoding::Negation<Form, InverseOp>` |
 | `concepts.cuh` | `DomainC`, `MatchC`, `ActionC`, `PredicateC`, `ComputeC`, `SignatureC`, `RuleC`, `ProgramC`, `TheoryC` |
@@ -2384,7 +2457,7 @@ asserts every `static_assert` passes.
 | File | Role |
 | --- | --- |
 | `tests/intern_invariants.rs` | Rust reference port verifying pool invariants I1–I3 |
-| `tests/compute_primitives.rs` | Exhaustive property verification for `RatAdd/Sub/Mul/Neg` over `|num|, |denom| ≤ 64` |
+| `tests/compute_primitives.rs` | Exhaustive property verification for `RatAdd_<Rat>/Sub/Mul/Neg` over `|num|, |denom| ≤ 64` |
 | `tests/audit_negatives.rs` + `tests/audit_negatives/` | Compiles broken theory fragments with nvcc; asserts expected audit errors |
 | `tests/kernel_hash_crosscheck.rs` | GPU vs CPU 128-bit FNV-1a fingerprint cross-check |
 | `tests/rule_tracing_e2e.rs` | Rebuilds with `--features rule-tracing`, exercises rule-firing printf pipeline |
@@ -2441,7 +2514,7 @@ encoding normalized to `Mul(1, x)` which simplifies to `x` via
 | Pattern | Classification | Framework representation |
 | --- | --- | --- |
 | Undef propagation (Mul, Add, Sub) | `Propagation<Op, Undef, CanonUndef>` | `Scoped<HasUndef, Rule<Shape<Op, Var<0>, Var<1>>, Return<Canonical<CanonUndef>>, ...>>` |
-| `MulCase<Rat, Rat>` constant | `ConstantEval<Mul, computes::RatMul>` | `Rule<Shape<Mul, RatVar<0>, RatVar<1>>, Return<Compute<computes::RatMul, Ref<0>, Ref<1>>>, ...>` |
+| `MulCase<Rat, Rat>` constant | `ConstantEval<Mul, computes::RatMul_<Rat>>` | `Rule<Shape<Mul, RatVar<0>, RatVar<1>>, Return<Compute<computes::RatMul_<typename T::Rat>, Ref<0>, Ref<1>>>, ...>` |
 | `Mul(1, x) → x` (covers both orderings) | `Identity<Mul, LeftSide, CanonRatOne>` | `Rule<Shape<Mul, Exactly<CanonRatOne>, Var<0>>, Return<Ref<0>>, ...>` |
 | `Mul(0, x) → 0` (finite, covers both orderings) | `Absorber<Mul, LeftSide, CanonRatZero, CanonRatZero>` | `Scoped<FiniteDomain, Rule<..., Return<Canonical<CanonRatZero>>, ...>>` |
 | `Mul(-1, x) → Sub(0, x)` (covers both orderings) | `NegationInteraction<NegEncoding, Mul, Build<Sub, Zero, Ref<0>>>` | `Rule<Shape<Mul, RatLit<Rat, -1>, Var<0>>, Normalize<Build<Sub, Canonical<CanonRatZero>, Ref<0>>>, ...>` |

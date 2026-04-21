@@ -192,14 +192,16 @@ __device__ void pilot_fingerprint_kernel_impl(
     Expr stack[MAX_LEAVES];
     int sp = 0;
 
+    constexpr int K_ARITY = Basis::ARITY;
     for (uint32_t i = 0; i < num_instrs; i++) {
         uint8_t op = __ldg(&bytecode[i]);
         if (op < 128) {
             stack[sp++] = type_nodes[leaf_types[op]];
         } else {
-            Expr right = stack[--sp];
-            Expr left  = stack[--sp];
-            Expr result = Basis::combine(&state, left, right);
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+            Expr result = Basis::combine(&state, children);
             stack[sp++] = result;
             if (Runtime::is_undef(result)) [[unlikely]] { stack[0] = Runtime::undef_expr(); break; }
         }

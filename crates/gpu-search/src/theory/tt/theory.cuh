@@ -9,20 +9,13 @@
 // operates on the EXPANSION of T into {Mul, Recip, Exp, Ln, Add, Sub}
 // plus the usual variables / literals / infinities / undef.
 //
-// The rule set here is intentionally a slight superset of EML's for
-// the common canonical-form operators (Mul / Exp / Ln / Recip) plus a
-// few T-specific identities where they simplify via flat shapes
-// (no nested Normalize<Build<...>> that would require a CallTree
-// canonical_plan specialization). CallTree-shape rules (e.g.
-// sub_ln_ln's `Sub(Ln(a), Ln(b)) -> Ln(Mul(a, Recip(b)))`) are
-// deferred until a TT backend exists — they'd require
-// backend-side `canonical_plan<Raw*>` specializations like EML has.
-//
-// As a result: TT's audits pass at the library level (TheoryExhaustiveFor,
-// NoConflictingRules, MeasureConsistency, AllRulesNamed, etc.) without
-// requiring a GPU backend. Backend-side audits
-// (BackendCoversTheory, PlanSavedCanonicalFreeness, etc.) are out of
-// scope for this pass and wired only if/when the TT backend lands.
+// Rules are drawn from `theory::common::standard_rules`, parameterized
+// on `TtTheory` via its member `TheoryTraits` types. TT inherits every
+// shared rule verbatim; it has no basis-specific extras in this pass.
+// The CallTree-shape EML rules (sub_ln_ln, add_ln_ln, recip_mul as
+// Distribution) are deferred — they need backend-side `canonical_plan`
+// specializations that will land with the TT GPU backend follow-up
+// (DESIGN.md §"Active multi-basis workstream").
 
 #include <tuple>
 
@@ -37,8 +30,10 @@
 #include "../../rewrite/predicates.cuh"
 #include "../../syntax/tt/kinds.cuh"
 #include "../../syntax/tt/arity.cuh"
+#include "../common/standard_rules.cuh"
 #include "seeds.cuh"
 #include "domains.cuh"
+#include "compute_properties.cuh"
 #include "plan_properties.cuh"
 
 namespace theory::tt {
@@ -62,266 +57,134 @@ struct TtTheory {
                               rewrite::match::Var<0>>,
         Add>;
 
+    // TheoryTraitsC members consumed by theory::common::standard_rules.
+    using Mul   = syntax::tt::Mul;
+    using Sub   = syntax::tt::Sub;
+    using Add   = syntax::tt::Add;
+    using Ln    = syntax::tt::Ln;
+    using Exp   = syntax::tt::Exp;
+    using Recip = syntax::tt::Recip;
+    using Rat   = syntax::tt::Rat;
+
+    using CanonUndef   = theory::tt::CanonUndef;
+    using CanonRatZero = theory::tt::CanonRatZero;
+    using CanonRatOne  = theory::tt::CanonRatOne;
+    using CanonNegInf  = theory::tt::CanonNegInf;
+    using CanonPosInf  = theory::tt::CanonPosInf;
+
+    using HasUndef     = theory::tt::domain::HasUndef;
+    using FiniteDomain = theory::tt::domain::FiniteDomain;
+
     template <class Op> struct ProgramFor;
 };
 
-// ---------- ProgramFor specializations ----------
+static_assert(theory::common::TheoryTraitsC<TtTheory>,
+              "TtTheory must satisfy theory::common::TheoryTraitsC.");
 
-namespace mat  = rewrite::match;
-namespace act  = rewrite::action;
-namespace exp  = rewrite::expr;
-namespace met  = rewrite::meta;
-namespace comp = rewrite::computes;
-namespace pred = rewrite::predicates;
-
-template <int N>
-using RatVar = mat::Satisfies<N, pred::IsRat>;
-
-using MulUndefPropagation =
-    rewrite::Scoped<theory::tt::domain::HasUndef,
-        rewrite::Rule<mat::Shape<Mul, mat::Var<0>, mat::Var<1>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_mul_undef_propagation">>>;
-
-using SubUndefPropagation =
-    rewrite::Scoped<theory::tt::domain::HasUndef,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_sub_undef_propagation">>>;
-
-using AddUndefPropagation =
-    rewrite::Scoped<theory::tt::domain::HasUndef,
-        rewrite::Rule<mat::Shape<Add, mat::Var<0>, mat::Var<1>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_add_undef_propagation">>>;
+namespace sr = theory::common::standard_rules;
 
 // ---------- Mul ----------
-// Rule set parallels EML's structurally. TT-specific differences: all
-// rule names prefixed `tt_` so RuleNamedUnique is unambiguous even
-// if EML and TT end up in the same translation unit in the future.
+// Subset of EML's Mul program — no sign-propagation rules for
+// Inf × signed-rat, no `mul_neg_one_bridge`.
 template <>
 struct TtTheory::ProgramFor<Mul> {
     using type = rewrite::Seq<
-        MulUndefPropagation,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_mul_neginf_neginf">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"tt_mul_neginf_posinf">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_mul_posinf_posinf">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_mul_neginf_zero">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_mul_posinf_zero">>,
-        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonNegInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"tt_mul_neginf_x">>,
-        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonPosInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_mul_posinf_x">>,
-        rewrite::Rule<mat::Shape<Mul, RatVar<0>, RatVar<1>>,
-                      act::Return<act::Compute<comp::RatMul, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"tt_mul_rat_rat">>,
-        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonRatOne>, mat::Var<0>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_mul_identity">>,
-        rewrite::Scoped<theory::tt::domain::FiniteDomain,
-            rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonRatZero>, mat::Var<0>>,
-                          act::Return<act::Canonical<CanonRatZero>>,
-                          met::Tag<"tt_mul_absorber">>>,
-        rewrite::Scoped<theory::tt::domain::FiniteDomain,
-            rewrite::Rule<mat::Shape<Mul, mat::Var<0>,
-                                     mat::Shape<Recip, mat::Var<0>>>,
-                          act::Return<act::Canonical<CanonRatOne>>,
-                          met::Tag<"tt_mul_inverse_cancel">>>,
+        sr::MulUndefPropagation<TtTheory>,
+        sr::MulNegInfNegInf<TtTheory>,
+        sr::MulNegInfPosInf<TtTheory>,
+        sr::MulPosInfPosInf<TtTheory>,
+        sr::MulNegInfZero<TtTheory>,
+        sr::MulPosInfZero<TtTheory>,
+        sr::MulNegInfX<TtTheory>,
+        sr::MulPosInfX<TtTheory>,
+        sr::MulRatRat<TtTheory>,
+        sr::MulIdentity<TtTheory>,
+        sr::MulAbsorber<TtTheory>,
+        sr::MulInverseCancel<TtTheory>,
         rewrite::Terminal<Mul>
     >;
 };
 
 // ---------- Sub ----------
-// Keeps the flat Sub identities; the CallTree-shape sub_ln_ln et al.
-// are deferred until a TT backend exists with canonical_plan specs.
+// Subset of EML's Sub program — no sub_zero_ln, nested-Sub rearrangements,
+// or sub_ln_ln HomomorphismWithInv. Retains flat identities and the
+// double-negation (sub_zero_sub_zero_x) required by
+// NegationEncodingConsistent.
 template <>
 struct TtTheory::ProgramFor<Sub> {
     using type = rewrite::Seq<
-        SubUndefPropagation,
-        rewrite::Rule<mat::Shape<Sub, RatVar<0>, RatVar<1>>,
-                      act::Return<act::Compute<comp::RatSub, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"tt_sub_rat_rat">>,
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_sub_neginf_neginf">>,
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_sub_posinf_posinf">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"tt_sub_self">>,
-        // Double-negation (required by NegationEncodingConsistent):
-        // Sub(0, Sub(0, x)) -> x. Per EML's experience this rule
-        // falls into the Rearrangement bucket for the current
-        // classifier (nested-Shape with Exactly-constrained positions
-        // at both levels has no structural probe). Kept to satisfy
-        // the negation-encoding audit; listed in the allow-list below.
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonRatZero>,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_sub_zero_sub_zero_x">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_sub_x_zero">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_sub_x_neginf">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"tt_sub_x_posinf">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Exactly<CanonPosInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_sub_posinf_x">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Exactly<CanonNegInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"tt_sub_neginf_x">>,
+        sr::SubUndefPropagation<TtTheory>,
+        sr::SubRatRat<TtTheory>,
+        sr::SubNegInfNegInf<TtTheory>,
+        sr::SubPosInfPosInf<TtTheory>,
+        sr::SubSelf<TtTheory>,
+        sr::SubZeroSubZeroX<TtTheory>,
+        sr::SubXZero<TtTheory>,
+        sr::SubXNegInf<TtTheory>,
+        sr::SubXPosInf<TtTheory>,
+        sr::SubPosInfX<TtTheory>,
+        sr::SubNegInfX<TtTheory>,
         rewrite::Terminal<Sub>
     >;
 };
 
 // ---------- Add ----------
+// Subset of EML's Add program — no add_neg_left/right or add_ln_ln.
 template <>
 struct TtTheory::ProgramFor<Add> {
     using type = rewrite::Seq<
-        AddUndefPropagation,
-        rewrite::Rule<mat::Shape<Add, RatVar<0>, RatVar<1>>,
-                      act::Return<act::Compute<comp::RatAdd, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"tt_add_rat_rat">>,
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_add_neginf_posinf">>,
-        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonPosInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_add_posinf_x">>,
-        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonNegInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"tt_add_neginf_x">>,
-        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonRatZero>, mat::Var<0>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_add_identity">>,
-        // Inverse law via NegationEncoding: Add(x, Sub(0, x)) -> 0.
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Var<0>,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<0>>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"tt_add_inverse">>,
+        sr::AddUndefPropagation<TtTheory>,
+        sr::AddRatRat<TtTheory>,
+        sr::AddNegInfPosInf<TtTheory>,
+        sr::AddPosInfX<TtTheory>,
+        sr::AddNegInfX<TtTheory>,
+        sr::AddIdentity<TtTheory>,
+        sr::AddInverse<TtTheory>,
         rewrite::Terminal<Add>
     >;
 };
 
-// ---------- Ln ----------
+// ---------- Ln / Exp ----------
+// Identical to EML's programs.
 template <>
 struct TtTheory::ProgramFor<Ln> {
     using type = rewrite::Seq<
-        rewrite::Rule<mat::Shape<Ln, mat::Shape<Exp, mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_ln_exp">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonUndef>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_ln_undef">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_ln_neginf">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_ln_posinf">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonRatOne>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"tt_ln_one">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"tt_ln_zero">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Satisfies<0, pred::RatNegative>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_ln_rat_negative">>,
+        sr::LnExp<TtTheory>,
+        sr::LnUndef<TtTheory>,
+        sr::LnNegInf<TtTheory>,
+        sr::LnPosInf<TtTheory>,
+        sr::LnOne<TtTheory>,
+        sr::LnZero<TtTheory>,
+        sr::LnRatNegative<TtTheory>,
         rewrite::Terminal<Ln>
     >;
 };
 
-// ---------- Exp ----------
 template <>
 struct TtTheory::ProgramFor<Exp> {
     using type = rewrite::Seq<
-        rewrite::Rule<mat::Shape<Exp, mat::Shape<Ln, mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_exp_ln">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonUndef>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_exp_undef">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"tt_exp_neginf">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"tt_exp_posinf">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonRatOne>>,
-                      met::Tag<"tt_exp_zero">>,
+        sr::ExpLn<TtTheory>,
+        sr::ExpUndef<TtTheory>,
+        sr::ExpNegInf<TtTheory>,
+        sr::ExpPosInf<TtTheory>,
+        sr::ExpZero<TtTheory>,
         rewrite::Terminal<Exp>
     >;
 };
 
 // ---------- Recip ----------
-// `recip_mul` (Distribution<Recip, Mul>) is a CallTree shape — elided
-// here until the TT backend lands. The simpler InversePair + edge
-// cases are retained.
+// Subset of EML's Recip program — no recip_mul (Distribution<Recip, Mul>
+// is CallTree-shape and deferred until a TT backend exists).
 template <>
 struct TtTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
-        rewrite::Rule<mat::Shape<Recip, mat::Shape<Recip, mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_recip_recip">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonUndef>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_recip_undef">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"tt_recip_neginf">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"tt_recip_posinf">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"tt_recip_zero">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonRatOne>>,
-                      act::Return<act::Canonical<CanonRatOne>>,
-                      met::Tag<"tt_recip_one">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Satisfies<0, pred::RatEqualsLit<-1>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"tt_recip_neg_one">>,
+        sr::RecipRecip<TtTheory>,
+        sr::RecipUndef<TtTheory>,
+        sr::RecipNegInf<TtTheory>,
+        sr::RecipPosInf<TtTheory>,
+        sr::RecipZero<TtTheory>,
+        sr::RecipOne<TtTheory>,
+        sr::RecipNegOne<TtTheory>,
         rewrite::Terminal<Recip>
     >;
 };

@@ -40,6 +40,15 @@ struct properties_of<audit_neg_right_identity_on_unary::BadUnaryPrim> {
 };
 }  // namespace rewrite::computes
 
+// Dummy theory tag for the 2-arg ComputePrimitiveConsistent signature.
+// The library's theory_properties_of<Prim, Theory> primary returns an
+// empty tuple, so the audit's failure path is driven entirely by the
+// library-declared RightIdentityOn above (placed in properties_of,
+// not theory_properties_of).
+namespace audit_neg_right_identity_on_unary {
+    struct DummyTheory {};
+}
+
 namespace audit_neg_right_identity_on_unary {
     // Expected failure: rewrite::computes::detail::property_well_formed<
     //     BadUnaryPrim, properties::RightIdentityOn<CanonRatZero>>::value == false
@@ -48,7 +57,7 @@ namespace audit_neg_right_identity_on_unary {
     // template `errors::ComputePrimitiveMalformed<BadUnaryPrim,
     // RightIdentityOn<...>>` to be instantiated.
     using _diag = typename rewrite::computes::ComputePrimitiveConsistent<
-        BadUnaryPrim>::diagnostic;
+        BadUnaryPrim, DummyTheory>::diagnostic;
     static_assert(std::is_same_v<_diag, void>,
         "Expected failure — RightIdentityOn on unary primitive. "
         "See errors::ComputePrimitiveMalformed in the compile trace.");

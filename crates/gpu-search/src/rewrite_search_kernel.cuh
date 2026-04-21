@@ -6,12 +6,13 @@
 // Basis is expected to provide:
 //   - using runtime
 //   - using Leaf
+//   - static constexpr int ARITY  (operator arity: 2 for EML, 3 for TT, …)
 //   - template <SearchArity> leaf_map()
 //   - template <SearchArity> num_leaf_types()
 //   - max_target_id()
 //   - build_target(state*, target_id)
 //   - leaf_expr(state*, leaf)
-//   - combine(state*, left, right)
+//   - combine(state*, const expr_type* children)  (ARITY children)
 //
 // Runtime is expected to provide:
 //   - using state_type
@@ -77,14 +78,19 @@ __device__ void search_kernel_batched_impl(
     Expr stack[MAX_LEAVES];
     int sp = 0;
 
+    constexpr int K_ARITY = Basis::ARITY;
     for (uint32_t i = 0; i < num_instrs; i++) {
         uint8_t op = __ldg(&bytecode[i]);
         if (op < 128) {
             stack[sp++] = type_nodes[leaf_types[op]];
         } else {
-            Expr right = stack[--sp];
-            Expr left  = stack[--sp];
-            Expr result = Basis::combine(&state, left, right);
+            // Pop ARITY children in reverse push order (stack top =
+            // rightmost child). The #pragma unroll hint keeps this
+            // loop fully inlined for compile-time-known ARITY.
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+            Expr result = Basis::combine(&state, children);
             stack[sp++] = result;
             if (Runtime::is_undef(result)) [[unlikely]] { stack[0] = Runtime::undef_expr(); break; }
         }

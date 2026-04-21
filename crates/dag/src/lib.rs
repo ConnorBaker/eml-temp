@@ -12,11 +12,33 @@
 pub mod cost;
 pub mod egglog_runner;
 
-/// A Sheffer-complete base operation: a binary function f(a, b) composed
-/// of elementary functions. Different bases produce different K-minimal trees.
+/// A Sheffer-complete base operation: an N-ary function f(a_0, …, a_{N-1})
+/// composed of elementary functions. Different bases produce different
+/// K-minimal trees. Binary bases (EML) have arity 2; ternary bases (TT)
+/// have arity 3; higher arities are supported structurally.
+///
+/// The `arity`/`apply_n` pair is the arity-polymorphic core. Binary-only
+/// callers still get the ergonomic `apply(dag, left, right)` default
+/// wrapper that asserts arity == 2 and delegates to `apply_n`.
 pub trait Base: Send + Sync {
-    /// Apply the base operation in the DAG.
-    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId;
+    /// Number of children the base operation takes.
+    fn arity(&self) -> usize;
+
+    /// Apply the base operation with `self.arity()` children in the DAG.
+    /// Implementations may panic if `children.len() != self.arity()`.
+    fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId;
+
+    /// Binary-convenience wrapper over `apply_n`. Defaults work for any
+    /// `arity() == 2` base; higher-arity bases should not call this
+    /// (it will panic at the arity assertion).
+    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
+        debug_assert_eq!(
+            self.arity(),
+            2,
+            "Base::apply is a binary convenience; use apply_n for arity != 2"
+        );
+        self.apply_n(dag, &[left, right])
+    }
 
     /// Short name for this base (used in output filenames, CLI, etc.)
     fn name(&self) -> &str;
@@ -24,65 +46,75 @@ pub trait Base: Send + Sync {
     /// S-expression tag for this base's node (e.g., "EML")
     fn sexp_tag(&self) -> &str;
 
-    /// C expression template for calls. {L} and {R} are replaced with children.
+    /// C expression template for calls. `{0}`, `{1}`, … `{N-1}` are
+    /// replaced with the corresponding child expression strings. Legacy
+    /// binary bases may use `{L}` / `{R}`; the codegen accepts both
+    /// forms for compatibility.
     fn c_template(&self) -> &str;
 
     /// C header file content defining the base function as a static inline.
     fn c_header(&self) -> String;
 
     /// Extra egglog constructors this base adds to the Expr datatype.
-    /// Format: (name, args) e.g., ("EML", " Expr Expr")
+    /// Format: (name, args) e.g., ("EML", " Expr Expr") for binary,
+    /// ("T", " Expr Expr Expr") for ternary.
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
         vec![]
     }
 
-    /// Whether f(Undef, b) = Undef for all b. If true, the search can skip
-    /// the right subtree when the left evaluates to Undef. Default: true
-    /// (correct for any base composed of elementary functions, since they
-    /// all propagate Undef).
+    /// Whether f(Undef, ...) = Undef when the leftmost argument is
+    /// Undef. If true, the search can short-circuit the remaining
+    /// subtrees when the left subtree evaluates to Undef. Default:
+    /// true (correct for elementary-function composed bases).
     fn undef_propagates_left(&self) -> bool {
         true
     }
 
-    /// Leaf node types for binary targets (uses both Var0 and Var1).
-    fn leaves(&self) -> Vec<Leaf> {
-        vec![
-            Leaf {
-                sexp: "(One)",
-                c_expr: "1.0",
-            },
-            Leaf {
-                sexp: "(Var 0)",
-                c_expr: "x",
-            },
-            Leaf {
-                sexp: "(Var 1)",
-                c_expr: "y",
-            },
-            Leaf {
-                sexp: "(NegInf)",
-                c_expr: "(-INFINITY)",
-            },
-        ]
+    /// Leaf alphabet for a target with `num_vars` free variables.
+    /// Returns `[One, Var0, …, Var(num_vars-1), NegInf]`. Bases may
+    /// override to extend or reorder; the default covers every search
+    /// target currently in use.
+    fn leaves_for(&self, num_vars: usize) -> Vec<Leaf> {
+        let mut out: Vec<Leaf> = Vec::with_capacity(num_vars + 2);
+        out.push(Leaf {
+            sexp: "(One)",
+            c_expr: "1.0",
+        });
+        for i in 0..num_vars {
+            // Rust static-lifetime `&str` requires a const table per
+            // variable index. The common binary/ternary cases are
+            // pre-computed; widening beyond ternary requires an entry
+            // added below.
+            let (sexp, c_expr) = match i {
+                0 => ("(Var 0)", "x"),
+                1 => ("(Var 1)", "y"),
+                2 => ("(Var 2)", "z"),
+                3 => ("(Var 3)", "w"),
+                _ => panic!(
+                    "Base::leaves_for: var index {i} beyond precomputed table (up to 3). Add an entry."
+                ),
+            };
+            out.push(Leaf { sexp, c_expr });
+        }
+        out.push(Leaf {
+            sexp: "(NegInf)",
+            c_expr: "(-INFINITY)",
+        });
+        out
     }
 
-    /// Leaf node types for unary targets (no Var1 — 3 types instead of 4).
-    /// Reduces search space by (4/3)^n_leaves ≈ 24x at K=21.
+    /// Leaf alphabet for binary targets (Var0 + Var1). Equivalent to
+    /// `self.leaves_for(2)`. Kept as a legacy accessor for callers
+    /// that hardcode the binary-target assumption.
+    fn leaves(&self) -> Vec<Leaf> {
+        self.leaves_for(2)
+    }
+
+    /// Leaf alphabet for unary targets (Var0 only). Equivalent to
+    /// `self.leaves_for(1)`. Reduces search space by (4/3)^n_leaves
+    /// ≈ 24× at K=21 compared to `leaves()`.
     fn unary_leaves(&self) -> Vec<Leaf> {
-        vec![
-            Leaf {
-                sexp: "(One)",
-                c_expr: "1.0",
-            },
-            Leaf {
-                sexp: "(Var 0)",
-                c_expr: "x",
-            },
-            Leaf {
-                sexp: "(NegInf)",
-                c_expr: "(-INFINITY)",
-            },
-        ]
+        self.leaves_for(1)
     }
 }
 
@@ -96,9 +128,13 @@ pub struct Leaf {
 pub struct Eml;
 
 impl Base for Eml {
-    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
-        let exp_l = dag.exp(left);
-        let ln_r = dag.ln(right);
+    fn arity(&self) -> usize {
+        2
+    }
+    fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
+        debug_assert_eq!(children.len(), 2, "Eml base has arity 2");
+        let exp_l = dag.exp(children[0]);
+        let ln_r = dag.ln(children[1]);
         dag.sub(exp_l, ln_r)
     }
     fn name(&self) -> &str {
@@ -108,7 +144,7 @@ impl Base for Eml {
         "EML"
     }
     fn c_template(&self) -> &str {
-        "eml({L}, {R})"
+        "eml({0}, {1})"
     }
     fn c_header(&self) -> String {
         "#pragma once\n\

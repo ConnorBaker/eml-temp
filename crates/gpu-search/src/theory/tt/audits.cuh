@@ -76,15 +76,17 @@ static_assert(rewrite::UnwrapRuleConsistent<TtTheory, TtTheory::Sig>::value);
 
 // Zero-Rearrangement audit with allow-list. TT inherits the same
 // nested-Exactly double-negation pattern from EML
-// (tt_sub_zero_sub_zero_x), which the current classifier doesn't
-// name — required structurally by NegationEncodingConsistent.
+// (sub_zero_sub_zero_x), which the current classifier doesn't
+// name — required structurally by NegationEncodingConsistent. The
+// rule template is imported from `theory::common::standard_rules`,
+// so the tag matches EML's unprefixed form.
 namespace detail_tt_rearrangement_allow {
 
 namespace met = rewrite::meta;
 
 // Same rationale as EML's list in theory/eml/audits.cuh.
 using TtRearrangementAllowList = std::tuple<
-    met::Tag<"tt_sub_zero_sub_zero_x">>;
+    met::Tag<"sub_zero_sub_zero_x">>;
 
 }  // namespace detail_tt_rearrangement_allow
 

@@ -6,8 +6,10 @@
 // IdentityOn / AbsorberOn whose seeds are theory-chosen (CanonRatZero,
 // CanonRatOne).
 //
-// These properties feed the `ComputePrimitiveConsistent_v<Prim>` audit
-// via `all_properties_of_t<Prim>` = library props ++ theory props.
+// These properties feed the `ComputePrimitiveConsistent_v<Prim, Theory>`
+// audit via `all_properties_of_t<Prim, Theory>` = library props ++
+// theory props. The `Theory` parameter keeps EML's and TT's
+// specializations in disjoint slots so both can coexist in a single TU.
 
 #include <tuple>
 
@@ -16,6 +18,14 @@
 #include "../../flat_pool_machine.cuh"
 #include "../../syntax/eml/expr.cuh"
 #include "seeds.cuh"
+
+// Forward-declaration of EmlTheory lets us specialize
+// `theory_properties_of<Prim, EmlTheory>` without pulling in
+// theory.cuh (which depends on compute_properties.cuh). Only the name
+// is needed — no member access.
+namespace theory::eml {
+struct EmlTheory;
+}
 
 namespace rewrite::plan {
 
@@ -60,7 +70,7 @@ struct BackendRatIntern<backend::gpu::State> {
 
 // RatAdd: identity is 0.
 template <>
-struct theory_properties_of<RatAdd> {
+struct theory_properties_of<RatAdd_<syntax::eml::Rat>, theory::eml::EmlTheory> {
     using type = std::tuple<
         properties::IdentityOn<theory::eml::CanonRatZero>>;
 };
@@ -70,26 +80,28 @@ struct theory_properties_of<RatAdd> {
 // is backed by a formal property rather than a free-standing semantic
 // assertion. Non-commutative → no CommutativeIn, no full IdentityOn.
 template <>
-struct theory_properties_of<RatSub> {
+struct theory_properties_of<RatSub_<syntax::eml::Rat>, theory::eml::EmlTheory> {
     using type = std::tuple<
         properties::RightIdentityOn<theory::eml::CanonRatZero>>;
 };
 
 // RatMul: identity is 1, absorber is 0.
 template <>
-struct theory_properties_of<RatMul> {
+struct theory_properties_of<RatMul_<syntax::eml::Rat>, theory::eml::EmlTheory> {
     using type = std::tuple<
         properties::IdentityOn<theory::eml::CanonRatOne>,
         properties::AbsorberOn<theory::eml::CanonRatZero>>;
 };
 
 // Run the full (library + theory) audit once the theory props are
-// declared.
-static_assert(ComputePrimitiveConsistent_v<RatAdd>,
+// declared. Keys on the EML-Rat instantiation of each primitive.
+static_assert(ComputePrimitiveConsistent_v<RatAdd_<syntax::eml::Rat>, theory::eml::EmlTheory>,
               "RatAdd's full property set (library + theory) must be well-formed");
-static_assert(ComputePrimitiveConsistent_v<RatSub>,
+static_assert(ComputePrimitiveConsistent_v<RatSub_<syntax::eml::Rat>, theory::eml::EmlTheory>,
               "RatSub's full property set (library + theory) must be well-formed");
-static_assert(ComputePrimitiveConsistent_v<RatMul>,
+static_assert(ComputePrimitiveConsistent_v<RatMul_<syntax::eml::Rat>, theory::eml::EmlTheory>,
               "RatMul's full property set (library + theory) must be well-formed");
+static_assert(ComputePrimitiveConsistent_v<RatNeg_<syntax::eml::Rat>, theory::eml::EmlTheory>,
+              "RatNeg's full property set (library + theory) must be well-formed");
 
 }  // namespace rewrite::computes

@@ -7,6 +7,11 @@
 // by the backend's `RuntimeDispatch` delegates; this file provides the
 // declarative AST that audits, shape extraction, and static interpreters
 // consume.
+//
+// Shared rules come from `theory::common::standard_rules`, parameterized
+// on `EmlTheory` via the `TheoryTraits` member types. Basis-specific
+// rules (negation-encoding compose forms, CallTree homomorphisms, sign
+// propagation, nested-Sub simplifications) stay inline below.
 
 #include <tuple>
 
@@ -22,6 +27,7 @@
 #include "../../syntax/eml/kinds.cuh"
 #include "../../syntax/eml/arity.cuh"
 #include "../../rewrite/plan.cuh"
+#include "../common/standard_rules.cuh"
 #include "seeds.cuh"
 #include "domains.cuh"
 #include "compute_properties.cuh"  // OverflowPolicy + theory_properties_of specializations
@@ -46,8 +52,32 @@ struct EmlTheory {
                               rewrite::match::Var<0>>,
         Add>;
 
+    // Member types exposed to theory::common::standard_rules. Satisfies
+    // `theory::common::TheoryTraitsC`. The primary template below uses
+    // this same struct as its `TheoryTraits` — EmlTheory IS its own
+    // traits object.
+    using Mul   = syntax::eml::Mul;
+    using Sub   = syntax::eml::Sub;
+    using Add   = syntax::eml::Add;
+    using Ln    = syntax::eml::Ln;
+    using Exp   = syntax::eml::Exp;
+    using Recip = syntax::eml::Recip;
+    using Rat   = syntax::eml::Rat;
+
+    using CanonUndef   = theory::eml::CanonUndef;
+    using CanonRatZero = theory::eml::CanonRatZero;
+    using CanonRatOne  = theory::eml::CanonRatOne;
+    using CanonNegInf  = theory::eml::CanonNegInf;
+    using CanonPosInf  = theory::eml::CanonPosInf;
+
+    using HasUndef     = theory::eml::domain::HasUndef;
+    using FiniteDomain = theory::eml::domain::FiniteDomain;
+
     template <class Op> struct ProgramFor;
 };
+
+static_assert(theory::common::TheoryTraitsC<EmlTheory>,
+              "EmlTheory must satisfy theory::common::TheoryTraitsC.");
 
 // ---------- ProgramFor specializations ----------
 
@@ -57,78 +87,29 @@ namespace exp  = rewrite::expr;
 namespace met  = rewrite::meta;
 namespace comp = rewrite::computes;
 namespace pred = rewrite::predicates;
+namespace sr   = theory::common::standard_rules;
 
 // Helper: binds slot N and runtime-checks IsRat. Used on Compute operands
 // whose primitive declares `input_kinds = tuple<Rat, ...>`.
 template <int N>
 using RatVar = mat::Satisfies<N, pred::IsRat>;
 
-// Universal rule: any binary node with an Undef child propagates Undef.
-// Scoped<HasUndef> gates compile-time applicability to kind combinations
-// where at least one child kind is Undef — so the rule's PTX is only
-// emitted for those instantiations.
+// ---------- Mul ----------
 //
-// One rule per binary op (Mul / Sub / Add) with a distinct Meta::name
-// so the tracing build can attribute firings to the right op. Each is
-// prefixed to its ProgramFor Seq below.
-using MulUndefPropagation =
-    rewrite::Scoped<theory::eml::domain::HasUndef,
-        rewrite::Rule<mat::Shape<Mul, mat::Var<0>, mat::Var<1>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"mul_undef_propagation">>>;
-
-using SubUndefPropagation =
-    rewrite::Scoped<theory::eml::domain::HasUndef,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"sub_undef_propagation">>>;
-
-using AddUndefPropagation =
-    rewrite::Scoped<theory::eml::domain::HasUndef,
-        rewrite::Rule<mat::Shape<Add, mat::Var<0>, mat::Var<1>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"add_undef_propagation">>>;
-
-// Mul
-//
-// Infinity rules fire after UndefPropagation and before the
-// finite-domain-scoped rules. Under semantic kind-priority canon
-// (commit 3e7f909), commutative Mul puts infinity kinds first, so
-// patterns match "Exactly<CanonInf>" at pos 0 only. The zero-Inf
-// rules precede the RatNegative/RatPositive sign rules, which
-// precede the Var<0> fallback for non-Rat compounds.
+// Shared rules (from standard_rules): undef propagation, inf×inf,
+// inf×zero, inf×var, rat×rat, identity, absorber, inverse cancel.
+// EML-specific: sign-propagation rules for inf×signed-rat and the
+// `mul_neg_one_bridge` Scoped rule (Mul(-1, x) → Sub(0, x)).
 template <>
 struct EmlTheory::ProgramFor<Mul> {
     using type = rewrite::Seq<
-        MulUndefPropagation,
-        // Inf × Inf: same sign → PosInf, different → NegInf.
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"mul_neginf_neginf">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"mul_neginf_posinf">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"mul_posinf_posinf">>,
-        // Inf × 0 → Undef (indeterminate form).
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"mul_neginf_zero">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"mul_posinf_zero">>,
-        // Inf × Rat with known sign — Rat negative flips Inf's sign.
+        sr::MulUndefPropagation<EmlTheory>,
+        sr::MulNegInfNegInf<EmlTheory>,
+        sr::MulNegInfPosInf<EmlTheory>,
+        sr::MulPosInfPosInf<EmlTheory>,
+        sr::MulNegInfZero<EmlTheory>,
+        sr::MulPosInfZero<EmlTheory>,
+        // EML-only: sign propagation on Inf × signed-rat.
         rewrite::Rule<mat::Shape<Mul,
                                  mat::Exactly<CanonNegInf>,
                                  mat::Satisfies<1, pred::RatNegative>>,
@@ -149,96 +130,44 @@ struct EmlTheory::ProgramFor<Mul> {
                                  mat::Satisfies<1, pred::RatPositive>>,
                       act::Return<act::Canonical<CanonPosInf>>,
                       met::Tag<"mul_posinf_ratpos">>,
-        // Inf × anything-else (Var/compound, assumed positive per EML
-        // convention). Follows the hand-coded MulCase behavior: non-Rat
-        // non-Inf operands treated as positive for sign propagation.
-        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonNegInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"mul_neginf_x">>,
-        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonPosInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"mul_posinf_x">>,
-        rewrite::Rule<mat::Shape<Mul, RatVar<0>, RatVar<1>>,
-                      act::Return<act::Compute<comp::RatMul, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"mul_rat_rat">>,
-        rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonRatOne>, mat::Var<0>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"mul_identity">>,
-        rewrite::Scoped<theory::eml::domain::FiniteDomain,
-            rewrite::Rule<mat::Shape<Mul, mat::Exactly<CanonRatZero>, mat::Var<0>>,
-                          act::Return<act::Canonical<CanonRatZero>>,
-                          met::Tag<"mul_absorber">>>,
+        sr::MulNegInfX<EmlTheory>,
+        sr::MulPosInfX<EmlTheory>,
+        sr::MulRatRat<EmlTheory>,
+        sr::MulIdentity<EmlTheory>,
+        sr::MulAbsorber<EmlTheory>,
+        // EML-only: bridge Mul(-1, x) → Sub(0, x) under FiniteDomain
+        // so the kernel sees it as a negation encoding.
         rewrite::Scoped<theory::eml::domain::FiniteDomain,
             rewrite::Rule<mat::Shape<Mul, mat::RatLit<Rat, -1>, mat::Var<0>>,
                           act::Normalize<act::Build<Sub,
                                                     act::Canonical<CanonRatZero>,
                                                     act::Ref<0>>>,
                           met::Tag<"mul_neg_one_bridge">>>,
-        rewrite::Scoped<theory::eml::domain::FiniteDomain,
-            rewrite::Rule<mat::Shape<Mul, mat::Var<0>,
-                                     mat::Shape<Recip, mat::Var<0>>>,
-                          act::Return<act::Canonical<CanonRatOne>>,
-                          met::Tag<"mul_inverse_cancel">>>,
+        sr::MulInverseCancel<EmlTheory>,
         rewrite::Terminal<Mul>
     >;
 };
 
-// Sub
+// ---------- Sub ----------
+//
+// Shared: undef propagation, rat×rat, inf-inf→undef, sub_self,
+// double-negation, x-zero, x-inf, inf-x. EML-specific: sub_zero_ln
+// (nested with Ln), nested-Sub rearrangements, sub_ln_ln
+// HomomorphismWithInv.
 template <>
 struct EmlTheory::ProgramFor<Sub> {
     using type = rewrite::Seq<
-        SubUndefPropagation,
-        rewrite::Rule<mat::Shape<Sub, RatVar<0>, RatVar<1>>,
-                      act::Return<act::Compute<comp::RatSub, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"sub_rat_rat">>,
-        // Infinity-arithmetic cases must precede sub_self (since
-        // Sub(PosInf, PosInf) matches both sub_self and sub_posinf_posinf
-        // — we want the latter's Undef result per extended-real rules).
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"sub_neginf_neginf">>,
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"sub_posinf_posinf">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"sub_self">>,
-        // Double-negation: Sub(0, Sub(0, x)) -> x. 1-step shortcut for
-        // the 2-step path sub_x_sub_zero_y + add_identity. Placed
-        // before sub_x_sub_zero_y (which would match first otherwise).
-        // Required by strict NegationEncodingConsistent audit.
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonRatZero>,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"sub_zero_sub_zero_x">>,
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"sub_x_zero">>,
-        // Sub(x, -inf) = +inf for x != -inf (sub_neginf_neginf fires above).
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"sub_x_neginf">>,
-        // Sub(x, +inf) = -inf for x != +inf (sub_posinf_posinf fires above).
-        rewrite::Rule<mat::Shape<Sub, mat::Var<0>, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"sub_x_posinf">>,
-        // Sub(+inf, x) = +inf for x finite — placed AFTER sub_x_neginf
-        // so Sub(+inf, -inf) is correctly +inf (caught by sub_x_neginf
-        // with Var<0>=+inf, returning +inf).
-        rewrite::Rule<mat::Shape<Sub, mat::Exactly<CanonPosInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"sub_posinf_x">>,
-        // Sub(-inf, x) = -inf for x finite.
-        rewrite::Rule<mat::Shape<Sub, mat::Exactly<CanonNegInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"sub_neginf_x">>,
+        sr::SubUndefPropagation<EmlTheory>,
+        sr::SubRatRat<EmlTheory>,
+        sr::SubNegInfNegInf<EmlTheory>,
+        sr::SubPosInfPosInf<EmlTheory>,
+        sr::SubSelf<EmlTheory>,
+        sr::SubZeroSubZeroX<EmlTheory>,
+        sr::SubXZero<EmlTheory>,
+        sr::SubXNegInf<EmlTheory>,
+        sr::SubXPosInf<EmlTheory>,
+        sr::SubPosInfX<EmlTheory>,
+        sr::SubNegInfX<EmlTheory>,
         rewrite::Rule<mat::Shape<Sub,
                                  mat::Exactly<CanonRatZero>,
                                  mat::Shape<Ln, mat::Var<0>>>,
@@ -302,48 +231,21 @@ struct EmlTheory::ProgramFor<Sub> {
     >;
 };
 
-// Add
+// ---------- Add ----------
+//
+// Shared: undef propagation, rat×rat, inf-interaction, identity,
+// inverse. EML-specific: compose rules (add_neg_left, add_neg_right)
+// and the CallTree-shape add_ln_ln homomorphism.
 template <>
 struct EmlTheory::ProgramFor<Add> {
     using type = rewrite::Seq<
-        AddUndefPropagation,
-        rewrite::Rule<mat::Shape<Add, RatVar<0>, RatVar<1>>,
-                      act::Return<act::Compute<comp::RatAdd, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"add_rat_rat">>,
-        // Infinity-arithmetic cases. Commutative canon puts NegInf
-        // (idx 3) before PosInf (idx 4) before any finite-kind node
-        // (idx 5+), so the patterns below align with the canonical
-        // ordering.
-        //
-        // add_posinf_neginf must precede add_posinf_x / add_neginf_x
-        // so (NegInf, PosInf) → Undef (not PosInf via add_posinf_x).
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"add_neginf_posinf">>,
-        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonPosInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"add_posinf_x">>,
-        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonNegInf>, mat::Var<0>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"add_neginf_x">>,
-        rewrite::Rule<mat::Shape<Add, mat::Exactly<CanonRatZero>, mat::Var<0>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"add_identity">>,
-        // Inverse law: Add(x, Sub(0, x)) -> 0. 1-step shortcut for the
-        // 2-step path add_neg_right + sub_self. Non-linear match: both
-        // Var<0>s must bind to the same Expr. Placed before
-        // add_neg_right (which would match and return Sub(x, x) via
-        // Normalize). Required by strict NegationEncodingConsistent
-        // audit.
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Var<0>,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<0>>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"add_inverse">>,
+        sr::AddUndefPropagation<EmlTheory>,
+        sr::AddRatRat<EmlTheory>,
+        sr::AddNegInfPosInf<EmlTheory>,
+        sr::AddPosInfX<EmlTheory>,
+        sr::AddNegInfX<EmlTheory>,
+        sr::AddIdentity<EmlTheory>,
+        sr::AddInverse<EmlTheory>,
         // Add(Sub(0, X), y) -> Sub(y, X). Two-form to cover both
         // commutative canonicalizations of Add's children — whether
         // Sub(0,X) ends up at position 0 or position 1 depends on
@@ -367,98 +269,55 @@ struct EmlTheory::ProgramFor<Add> {
                       act::Normalize<exp::Build<Ln,
                           exp::Build<Mul, act::Ref<0>, act::Ref<1>>>>,
                       met::Tag<"add_ln_ln">>,
-        // add_self removed (#59) — the rule as previously written was
-        // incorrect: Add(x, x) normalized to Mul(1, x) which reduces
-        // via mul_identity to x, rather than the mathematically
-        // correct 2x. The hand-coded AddCase produced Mul(Rat 2, x)
-        // via intern_rat(2), which stays un-simplified (correct
-        // canonical form). Porting that to a framework rule needs
-        // either (a) a new Canonical<CanonRatTwo> seed or (b) a
-        // RatLit<N> action type. Neither is motivated by current
-        // hit-count needs; Add(x, x) falls through to Terminal
-        // (generic intern — stays as Add(x, x)), which is
-        // semantically safe. See #59 for the investigation.
+        // add_self removed (#59) — see DESIGN.md Appendix C note.
         rewrite::Terminal<Add>
     >;
 };
 
-// Ln
+// ---------- Ln ----------
+// All rules shared with TT.
 template <>
 struct EmlTheory::ProgramFor<Ln> {
     using type = rewrite::Seq<
-        rewrite::Rule<mat::Shape<Ln, mat::Shape<Exp, mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"ln_exp">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonUndef>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"ln_undef">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"ln_neginf">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"ln_posinf">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonRatOne>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"ln_one">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"ln_zero">>,
-        rewrite::Rule<mat::Shape<Ln, mat::Satisfies<0, pred::RatNegative>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"ln_rat_negative">>,
+        sr::LnExp<EmlTheory>,
+        sr::LnUndef<EmlTheory>,
+        sr::LnNegInf<EmlTheory>,
+        sr::LnPosInf<EmlTheory>,
+        sr::LnOne<EmlTheory>,
+        sr::LnZero<EmlTheory>,
+        sr::LnRatNegative<EmlTheory>,
         rewrite::Terminal<Ln>
     >;
 };
 
-// Exp
+// ---------- Exp ----------
+// All rules shared with TT.
 template <>
 struct EmlTheory::ProgramFor<Exp> {
     using type = rewrite::Seq<
-        rewrite::Rule<mat::Shape<Exp, mat::Shape<Ln, mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"exp_ln">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonUndef>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"exp_undef">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"exp_neginf">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"exp_posinf">>,
-        rewrite::Rule<mat::Shape<Exp, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonRatOne>>,
-                      met::Tag<"exp_zero">>,
+        sr::ExpLn<EmlTheory>,
+        sr::ExpUndef<EmlTheory>,
+        sr::ExpNegInf<EmlTheory>,
+        sr::ExpPosInf<EmlTheory>,
+        sr::ExpZero<EmlTheory>,
         rewrite::Terminal<Exp>
     >;
 };
 
-// Recip
+// ---------- Recip ----------
+//
+// Shared: recip-of-recip, special-value folds, recip_neg_one.
+// EML-specific: recip_mul (Distribution<Recip, Mul> CallTree shape).
 template <>
 struct EmlTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
-        rewrite::Rule<mat::Shape<Recip, mat::Shape<Recip, mat::Var<0>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"recip_recip">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonUndef>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"recip_undef">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonNegInf>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"recip_neginf">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonPosInf>>,
-                      act::Return<act::Canonical<CanonRatZero>>,
-                      met::Tag<"recip_posinf">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonRatZero>>,
-                      act::Return<act::Canonical<CanonUndef>>,
-                      met::Tag<"recip_zero">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Exactly<CanonRatOne>>,
-                      act::Return<act::Canonical<CanonRatOne>>,
-                      met::Tag<"recip_one">>,
-        rewrite::Rule<mat::Shape<Recip, mat::Satisfies<0, pred::RatEqualsLit<-1>>>,
-                      act::Return<act::Ref<0>>,
-                      met::Tag<"recip_neg_one">>,
+        sr::RecipRecip<EmlTheory>,
+        sr::RecipUndef<EmlTheory>,
+        sr::RecipNegInf<EmlTheory>,
+        sr::RecipPosInf<EmlTheory>,
+        sr::RecipZero<EmlTheory>,
+        sr::RecipOne<EmlTheory>,
+        sr::RecipNegOne<EmlTheory>,
         rewrite::Rule<mat::Shape<Recip, mat::Shape<Mul, mat::Var<0>, mat::Var<1>>>,
                       act::Normalize<exp::Build<Mul,
                           exp::Build<Recip, act::Ref<0>>,

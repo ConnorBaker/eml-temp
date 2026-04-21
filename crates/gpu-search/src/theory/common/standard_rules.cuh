@@ -1,0 +1,508 @@
+#pragma once
+
+// theory::common::standard_rules  — rule templates shared by every EML-
+// shaped theory (EML, TT, and any future basis that canonicalizes into
+// the same Mul/Sub/Add/Ln/Exp/Recip algebra).
+//
+// Each template is parameterized over a TheoryTraits `T` that names the
+// theory's Op types, canonical seeds, and domain predicates. Consuming
+// theories alias these templates into their `ProgramFor<Op>::type`
+// Seq, append basis-specific rules, and terminate with `Terminal<Op>`.
+//
+// See `theory::common::TheoryTraitsConcept` below for the contract each
+// theory's Traits struct satisfies.
+//
+// DESIGN.md §"Active multi-basis workstream" — this layer implements the
+// "shared theory::common::standard_rules" deliverable. Tag names are
+// unprefixed and identical across theories; `RuleNamedUnique` audits
+// per-theory so reuse is safe.
+
+#include <concepts>
+#include <type_traits>
+
+#include "../../rewrite/action.cuh"
+#include "../../rewrite/computes.cuh"
+#include "../../rewrite/expr.cuh"
+#include "../../rewrite/match.cuh"
+#include "../../rewrite/meta.cuh"
+#include "../../rewrite/predicates.cuh"
+#include "../../rewrite/program.cuh"
+
+namespace theory::common {
+
+namespace mat  = rewrite::match;
+namespace act  = rewrite::action;
+namespace exp  = rewrite::expr;
+namespace met  = rewrite::meta;
+namespace comp = rewrite::computes;
+namespace pred = rewrite::predicates;
+
+// ---------- TheoryTraitsConcept ----------
+//
+// A theory's TheoryTraits struct must expose the following member types:
+//
+//   Op types (syntax kinds):   Mul, Sub, Add, Ln, Exp, Recip, Rat
+//   Canonical seeds:           CanonUndef, CanonRatZero, CanonRatOne,
+//                              CanonNegInf, CanonPosInf
+//   Domain predicates:         HasUndef, FiniteDomain
+//
+// Concept constraints are checked with `static_assert` at the top of
+// each `ProgramFor<Op>` specialization that imports from standard_rules;
+// a missing member surfaces as `TheoryTraitsIncomplete<T>` in the
+// compile trace.
+template <class T>
+concept TheoryTraitsC = requires {
+    typename T::Mul;
+    typename T::Sub;
+    typename T::Add;
+    typename T::Ln;
+    typename T::Exp;
+    typename T::Recip;
+    typename T::Rat;
+
+    typename T::CanonUndef;
+    typename T::CanonRatZero;
+    typename T::CanonRatOne;
+    typename T::CanonNegInf;
+    typename T::CanonPosInf;
+
+    typename T::HasUndef;
+    typename T::FiniteDomain;
+};
+
+// Runtime-Rat predicate helper. `Satisfies<N, IsRat>` binds position N
+// (any kind accepted at compile time) and runtime-checks IsRat. Theories
+// used `RatVar<N>` as a local alias; standard_rules provides the
+// equivalent so shared templates don't need a per-theory alias.
+template <int N>
+using RatVar = mat::Satisfies<N, pred::IsRat>;
+
+namespace standard_rules {
+
+// =====================================================================
+// Mul
+// =====================================================================
+
+template <TheoryTraitsC T>
+using MulUndefPropagation =
+    rewrite::Scoped<typename T::HasUndef,
+        rewrite::Rule<
+            mat::Shape<typename T::Mul, mat::Var<0>, mat::Var<1>>,
+            act::Return<act::Canonical<typename T::CanonUndef>>,
+            met::Tag<"mul_undef_propagation">>>;
+
+template <TheoryTraitsC T>
+using MulNegInfNegInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Exactly<typename T::CanonNegInf>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"mul_neginf_neginf">>;
+
+template <TheoryTraitsC T>
+using MulNegInfPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"mul_neginf_posinf">>;
+
+template <TheoryTraitsC T>
+using MulPosInfPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonPosInf>,
+                   mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"mul_posinf_posinf">>;
+
+template <TheoryTraitsC T>
+using MulNegInfZero =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Exactly<typename T::CanonRatZero>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"mul_neginf_zero">>;
+
+template <TheoryTraitsC T>
+using MulPosInfZero =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonPosInf>,
+                   mat::Exactly<typename T::CanonRatZero>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"mul_posinf_zero">>;
+
+template <TheoryTraitsC T>
+using MulNegInfX =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"mul_neginf_x">>;
+
+template <TheoryTraitsC T>
+using MulPosInfX =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonPosInf>,
+                   mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"mul_posinf_x">>;
+
+template <TheoryTraitsC T>
+using MulRatRat =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul, RatVar<0>, RatVar<1>>,
+        act::Return<act::Compute<comp::RatMul_<typename T::Rat>,
+                                 act::Ref<0>, act::Ref<1>>>,
+        met::Tag<"mul_rat_rat">>;
+
+template <TheoryTraitsC T>
+using MulIdentity =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonRatOne>,
+                   mat::Var<0>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"mul_identity">>;
+
+template <TheoryTraitsC T>
+using MulAbsorber =
+    rewrite::Scoped<typename T::FiniteDomain,
+        rewrite::Rule<
+            mat::Shape<typename T::Mul,
+                       mat::Exactly<typename T::CanonRatZero>,
+                       mat::Var<0>>,
+            act::Return<act::Canonical<typename T::CanonRatZero>>,
+            met::Tag<"mul_absorber">>>;
+
+template <TheoryTraitsC T>
+using MulInverseCancel =
+    rewrite::Scoped<typename T::FiniteDomain,
+        rewrite::Rule<
+            mat::Shape<typename T::Mul,
+                       mat::Var<0>,
+                       mat::Shape<typename T::Recip, mat::Var<0>>>,
+            act::Return<act::Canonical<typename T::CanonRatOne>>,
+            met::Tag<"mul_inverse_cancel">>>;
+
+// =====================================================================
+// Sub
+// =====================================================================
+
+template <TheoryTraitsC T>
+using SubUndefPropagation =
+    rewrite::Scoped<typename T::HasUndef,
+        rewrite::Rule<
+            mat::Shape<typename T::Sub, mat::Var<0>, mat::Var<1>>,
+            act::Return<act::Canonical<typename T::CanonUndef>>,
+            met::Tag<"sub_undef_propagation">>>;
+
+template <TheoryTraitsC T>
+using SubRatRat =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub, RatVar<0>, RatVar<1>>,
+        act::Return<act::Compute<comp::RatSub_<typename T::Rat>,
+                                 act::Ref<0>, act::Ref<1>>>,
+        met::Tag<"sub_rat_rat">>;
+
+template <TheoryTraitsC T>
+using SubNegInfNegInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Exactly<typename T::CanonNegInf>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"sub_neginf_neginf">>;
+
+template <TheoryTraitsC T>
+using SubPosInfPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Exactly<typename T::CanonPosInf>,
+                   mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"sub_posinf_posinf">>;
+
+template <TheoryTraitsC T>
+using SubSelf =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub, mat::Var<0>, mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonRatZero>>,
+        met::Tag<"sub_self">>;
+
+// Double-negation: Sub(0, Sub(0, x)) -> x. Required by
+// NegationEncodingConsistent. Classifier treats this as Rearrangement —
+// each theory must list it in its allow-list.
+template <TheoryTraitsC T>
+using SubZeroSubZeroX =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Exactly<typename T::CanonRatZero>,
+                   mat::Shape<typename T::Sub,
+                              mat::Exactly<typename T::CanonRatZero>,
+                              mat::Var<0>>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"sub_zero_sub_zero_x">>;
+
+template <TheoryTraitsC T>
+using SubXZero =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub, mat::Var<0>,
+                   mat::Exactly<typename T::CanonRatZero>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"sub_x_zero">>;
+
+template <TheoryTraitsC T>
+using SubXNegInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub, mat::Var<0>,
+                   mat::Exactly<typename T::CanonNegInf>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"sub_x_neginf">>;
+
+template <TheoryTraitsC T>
+using SubXPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub, mat::Var<0>,
+                   mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"sub_x_posinf">>;
+
+template <TheoryTraitsC T>
+using SubPosInfX =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Exactly<typename T::CanonPosInf>, mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"sub_posinf_x">>;
+
+template <TheoryTraitsC T>
+using SubNegInfX =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Exactly<typename T::CanonNegInf>, mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"sub_neginf_x">>;
+
+// =====================================================================
+// Add
+// =====================================================================
+
+template <TheoryTraitsC T>
+using AddUndefPropagation =
+    rewrite::Scoped<typename T::HasUndef,
+        rewrite::Rule<
+            mat::Shape<typename T::Add, mat::Var<0>, mat::Var<1>>,
+            act::Return<act::Canonical<typename T::CanonUndef>>,
+            met::Tag<"add_undef_propagation">>>;
+
+template <TheoryTraitsC T>
+using AddRatRat =
+    rewrite::Rule<
+        mat::Shape<typename T::Add, RatVar<0>, RatVar<1>>,
+        act::Return<act::Compute<comp::RatAdd_<typename T::Rat>,
+                                 act::Ref<0>, act::Ref<1>>>,
+        met::Tag<"add_rat_rat">>;
+
+template <TheoryTraitsC T>
+using AddNegInfPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"add_neginf_posinf">>;
+
+template <TheoryTraitsC T>
+using AddPosInfX =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Exactly<typename T::CanonPosInf>, mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"add_posinf_x">>;
+
+template <TheoryTraitsC T>
+using AddNegInfX =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Exactly<typename T::CanonNegInf>, mat::Var<0>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"add_neginf_x">>;
+
+template <TheoryTraitsC T>
+using AddIdentity =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Exactly<typename T::CanonRatZero>, mat::Var<0>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"add_identity">>;
+
+template <TheoryTraitsC T>
+using AddInverse =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Var<0>,
+                   mat::Shape<typename T::Sub,
+                              mat::Exactly<typename T::CanonRatZero>,
+                              mat::Var<0>>>,
+        act::Return<act::Canonical<typename T::CanonRatZero>>,
+        met::Tag<"add_inverse">>;
+
+// =====================================================================
+// Ln
+// =====================================================================
+
+template <TheoryTraitsC T>
+using LnExp =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln,
+                   mat::Shape<typename T::Exp, mat::Var<0>>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"ln_exp">>;
+
+template <TheoryTraitsC T>
+using LnUndef =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln, mat::Exactly<typename T::CanonUndef>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"ln_undef">>;
+
+template <TheoryTraitsC T>
+using LnNegInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln, mat::Exactly<typename T::CanonNegInf>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"ln_neginf">>;
+
+template <TheoryTraitsC T>
+using LnPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln, mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"ln_posinf">>;
+
+template <TheoryTraitsC T>
+using LnOne =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln, mat::Exactly<typename T::CanonRatOne>>,
+        act::Return<act::Canonical<typename T::CanonRatZero>>,
+        met::Tag<"ln_one">>;
+
+template <TheoryTraitsC T>
+using LnZero =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln, mat::Exactly<typename T::CanonRatZero>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"ln_zero">>;
+
+template <TheoryTraitsC T>
+using LnRatNegative =
+    rewrite::Rule<
+        mat::Shape<typename T::Ln,
+                   mat::Satisfies<0, pred::RatNegative>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"ln_rat_negative">>;
+
+// =====================================================================
+// Exp
+// =====================================================================
+
+template <TheoryTraitsC T>
+using ExpLn =
+    rewrite::Rule<
+        mat::Shape<typename T::Exp,
+                   mat::Shape<typename T::Ln, mat::Var<0>>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"exp_ln">>;
+
+template <TheoryTraitsC T>
+using ExpUndef =
+    rewrite::Rule<
+        mat::Shape<typename T::Exp, mat::Exactly<typename T::CanonUndef>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"exp_undef">>;
+
+template <TheoryTraitsC T>
+using ExpNegInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Exp, mat::Exactly<typename T::CanonNegInf>>,
+        act::Return<act::Canonical<typename T::CanonRatZero>>,
+        met::Tag<"exp_neginf">>;
+
+template <TheoryTraitsC T>
+using ExpPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Exp, mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"exp_posinf">>;
+
+template <TheoryTraitsC T>
+using ExpZero =
+    rewrite::Rule<
+        mat::Shape<typename T::Exp, mat::Exactly<typename T::CanonRatZero>>,
+        act::Return<act::Canonical<typename T::CanonRatOne>>,
+        met::Tag<"exp_zero">>;
+
+// =====================================================================
+// Recip
+// =====================================================================
+
+template <TheoryTraitsC T>
+using RecipRecip =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip,
+                   mat::Shape<typename T::Recip, mat::Var<0>>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"recip_recip">>;
+
+template <TheoryTraitsC T>
+using RecipUndef =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip, mat::Exactly<typename T::CanonUndef>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"recip_undef">>;
+
+template <TheoryTraitsC T>
+using RecipNegInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip, mat::Exactly<typename T::CanonNegInf>>,
+        act::Return<act::Canonical<typename T::CanonRatZero>>,
+        met::Tag<"recip_neginf">>;
+
+template <TheoryTraitsC T>
+using RecipPosInf =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip, mat::Exactly<typename T::CanonPosInf>>,
+        act::Return<act::Canonical<typename T::CanonRatZero>>,
+        met::Tag<"recip_posinf">>;
+
+template <TheoryTraitsC T>
+using RecipZero =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip, mat::Exactly<typename T::CanonRatZero>>,
+        act::Return<act::Canonical<typename T::CanonUndef>>,
+        met::Tag<"recip_zero">>;
+
+template <TheoryTraitsC T>
+using RecipOne =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip, mat::Exactly<typename T::CanonRatOne>>,
+        act::Return<act::Canonical<typename T::CanonRatOne>>,
+        met::Tag<"recip_one">>;
+
+template <TheoryTraitsC T>
+using RecipNegOne =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip,
+                   mat::Satisfies<0, pred::RatEqualsLit<-1>>>,
+        act::Return<act::Ref<0>>,
+        met::Tag<"recip_neg_one">>;
+
+}  // namespace standard_rules
+}  // namespace theory::common

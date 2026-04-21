@@ -69,6 +69,15 @@ __device__ void frontier_join_kernel_impl(
     using State = typename Runtime::state_type;
     using Expr  = typename Runtime::expr_type;
 
+    // The frontier kernel is a pair-join: takes two witness arrays and
+    // combines one result from each. That is a binary-base-specific
+    // layout. Higher-arity bases need a separate frontier entry (e.g.,
+    // a triple-join kernel for ternary bases). The static_assert makes
+    // the binary assumption explicit.
+    static_assert(Basis::ARITY == 2,
+        "frontier_join_kernel_impl is binary-pair-specific; use a "
+        "basis with ARITY == 2 or implement a separate N-join kernel.");
+
     uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     uint64_t total = static_cast<uint64_t>(num_a) * num_b;
     if (tid >= total) return;
@@ -85,14 +94,19 @@ __device__ void frontier_join_kernel_impl(
     Expr stack[MAX_LEAVES + 1];
     int sp = 0;
 
+    // Arity is 2 here (enforced by static_assert above); the inner
+    // loops still use the generic pop-array form so the code stays
+    // uniform with the search/pilot kernels.
+    constexpr int K_ARITY = Basis::ARITY;
     for (uint32_t p = 0; p < witness_len_a; p++) {
         uint8_t op = __ldg(&a_bytes[p]);
         if (op < 128) {
             stack[sp++] = backend::gpu::witness_leaf_expr(op);
         } else {
-            Expr right = stack[--sp];
-            Expr left  = stack[--sp];
-            Expr result = Basis::combine(&state, left, right);
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+            Expr result = Basis::combine(&state, children);
             stack[sp++] = result;
             if (Runtime::is_undef(result)) [[unlikely]] {
                 goto degenerate;
@@ -104,9 +118,10 @@ __device__ void frontier_join_kernel_impl(
         if (op < 128) {
             stack[sp++] = backend::gpu::witness_leaf_expr(op);
         } else {
-            Expr right = stack[--sp];
-            Expr left  = stack[--sp];
-            Expr result = Basis::combine(&state, left, right);
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+            Expr result = Basis::combine(&state, children);
             stack[sp++] = result;
             if (Runtime::is_undef(result)) [[unlikely]] {
                 goto degenerate;
@@ -115,9 +130,10 @@ __device__ void frontier_join_kernel_impl(
     }
     // Final combine: stack now has (A_result, B_result), combine them.
     {
-        Expr right = stack[--sp];
-        Expr left  = stack[--sp];
-        Expr result = Basis::combine(&state, left, right);
+        Expr children[K_ARITY];
+        #pragma unroll
+        for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+        Expr result = Basis::combine(&state, children);
         stack[sp++] = result;
     }
 

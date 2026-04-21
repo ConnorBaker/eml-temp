@@ -15,6 +15,12 @@ struct EmlSearchBasis {
     using state_type = typename runtime::state_type;
     using expr_type  = typename runtime::expr_type;
 
+    // Arity of the search-basis operator. EML's `eml(x, y)` is binary,
+    // so children arrive in an `expr_type[2]`. Future ternary bases (TT)
+    // expose ARITY = 3; the rewrite-search kernel reads this constant
+    // at compile time to size its pop-and-combine helper.
+    static constexpr int ARITY = 2;
+
     enum class Leaf : uint8_t {
         ONE, VAR0, VAR1, NEGINF, NUM_LEAVES_,
     };
@@ -103,8 +109,10 @@ struct EmlSearchBasis {
     }
 
     [[nodiscard]] __forceinline__ __device__
-    static expr_type combine(state_type* s, expr_type left, expr_type right) {
-        return runtime::sub(s, runtime::exp(s, left), runtime::ln(s, right));
+    static expr_type combine(state_type* s, const expr_type* children) {
+        // eml(x, y) = exp(x) - ln(y).
+        return runtime::sub(s, runtime::exp(s, children[0]),
+                               runtime::ln(s, children[1]));
     }
 };
 
