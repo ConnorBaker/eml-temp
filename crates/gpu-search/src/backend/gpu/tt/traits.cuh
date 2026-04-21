@@ -31,6 +31,13 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
     using kinds = syntax::tt::Kinds;
     using algs  = backend::gpu::tt::Algs;
 
+    using rat_kind     = syntax::tt::Rat;
+    using undef_kind   = syntax::tt::Undef;
+    using neg_inf_kind = syntax::tt::NegInf;
+    using pos_inf_kind = syntax::tt::PosInf;
+
+    struct binary_child_pair { expr lhs; expr rhs; };
+
     [[nodiscard]] __forceinline__ __device__
     static expr undef_expr() { return theory::tt::EXPR_UNDEF; }
 
@@ -52,6 +59,19 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
     [[nodiscard]] __forceinline__ __device__
     static expr unary_child_for(const state& s, expr a) {
         return backend::gpu::tt::unary_child(s, a.template as<Op>());
+    }
+
+    template <class Op>
+    [[nodiscard]] __forceinline__ __device__
+    static binary_child_pair binary_children_for(const state& s, expr parent) {
+        auto cp = backend::gpu::tt::binary_children(s, parent.template as<Op>());
+        return { backend::gpu::tt::pool_to_expr(s, cp.lhs),
+                 backend::gpu::tt::pool_to_expr(s, cp.rhs) };
+    }
+
+    [[nodiscard]] __forceinline__ __device__
+    static int rat_value(state* s, expr e) {
+        return s->pool[e.idx()].rat();
     }
 
     template <class Alg>

@@ -36,6 +36,30 @@ struct DecisionT {
     expr_of_t<Tag>     val;
     expr_of_t<Tag>     arg2;
     SavedFrame         frame;
+
+    // Typed factories. Construct a DONE decision carrying `v`, or a
+    // TAIL carrying `x` (+ optional `y` for binary algs). The tail
+    // form looks up the Alg's index via BasisTraits; call sites
+    // write `Decision::template tail<Mul>(a, b)` rather than
+    // spelling out `alg_index_v<Mul>` at every callsite.
+    [[nodiscard]] __forceinline__ __device__
+    static DecisionT done(expr_of_t<Tag> v) {
+        DecisionT d{};
+        d.kind = DONE;
+        d.val  = v;
+        return d;
+    }
+
+    template <class Alg>
+    [[nodiscard]] __forceinline__ __device__
+    static DecisionT tail(expr_of_t<Tag> x, expr_of_t<Tag> y = {}) {
+        DecisionT d{};
+        d.kind = TAIL;
+        d.alg  = BasisTraits<Tag>::template alg_index_v<Alg>;
+        d.val  = x;
+        d.arg2 = y;
+        return d;
+    }
 };
 
 }  // namespace backend::gpu

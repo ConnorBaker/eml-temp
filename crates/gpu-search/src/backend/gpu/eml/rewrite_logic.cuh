@@ -1,19 +1,20 @@
 #pragma once
 
-// backend::gpu::eml — Decision / SavedFrame / Frame typedefs + the
-// three Decision factories (done / tail / call) consumed by the
-// framework's Lower specializations and alg entries.
+// backend::gpu::eml  — runtime-shape aliases for EML.
 //
-// The hand-coded *Case<A, B> specializations, Konts, and hand-coded
-// alg-handler logic were retired in favor of the declarative framework
-// (DESIGN step 6 / #34 / #35).
+// Decision / SavedFrame / Frame types are the per-basis instantiation
+// of the generic backend::gpu templates. kMaxSavedSlots is derived
+// from the theory's Plan set (no manual coordination: adding a plan
+// that needs a wider Saved tuple automatically widens the constant).
+//
+// `Decision::done(v)` / `Decision::template tail<Alg>(x, y)` factories
+// live on the generic DecisionT template in backend/gpu/decision.cuh;
+// they no longer need per-basis free-function wrappers here.
 
 #include <cstdint>
 
-#include "../../../syntax/eml/expr.cuh"
 #include "../../../rewrite/plan.cuh"
 #include "../decision.cuh"
-#include "alg.cuh"       // alg_index_v
 #include "traits.cuh"    // eml_tag + BasisTraits<eml_tag>
 #include "supported_shapes.cuh"  // SupportedShapes tuple — must be parseable
 
@@ -24,11 +25,6 @@ namespace backend::gpu::eml {
 // plan and returns the largest `Saved`/`CarrySaved` tuple size. A new
 // plan that exceeds the previous max automatically widens the constant;
 // removing plans tightens it. No manual coordination required.
-//
-// DESIGN §1700-1718 specifies this derivation explicitly; earlier
-// revisions hand-pinned the constant at 2 with a `<=` audit against
-// the aggregator. The audit has been replaced by the direct
-// assignment — the library aggregator IS the source of truth.
 constexpr size_t kMaxSavedSlots =
     rewrite::max_saved_slots_v<SupportedShapes>;
 
@@ -36,24 +32,5 @@ using SavedFrame = backend::gpu::SavedFrameN<eml_tag, kMaxSavedSlots>;
 using Decision   = backend::gpu::DecisionT<eml_tag, SavedFrame>;
 
 struct Frame { uint8_t kont_index; SavedFrame saved; };
-
-[[nodiscard]] __forceinline__ __device__
-Decision done(syntax::eml::Expr v) {
-    Decision d{};
-    d.kind = Decision::DONE;
-    d.val  = v;
-    return d;
-}
-
-template <class Alg>
-[[nodiscard]] __forceinline__ __device__
-Decision tail(syntax::eml::Expr x, syntax::eml::Expr y = {}) {
-    Decision d{};
-    d.kind = Decision::TAIL;
-    d.alg  = alg_index_v<Alg>;
-    d.val  = x;
-    d.arg2 = y;
-    return d;
-}
 
 }  // namespace backend::gpu::eml

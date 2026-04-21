@@ -8,6 +8,11 @@
 // basis (sub/add/mul/ln/exp/recip/init/is_undef/overflowed/undef_expr).
 // It's defined here, next to the sym_* helpers, because everything it
 // needs lives in `backend::gpu::eml`.
+//
+// `TerminalEmit<Op>` and `AlgDispatchEntry` come from generic templates
+// in `backend/gpu/alg_dispatch.cuh`; this file supplies the basis-local
+// dispatch visitors + DispatchPolicy that the generic AlgEntry calls
+// into, then wires the generic templates to EmlBackend.
 
 #include "../../../rewrite/errors.cuh"
 #include "../../../rewrite/interpret_runtime.cuh"
@@ -15,7 +20,7 @@
 #include "../../../theory/eml/seeds.cuh"
 #include "../../../theory/eml/theory.cuh"
 #include "../../../syntax/eml/dispatch.cuh"
-#include "../alg_entry.cuh"
+#include "../alg_dispatch.cuh"
 #include "../hylo.cuh"
 #include "alg.cuh"
 #include "supported_shapes.cuh"  // MUST precede rewrite_logic.cuh
@@ -25,54 +30,23 @@
 
 namespace backend::gpu::eml {
 
-// KontDispatch lives here (not in supported_shapes.cuh) because it
-// depends on `Decision` + `SavedFrame` which are defined in
-// rewrite_logic.cuh, which in turn derives `kMaxSavedSlots` from
-// supported_shapes.cuh's tuple — the ordering above keeps the
-// dependency chain acyclic.
-struct KontDispatch {
-    [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::eml::State* s, uint8_t idx,
-                        syntax::eml::Expr result, const SavedFrame& frame) {
-        return backend::gpu::detail::kont_dispatch_impl<
-            eml_tag, 0, AllKonts, Algs, Decision, SavedFrame>::run(s, idx, result, frame);
-    }
-};
-
-// TerminalEmit<Op>: fallback used when no declarative rule fires. Per
-// DESIGN step 6 (retire hand-coded Cases), the fallback is a direct
-// intern_for<Op>(s, children...) — every simplification is now a
-// declarative theory rule, so the only residual work at Terminal time
-// is "intern the node as written." If a framework rule is missing
-// for some (Op, Ks...) combination that previously had hand-coded
-// special logic, this path will produce a wrong canonical form
-// (intern the Build node rather than the simplified value).
-template <class Op>
-struct TerminalEmit {
-    template <class A>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::eml::State* s, const ChildExprs<A>& cs) {
-        return done(backend::gpu::eml::intern_unary<Op>(s, cs[0].idx()));
-    }
-
-    template <class A, class B>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::eml::State* s, const ChildExprs<A, B>& cs) {
-        return done(backend::gpu::eml::intern_binary<Op>(s, cs[0], cs[1]));
-    }
-};
+// Forward declare the DispatchPolicy so EmlBackend can point its
+// `dispatch_policy` alias at it before the detail_dispatch visitors
+// (which need EmlBackend complete) are defined.
+struct EmlDispatchPolicy;
 
 struct EmlBackend {
     // Per-basis markers exposed to generic templates that need to
-    // know "which basis am I lowering for?" — generic Lower reads
-    // Tag / AlgsTuple / SavedFrame / AllKonts through these to stay
-    // basis-neutral at the body level.
+    // know "which basis am I lowering for?" — generic Lower /
+    // TerminalEmit / AlgDispatch read these through member aliases
+    // to stay basis-neutral.
     using tag             = eml_tag;
     using state_t         = backend::gpu::eml::State;
     using decision_t      = Decision;
     using saved_frame_t   = SavedFrame;
     using algs_tuple      = backend::gpu::eml::Algs;
     using all_konts_tuple = backend::gpu::eml::AllKonts;
+    using dispatch_policy = EmlDispatchPolicy;
     using SupportedShapes = backend::gpu::eml::SupportedShapes;
 
     template <class... Ks> using child_exprs_t = ChildExprs<Ks...>;
@@ -91,8 +65,13 @@ struct EmlBackend {
     using Lower = backend::gpu::eml::Lower<ShapeTag>;
 
     template <class Op>
-    using TerminalEmit = backend::gpu::eml::TerminalEmit<Op>;
+    using TerminalEmit = backend::gpu::TerminalEmit<EmlBackend, Op>;
 };
+
+// KontDispatch is the generic kont-index walker wired to EmlBackend.
+// Defined after EmlBackend so the generic's member-alias expansion has
+// a complete Backend type to consult.
+using KontDispatch = backend::gpu::KontDispatch<EmlBackend>;
 
 // ---------- Per-(Op, ChildKinds) dispatch via InterpretForRuntime ----------
 
@@ -105,7 +84,7 @@ Decision bin_dispatch(backend::gpu::eml::State* s, syntax::eml::Expr a, syntax::
     using Entry = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory, Op, A, B>;
     Decision out{};
     if (Entry::try_fire(s, cs, out)) return out;
-    return TerminalEmit<Op>::run(s, cs);
+    return EmlBackend::template TerminalEmit<Op>::run(s, cs);
 }
 
 template <class Op, class A>
@@ -115,7 +94,7 @@ Decision un_dispatch(backend::gpu::eml::State* s, syntax::eml::Expr a) {
     using Entry = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory, Op, A>;
     Decision out{};
     if (Entry::try_fire(s, cs, out)) return out;
-    return TerminalEmit<Op>::run(s, cs);
+    return EmlBackend::template TerminalEmit<Op>::run(s, cs);
 }
 
 // Visitor that materializes A (and B) at compile time, then dispatches.
@@ -179,20 +158,19 @@ Decision dispatch_prebuilt_binary(backend::gpu::eml::State* s, syntax::eml::Expr
 
 }  // namespace detail_dispatch
 
-// ---------- Replacement alg handlers that drive InterpretForRuntime ----------
+// ---------- EmlDispatchPolicy ----------
 //
 // The generic `backend::gpu::AlgEntry<Tag, Op, DispatchPolicy>`
 // (backend/gpu/alg_entry.cuh) encapsulates the prebuilt vs operand-form
 // fork and the arity-based dispatch skeleton. EML supplies the
 // `DispatchPolicy` struct below, which wraps `visit_expr` + the basis-
 // local `detail_dispatch::DispatchBinOp<Op>` / `DispatchUnOp<Op>` /
-// `dispatch_prebuilt_binary<Op>`. `AlgEntry<Op>` is then an alias for
-// the generic template keyed on `eml_tag` + this policy.
+// `dispatch_prebuilt_binary<Op>`.
 //
 // The generic layer knows nothing about `visit_expr` or the dispatch
 // visitors; it calls through the policy, which reaches into EML's
 // dispatch namespace. TT's backend layer will define its own
-// `TtDispatchPolicy` + `AlgEntry<Op>` alias the same way.
+// `TtDispatchPolicy` the same way and wire it through a mirror TtBackend.
 
 struct EmlDispatchPolicy {
     using Decision = backend::gpu::eml::Decision;
@@ -219,16 +197,6 @@ struct EmlDispatchPolicy {
     }
 };
 
-template <class Op>
-using AlgEntry = backend::gpu::AlgEntry<eml_tag, Op, EmlDispatchPolicy>;
-
-// With Alg tags collapsed to syntax Kinds (backend/gpu/eml/alg.cuh),
-// entry_handler_for<Op> is just an alias to AlgEntry<Op> — no
-// specialization chain needed. The generic `all_have_handlers`-style
-// audit is unnecessary because there's no way for entry_handler_for<Op>
-// to be ill-formed: it's a single alias template.
-template <class Op> using entry_handler_for = AlgEntry<Op>;
-
 // Every entry in Algs is a syntax Kind by construction (Algs = tuple
 // of syntax Kinds per alg.cuh). Document the invariant with one
 // concept check rather than six.
@@ -240,26 +208,11 @@ static_assert((syntax::eml::Kind<syntax::eml::Mul>
             && syntax::eml::Kind<syntax::eml::Exp>),
     "Every Op in Algs must satisfy the syntax::eml::Kind concept.");
 
-struct AlgDispatchEntry {
-    template <class Head, class... Tail>
-    [[nodiscard]] __forceinline__ __device__
-    static Decision impl(backend::gpu::eml::State* s, uint8_t a,
-                         syntax::eml::Expr x, syntax::eml::Expr y, bool prebuilt,
-                         std::tuple<Head, Tail...>) {
-        if (a == alg_index_v<Head>)
-            return entry_handler_for<Head>::apply(s, x, y, prebuilt);
-        if constexpr (sizeof...(Tail) > 0)
-            return impl(s, a, x, y, prebuilt, std::tuple<Tail...>{});
-        __builtin_unreachable();
-    }
-
-    [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::eml::State* s, uint8_t a,
-                        syntax::eml::Expr x, syntax::eml::Expr y,
-                        bool prebuilt = false) {
-        return impl(s, a, x, y, prebuilt, Algs{});
-    }
-};
+// AlgDispatchEntry walks Algs, finds the handler by index, and invokes
+// it. The generic `backend::gpu::AlgDispatch<Backend>` does the walk;
+// EmlBackend supplies the Algs tuple, Decision, state_t, and
+// dispatch_policy it needs.
+using AlgDispatchEntry = backend::gpu::AlgDispatch<EmlBackend>;
 
 // ---------- sym_* helpers ----------
 // sym_mul/sub/add/recip go through hylo + AlgDispatchEntry; sym_ln/exp

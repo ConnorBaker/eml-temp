@@ -36,6 +36,23 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
     using kinds = syntax::eml::Kinds;
     using algs  = backend::gpu::eml::Algs;
 
+    // Semantic kind tags the generic match-evaluator uses to implement
+    // basis-independent predicates (IsRat, IsUndef, IsFinite,
+    // IsInfinite). Every basis must name its Rat + special-value
+    // kinds so the generic `eval_on_expr<Tag, Pred>` specializations
+    // compile without naming EML-specific symbols.
+    using rat_kind     = syntax::eml::Rat;
+    using undef_kind   = syntax::eml::Undef;
+    using neg_inf_kind = syntax::eml::NegInf;
+    using pos_inf_kind = syntax::eml::PosInf;
+
+    // Pair-of-Expr returned by `binary_children_for<Op>`. A small
+    // basis-local struct so the generic walker doesn't need to know
+    // the basis's pool-index type. Both EML and TT return `{lhs, rhs}`
+    // as already-lifted Expr handles; the generic Shape walker reads
+    // `.lhs` / `.rhs` without further translation.
+    struct binary_child_pair { expr lhs; expr rhs; };
+
     [[nodiscard]] __forceinline__ __device__
     static expr undef_expr() { return theory::eml::EXPR_UNDEF; }
 
@@ -60,6 +77,24 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
     [[nodiscard]] __forceinline__ __device__
     static expr unary_child_for(const state& s, expr a) {
         return backend::gpu::eml::unary_child(s, a.template as<Op>());
+    }
+
+    // For binary Op only: decode both children of a pre-built Op node
+    // into Expr handles. Used by the generic Shape<Op, P0, P1> walker.
+    template <class Op>
+    [[nodiscard]] __forceinline__ __device__
+    static binary_child_pair binary_children_for(const state& s, expr parent) {
+        auto cp = backend::gpu::eml::binary_children(s, parent.template as<Op>());
+        return { backend::gpu::eml::pool_to_expr(s, cp.lhs),
+                 backend::gpu::eml::pool_to_expr(s, cp.rhs) };
+    }
+
+    // Rat-value accessor. Caller guarantees `e` holds a Rat node;
+    // generic predicate specializations gate on `disc == disc_v<rat_kind>`
+    // before calling.
+    [[nodiscard]] __forceinline__ __device__
+    static int rat_value(state* s, expr e) {
+        return s->pool[e.idx()].rat();
     }
 
     template <class Alg>
