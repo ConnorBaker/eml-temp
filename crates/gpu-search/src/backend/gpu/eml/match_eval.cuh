@@ -24,26 +24,20 @@
 #include "../../../syntax/eml/kinds.cuh"
 #include "../../../syntax/eml/expr.cuh"
 #include "../../../flat_pool_machine.cuh"
+#include "../bindings.cuh"
+#include "traits.cuh"
 
 namespace backend::gpu::eml {
 
-// ChildExprs and Bindings aggregates.
-
+// ChildExprs and Bindings aggregates. Thin aliases for the generic
+// tag-parameterized forms in `backend::gpu::bindings.cuh`. EML call
+// sites reference `ChildExprs<Ks...>` / `Bindings<N>` unqualified;
+// these aliases bake in `eml_tag` so the generic templates resolve
+// to EML's Expr type.
 template <class... ChildKinds>
-struct ChildExprs {
-    syntax::eml::Expr values[sizeof...(ChildKinds)];
-    __device__ syntax::eml::Expr& operator[](size_t i)       { return values[i]; }
-    __device__ syntax::eml::Expr  operator[](size_t i) const { return values[i]; }
-};
-
+using ChildExprs = backend::gpu::ChildExprs<eml_tag, ChildKinds...>;
 template <size_t N>
-struct Bindings {
-    syntax::eml::Expr values[(N == 0) ? 1 : N];
-    uint32_t seen = 0;    // bitmask: bit i set iff values[i] has been bound
-    bool valid = true;    // false iff a non-linear re-binding disagreed
-    __device__ syntax::eml::Expr& operator[](size_t i)       { return values[i]; }
-    __device__ syntax::eml::Expr  operator[](size_t i) const { return values[i]; }
-};
+using Bindings = backend::gpu::Bindings<eml_tag, N>;
 
 // ---------- MatchAppliesAt: compile-time kind compatibility ----------
 
