@@ -19,6 +19,7 @@
 // memory layouts are identical.
 
 #include <cstdint>
+#include <type_traits>
 
 #include "kind_traits.cuh"
 
@@ -101,13 +102,20 @@ public:
     [[nodiscard]] __forceinline__ constexpr uint8_t c1()   const { return _c1; }
     [[nodiscard]] __forceinline__ constexpr uint8_t c2()   const { return _c2; }
     [[nodiscard]] __forceinline__ constexpr int8_t  rat()  const { return static_cast<int8_t>(_c1); }
-    // operator== compares fields individually (not the _bits union
-    // member) so it's usable in constant expressions. Reading the
-    // inactive `_bits` member in a constexpr context is UB under
-    // strict constexpr rules; field comparison preserves runtime
-    // equality semantics without tripping them.
+    // operator==: runtime path uses the `_bits` uint32_t compare (one
+    // 32-bit load + one compare); constexpr path compares fields
+    // individually because reading an inactive union member is UB
+    // under strict constexpr rules. `std::is_constant_evaluated()`
+    // picks the right branch at instantiation. A prior naive fix
+    // used only the field-wise form and regressed NCU duration from
+    // ~77ms to ~107ms on the K=17 mul search kernel (NVCC didn't
+    // fold the three byte compares into a single wide load); the
+    // bifurcated form restores the original codegen.
     [[nodiscard]] __forceinline__ constexpr bool operator==(Node o) const {
-        return _disc == o._disc && _c1 == o._c1 && _c2 == o._c2;
+        if (std::is_constant_evaluated()) {
+            return _disc == o._disc && _c1 == o._c1 && _c2 == o._c2;
+        }
+        return _bits == o._bits;
     }
 
     [[nodiscard]] __forceinline__ constexpr BasicExpr<Kinds> to_expr(uint8_t idx) const {
