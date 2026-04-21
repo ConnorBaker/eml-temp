@@ -17,9 +17,11 @@ redesign.
 
 ## Constraints
 
-- **Single basis per binary.** We compile one kernel per basis;
-  coexistence of multiple bases in one translation unit is not a
-  goal.
+- **Single basis per binary.** We compile one kernel per basis. EML
+  has a full kernel + backend today; the TT basis (ternary T operator)
+  lives at the rewrite-library level with its own theory and audits,
+  pending a follow-up pass that lands a GPU backend for ternary search.
+  Coexistence of multiple bases in one translation unit is not a goal.
 - **Compile-time erasure.** All abstraction machinery resolves at
   template instantiation time. The generated PTX matches — within
   inliner noise — what a hand-written specialized kernel would
@@ -2127,6 +2129,32 @@ Items named in the design but not implemented today:
   and `supported_shapes.cuh`'s `SyntheticBothDeep` static_assert
   for the routing proof.
 
+- **TT GPU backend and ternary search kernel**. The TT theory
+  (`syntax/tt/`, `theory/tt/`) exists at the rewrite-library level
+  with every library-side audit passing. A GPU backend + kernel
+  for T-basis search requires (a) a `rewrite::ternary_t` arity tag
+  + `intern_ternary<Op>` pool helper, (b) a ternary `AlgEntry<Op>`
+  dispatch path in a new `backend/gpu/tt/` layer, (c) a
+  Fuss-Catalan ternary-tree enumerator alongside `bytecode.rs`'s
+  binary-Catalan one, (d) a new `kernel_tt.cu` entry point +
+  `tt_search_basis.cuh` (Combine, Target dispatch), and (e) wiring
+  a `--base tt` option in `tree-search`. Today TT also holds off
+  on the CallTree-shaped identities (e.g., `ln_div` homomorphism
+  `Sub(Ln(a), Ln(b)) → Ln(Mul(a, Recip(b)))`) that EML uses to
+  cross the Ln-homomorphism boundary — those need backend-side
+  `canonical_plan` specs, which this follow-up would land.
+
+- **Shared `standard_ops` layer**. EML and TT independently author
+  rule sets whose structure parallels closely (undef-propagation,
+  infinity arithmetic, `mul_identity`, `mul_absorber`, `recip_recip`,
+  `exp_zero`, `ln_one`, etc.). A follow-up can extract a
+  `theory::common::standard_rules::` layer parameterized over
+  `(Op, Theory)` that both theories import, leaving only the
+  basis-specific extras inline. The structure is tractable today
+  because both theories use distinct kind types (`syntax::eml::Mul`
+  vs `syntax::tt::Mul`) — the shared template can accept either via
+  its `Op` parameter.
+
 Several concerns previously tracked here are now enforced
 structurally and need no separate follow-up:
 
@@ -2301,6 +2329,28 @@ through interned `Expr` handles.
 | `plan_properties.cuh` | `rewrite::plan::has_unwrap_rule<Op>` specializations (currently `<Recip>` only) |
 | `audits.cuh` | Theory-side `static_assert` audit block + classification pins + NormalizeProgram idempotence probes + `InterpretForStatic` scaffold probes |
 
+### Theory (`theory/tt/`) — TT basis (ternary T)
+
+The TT basis supports the ternary search operator
+`T(x, y, z) = exp(x) · ln(z) · recip(ln(x)) · recip(exp(y))`. The
+canonical-form alphabet is a parallel of EML's (Mul, Sub, Add, Ln,
+Exp, Recip) — T itself is the search atom, not a canonical-form kind.
+This sub-tree exists at the rewrite-library level; a GPU backend +
+ternary search kernel is deferred (see Part VIII "Remaining work").
+
+| File | Role |
+| --- | --- |
+| `seeds.cuh` | Parallel to `theory/eml/seeds.cuh`, plus `CanonVar2` (T is 3-variable) |
+| `domains.cuh` | Same `HasUndef` / `FiniteDomain` / `HasOneInfinite` family, on `syntax::tt::*` kinds |
+| `theory.cuh` | `TtTheory` + `ProgramFor<Op>` for each canonical-form op. Rules restricted to flat shapes (no CallTree) so the library-level audits pass without a GPU backend |
+| `compute_properties.cuh` | `theory_properties_of<Prim>` on TT seeds |
+| `plan_properties.cuh` | `has_unwrap_rule<syntax::tt::Recip>` |
+| `audits.cuh` | Library-level audit block: TheoryExhaustiveFor, NoConflictingRules, NegationEncodingConsistent, Commutative/AbelianGroup/DistinctIdentityAbsorber, NoCircularHomomorphisms, MeasureConsistency, AllRulesNamed, RuleNamedUnique, NoUnclassifiedRules (+ allow-list for `tt_sub_zero_sub_zero_x`), AllowListMembersExist, BuildArityConsistent, UnwrapRuleConsistent, EveryClassificationHasMeasure, per-op NormalizeProgram idempotence. Backend-side audits (BackendCoversTheory, NoDuplicateShapes, PlanSavedCanonicalFreeness, PlanInternBoundByOpArity, UnwrapRulePlanSafety) are deferred until a TT backend exists. |
+
+Compilation of TT's audit block is verified by `tests/tt_theory_audits.rs`,
+which nvcc-compiles `tests/tt_theory_audits/driver.cu` to PTX and
+asserts every `static_assert` passes.
+
 ### Syntax (`syntax/`)
 
 | File | Role |
@@ -2310,6 +2360,10 @@ through interned `Expr` handles.
 | `eml/expr.cuh` | Runtime `Expr` / `Id<K>` / `Node` handles |
 | `eml/arity.cuh` | `rewrite::ArityOf<Op>` / `KindsAllowed<Op>` specializations |
 | `eml/dispatch.cuh` | `visit_expr` kind-visitor (compile-time exhaustiveness checked) |
+| `tt/kinds.cuh` | TT kind tags (parallel to EML, adds `Var2`) + `Kinds` tuple + priority table |
+| `tt/expr.cuh` | TT runtime `Expr` / `Id<K>` / `Node` handles (parallel to EML's) |
+| `tt/arity.cuh` | `rewrite::ArityOf` / `KindsAllowed` / `IsCommutative` specializations for TT's ops |
+| `tt/dispatch.cuh` | `visit_expr` kind-visitor over `syntax::tt::Kinds` |
 
 ### Kernel TUs + shared runtime
 
@@ -2335,6 +2389,8 @@ through interned `Expr` handles.
 | `tests/kernel_hash_crosscheck.rs` | GPU vs CPU 128-bit FNV-1a fingerprint cross-check |
 | `tests/rule_tracing_e2e.rs` | Rebuilds with `--features rule-tracing`, exercises rule-firing printf pipeline |
 | `tests/ptx_invariants.rs` | Inspects compiled PTX blobs (no GPU required) |
+| `tests/renderer_witness.rs` + `tests/renderer_witness/` | nvcc-compiles a host driver that exercises MeasureReport / CostReport at runtime; greps stdout for expected substrings |
+| `tests/tt_theory_audits.rs` + `tests/tt_theory_audits/` | nvcc-compiles TT's audit block standalone (TT has no kernel TU yet); verifies library-level TT theory compiles cleanly |
 
 ### Build
 
