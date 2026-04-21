@@ -33,6 +33,12 @@
 #include <tuple>
 #include <type_traits>
 
+// plan.cuh references `rewrite::shapes::CallTree<Plan>` in
+// `saved_size_if_calltree` / `stages_if_calltree` (toward the bottom of
+// this file). Require shape.cuh explicitly so any include chain that
+// routes through plan.cuh has `rewrite::shapes` in scope.
+#include "shape.cuh"
+
 #include "expr.cuh"
 
 namespace rewrite::plan {

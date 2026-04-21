@@ -3,24 +3,19 @@
 // theory::eml  — canonical seed declarations. Each seed names a fixed
 // pool slot and the Node it is initialized to. `CANONICAL_NODES` is the
 // array `init_state` copies into every thread's pool.
+//
+// The generic `CanonicalSeed<Kinds, K, idx, c1, c2>` template +
+// `canonical_seed_is_consistent` audit live in
+// `theory/common/canonical_seed.cuh`; this file binds them to EML's
+// Kinds universe and emits the basis-specific seed list.
 
 #include "../../syntax/eml/expr.cuh"
+#include "../common/canonical_seed.cuh"
 
 namespace theory::eml {
 
 template <syntax::eml::Kind K, uint8_t Index, int8_t C1 = 0, uint8_t C2 = 0>
-struct CanonicalSeed {
-    using kind = K;
-    static constexpr uint8_t idx = Index;
-
-    [[nodiscard]] __forceinline__ static constexpr syntax::eml::Node node() {
-        return {syntax::eml::disc_v<K>, C1, C2};
-    }
-
-    [[nodiscard]] __forceinline__ static constexpr syntax::eml::Expr expr() {
-        return syntax::eml::Id<K>(idx).erase();
-    }
-};
+using CanonicalSeed = theory::common::CanonicalSeed<syntax::eml::Kinds, K, Index, C1, C2>;
 
 using CanonUndef   = CanonicalSeed<syntax::eml::Undef,  0>;
 using CanonRatZero = CanonicalSeed<syntax::eml::Rat,    1, 0, 0>;
@@ -60,26 +55,26 @@ static constexpr __device__ syntax::eml::Expr EXPR_POSINF   = CanonPosInf::expr(
 static constexpr __device__ syntax::eml::Expr EXPR_VAR0     = CanonVar0::expr();
 static constexpr __device__ syntax::eml::Expr EXPR_VAR1     = CanonVar1::expr();
 
-template <class Canon>
-consteval bool canonical_seed_is_consistent() {
-    using K = typename Canon::kind;
-    constexpr syntax::eml::Node seeded = Canon::node();
-    constexpr syntax::eml::Node stored = CANONICAL_NODES[Canon::idx];
-    constexpr syntax::eml::Expr expr = Canon::expr();
+// Self-consistency (library): seed's node disc matches Kind's position
+// in Kinds, and expr agrees on (disc, idx). `canonical_seed_self_consistent`
+// lives in theory/common/canonical_seed.cuh.
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonUndef>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonRatZero>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonRatOne>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonNegInf>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonPosInf>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonVar0>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::eml::Kinds, CanonVar1>());
 
-    return stored.disc() == seeded.disc()
-        && stored.c1() == seeded.c1()
-        && stored.c2() == seeded.c2()
-        && expr.idx() == Canon::idx
-        && expr.disc() == syntax::eml::disc_v<K>;
-}
-
-static_assert(canonical_seed_is_consistent<CanonUndef>());
-static_assert(canonical_seed_is_consistent<CanonRatZero>());
-static_assert(canonical_seed_is_consistent<CanonRatOne>());
-static_assert(canonical_seed_is_consistent<CanonNegInf>());
-static_assert(canonical_seed_is_consistent<CanonPosInf>());
-static_assert(canonical_seed_is_consistent<CanonVar0>());
-static_assert(canonical_seed_is_consistent<CanonVar1>());
+// Array-consistency: CANONICAL_NODES[Canon::idx] matches the declared
+// node() for each seed. Can't be generic because CANONICAL_NODES is a
+// namespace-scope constexpr, not a template parameter.
+static_assert(CANONICAL_NODES[CanonUndef::idx]   == CanonUndef::node());
+static_assert(CANONICAL_NODES[CanonRatZero::idx] == CanonRatZero::node());
+static_assert(CANONICAL_NODES[CanonRatOne::idx]  == CanonRatOne::node());
+static_assert(CANONICAL_NODES[CanonNegInf::idx]  == CanonNegInf::node());
+static_assert(CANONICAL_NODES[CanonPosInf::idx]  == CanonPosInf::node());
+static_assert(CANONICAL_NODES[CanonVar0::idx]    == CanonVar0::node());
+static_assert(CANONICAL_NODES[CanonVar1::idx]    == CanonVar1::node());
 
 }  // namespace theory::eml

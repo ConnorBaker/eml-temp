@@ -101,7 +101,14 @@ public:
     [[nodiscard]] __forceinline__ constexpr uint8_t c1()   const { return _c1; }
     [[nodiscard]] __forceinline__ constexpr uint8_t c2()   const { return _c2; }
     [[nodiscard]] __forceinline__ constexpr int8_t  rat()  const { return static_cast<int8_t>(_c1); }
-    [[nodiscard]] __forceinline__ constexpr bool operator==(Node o) const { return _bits == o._bits; }
+    // operator== compares fields individually (not the _bits union
+    // member) so it's usable in constant expressions. Reading the
+    // inactive `_bits` member in a constexpr context is UB under
+    // strict constexpr rules; field comparison preserves runtime
+    // equality semantics without tripping them.
+    [[nodiscard]] __forceinline__ constexpr bool operator==(Node o) const {
+        return _disc == o._disc && _c1 == o._c1 && _c2 == o._c2;
+    }
 
     [[nodiscard]] __forceinline__ constexpr BasicExpr<Kinds> to_expr(uint8_t idx) const {
         return BasicExpr<Kinds>::_from_raw(_disc, idx);

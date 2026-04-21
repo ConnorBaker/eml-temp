@@ -3,27 +3,20 @@
 // theory::tt  — canonical seed declarations for the TT basis.
 //
 // Mirror of theory::eml::seeds plus CanonVar2. Each seed names a fixed
-// pool slot and the Node it initializes. If a GPU backend for TT is
-// added, `CANONICAL_NODES` is the array `init_state` copies into every
-// thread's pool.
+// pool slot and the Node it initializes. `CANONICAL_NODES` is the
+// array a TT backend's `init_state` copies into every thread's pool.
+//
+// The generic `CanonicalSeed<Kinds, K, idx, c1, c2>` template +
+// `canonical_seed_is_consistent` audit live in
+// `theory/common/canonical_seed.cuh`.
 
 #include "../../syntax/tt/expr.cuh"
+#include "../common/canonical_seed.cuh"
 
 namespace theory::tt {
 
 template <syntax::tt::Kind K, uint8_t Index, int8_t C1 = 0, uint8_t C2 = 0>
-struct CanonicalSeed {
-    using kind = K;
-    static constexpr uint8_t idx = Index;
-
-    [[nodiscard]] __forceinline__ static constexpr syntax::tt::Node node() {
-        return {syntax::tt::disc_v<K>, C1, C2};
-    }
-
-    [[nodiscard]] __forceinline__ static constexpr syntax::tt::Expr expr() {
-        return syntax::tt::Id<K>(idx).erase();
-    }
-};
+using CanonicalSeed = theory::common::CanonicalSeed<syntax::tt::Kinds, K, Index, C1, C2>;
 
 using CanonUndef   = CanonicalSeed<syntax::tt::Undef,  0>;
 using CanonRatZero = CanonicalSeed<syntax::tt::Rat,    1, 0, 0>;
@@ -61,27 +54,22 @@ static constexpr syntax::tt::Expr EXPR_VAR0     = CanonVar0::expr();
 static constexpr syntax::tt::Expr EXPR_VAR1     = CanonVar1::expr();
 static constexpr syntax::tt::Expr EXPR_VAR2     = CanonVar2::expr();
 
-template <class Canon>
-consteval bool canonical_seed_is_consistent() {
-    using K = typename Canon::kind;
-    constexpr syntax::tt::Node seeded = Canon::node();
-    constexpr syntax::tt::Node stored = CANONICAL_NODES[Canon::idx];
-    constexpr syntax::tt::Expr expr = Canon::expr();
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonUndef>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonRatZero>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonRatOne>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonNegInf>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonPosInf>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonVar0>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonVar1>());
+static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonVar2>());
 
-    return stored.disc() == seeded.disc()
-        && stored.c1() == seeded.c1()
-        && stored.c2() == seeded.c2()
-        && expr.idx() == Canon::idx
-        && expr.disc() == syntax::tt::disc_v<K>;
-}
-
-static_assert(canonical_seed_is_consistent<CanonUndef>());
-static_assert(canonical_seed_is_consistent<CanonRatZero>());
-static_assert(canonical_seed_is_consistent<CanonRatOne>());
-static_assert(canonical_seed_is_consistent<CanonNegInf>());
-static_assert(canonical_seed_is_consistent<CanonPosInf>());
-static_assert(canonical_seed_is_consistent<CanonVar0>());
-static_assert(canonical_seed_is_consistent<CanonVar1>());
-static_assert(canonical_seed_is_consistent<CanonVar2>());
+static_assert(CANONICAL_NODES[CanonUndef::idx]   == CanonUndef::node());
+static_assert(CANONICAL_NODES[CanonRatZero::idx] == CanonRatZero::node());
+static_assert(CANONICAL_NODES[CanonRatOne::idx]  == CanonRatOne::node());
+static_assert(CANONICAL_NODES[CanonNegInf::idx]  == CanonNegInf::node());
+static_assert(CANONICAL_NODES[CanonPosInf::idx]  == CanonPosInf::node());
+static_assert(CANONICAL_NODES[CanonVar0::idx]    == CanonVar0::node());
+static_assert(CANONICAL_NODES[CanonVar1::idx]    == CanonVar1::node());
+static_assert(CANONICAL_NODES[CanonVar2::idx]    == CanonVar2::node());
 
 }  // namespace theory::tt
