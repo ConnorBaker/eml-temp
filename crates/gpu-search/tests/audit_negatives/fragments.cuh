@@ -1091,7 +1091,7 @@ namespace audit_neg_has_unwrap_rule_plan_safety {
         rewrite::expr::Build<syntax::eml::Recip,
             rewrite::expr::Build<syntax::eml::Ln, rewrite::expr::Ref<1>>>>;
 
-    using _plan = typename backend::gpu::eml::derive::build_to_plan<
+    using _plan = typename rewrite::plan::derive::build_to_plan<
         SyntheticRightDeepUnwrap>::type;
     static_assert(std::is_same_v<_plan, void>,
         "Expected failure — right-deep plan with Recip as op2_outer "
