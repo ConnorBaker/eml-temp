@@ -6,7 +6,9 @@
 
 #include <cstdint>
 #include <tuple>
+#include <utility>
 
+#include "../../../syntax/tt/dispatch.cuh"
 #include "../../../syntax/tt/expr.cuh"
 #include "../../../syntax/tt/kinds.cuh"
 #include "../../../theory/tt/seeds.cuh"
@@ -72,6 +74,22 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
     [[nodiscard]] __forceinline__ __device__
     static int rat_value(state* s, expr e) {
         return s->pool[e.idx()].rat();
+    }
+
+    template <class K>
+    using id_of = syntax::tt::Id<K>;
+
+    template <class Visitor>
+    [[nodiscard]] __forceinline__ __device__
+    static decltype(auto) visit_expr(expr e, Visitor&& v) {
+        return syntax::tt::visit_expr(e, std::forward<Visitor>(v));
+    }
+
+    [[nodiscard]] __forceinline__ __device__
+    static binary_child_pair decode_prebuilt_children(const state& s, expr parent) {
+        syntax::tt::Node n = s.pool[parent.idx()];
+        return { backend::gpu::tt::pool_to_expr(s, n.c1()),
+                 backend::gpu::tt::pool_to_expr(s, n.c2()) };
     }
 
     template <class Alg>

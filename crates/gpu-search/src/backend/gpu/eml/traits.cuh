@@ -8,8 +8,10 @@
 
 #include <cstdint>
 #include <tuple>
+#include <utility>
 
 #include "../../../flat_pool_machine.cuh"       // backend::gpu::eml::State, intern_for, init_state, witness_leaf_expr
+#include "../../../syntax/eml/dispatch.cuh"     // visit_expr, Id<K>
 #include "../../../syntax/eml/expr.cuh"
 #include "../../../syntax/eml/kinds.cuh"
 #include "../../../theory/eml/seeds.cuh"        // EXPR_UNDEF
@@ -95,6 +97,34 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
     [[nodiscard]] __forceinline__ __device__
     static int rat_value(state* s, expr e) {
         return s->pool[e.idx()].rat();
+    }
+
+    // `Id<K>` alias so generic dispatch visitors name the typed
+    // handle without syntax-specific imports. Both bases' Id<K>
+    // expose `using kind = K;` and `.erase()`, so deductive visitor
+    // signatures can extract K via `IdType::kind`.
+    template <class K>
+    using id_of = syntax::eml::Id<K>;
+
+    // Typed kind-dispatch: forwards to the basis's syntax::visit_expr.
+    // The library's dispatch visitors (backend/gpu/dispatch_common.cuh)
+    // call through this method instead of naming syntax::eml directly.
+    template <class Visitor>
+    [[nodiscard]] __forceinline__ __device__
+    static decltype(auto) visit_expr(expr e, Visitor&& v) {
+        return syntax::eml::visit_expr(e, std::forward<Visitor>(v));
+    }
+
+    // Decode a pre-built binary Op node to (lhs, rhs) Expr handles
+    // given only the parent Expr's dynamic disc. Mirrors
+    // `binary_children_for<Op>` but without the compile-time Op dep
+    // — `dispatch_prebuilt_binary` uses this to fetch children from
+    // the raw pool node before re-dispatching on the lhs's kind.
+    [[nodiscard]] __forceinline__ __device__
+    static binary_child_pair decode_prebuilt_children(const state& s, expr parent) {
+        syntax::eml::Node n = s.pool[parent.idx()];
+        return { backend::gpu::eml::pool_to_expr(s, n.c1()),
+                 backend::gpu::eml::pool_to_expr(s, n.c2()) };
     }
 
     template <class Alg>
