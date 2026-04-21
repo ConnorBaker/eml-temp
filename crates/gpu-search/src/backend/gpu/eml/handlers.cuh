@@ -31,10 +31,10 @@ namespace backend::gpu::eml {
 // dependency chain acyclic.
 struct KontDispatch {
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, uint8_t idx,
+    static Decision run(backend::gpu::eml::State* s, uint8_t idx,
                         syntax::eml::Expr result, const SavedFrame& frame) {
         return backend::gpu::detail::kont_dispatch_impl<
-            0, AllKonts, Decision, SavedFrame>::run(s, idx, result, frame);
+            0, AllKonts, Algs, Decision, SavedFrame>::run(s, idx, result, frame);
     }
 };
 
@@ -50,19 +50,19 @@ template <class Op>
 struct TerminalEmit {
     template <class A>
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, const ChildExprs<A>& cs) {
-        return done(backend::gpu::intern_unary<Op>(s, cs[0].idx()));
+    static Decision run(backend::gpu::eml::State* s, const ChildExprs<A>& cs) {
+        return done(backend::gpu::eml::intern_unary<Op>(s, cs[0].idx()));
     }
 
     template <class A, class B>
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, const ChildExprs<A, B>& cs) {
-        return done(backend::gpu::intern_binary<Op>(s, cs[0], cs[1]));
+    static Decision run(backend::gpu::eml::State* s, const ChildExprs<A, B>& cs) {
+        return done(backend::gpu::eml::intern_binary<Op>(s, cs[0], cs[1]));
     }
 };
 
 struct EmlBackend {
-    using state_t    = backend::gpu::State;
+    using state_t    = backend::gpu::eml::State;
     using decision_t = Decision;
     template <class... Ks> using child_exprs_t = ChildExprs<Ks...>;
     template <size_t N>    using bindings_t    = Bindings<N>;
@@ -91,7 +91,7 @@ namespace detail_dispatch {
 
 template <class Op, class A, class B>
 [[nodiscard]] __forceinline__ __device__
-Decision bin_dispatch(backend::gpu::State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
+Decision bin_dispatch(backend::gpu::eml::State* s, syntax::eml::Expr a, syntax::eml::Expr b) {
     ChildExprs<A, B> cs{a, b};
     using Entry = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory, Op, A, B>;
     Decision out{};
@@ -101,7 +101,7 @@ Decision bin_dispatch(backend::gpu::State* s, syntax::eml::Expr a, syntax::eml::
 
 template <class Op, class A>
 [[nodiscard]] __forceinline__ __device__
-Decision un_dispatch(backend::gpu::State* s, syntax::eml::Expr a) {
+Decision un_dispatch(backend::gpu::eml::State* s, syntax::eml::Expr a) {
     ChildExprs<A> cs{a};
     using Entry = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory, Op, A>;
     Decision out{};
@@ -112,7 +112,7 @@ Decision un_dispatch(backend::gpu::State* s, syntax::eml::Expr a) {
 // Visitor that materializes A (and B) at compile time, then dispatches.
 template <class Op, class A>
 struct DispatchBinRight {
-    backend::gpu::State* s;
+    backend::gpu::eml::State* s;
     syntax::eml::Expr lhs_e;
     template <class B>
     [[nodiscard]] __forceinline__ __device__
@@ -123,7 +123,7 @@ struct DispatchBinRight {
 
 template <class Op>
 struct DispatchBinOp {
-    backend::gpu::State* s;
+    backend::gpu::eml::State* s;
     syntax::eml::Expr rhs;
     template <class A>
     [[nodiscard]] __forceinline__ __device__
@@ -135,7 +135,7 @@ struct DispatchBinOp {
 
 template <class Op>
 struct DispatchUnOp {
-    backend::gpu::State* s;
+    backend::gpu::eml::State* s;
     template <class A>
     [[nodiscard]] __forceinline__ __device__
     Decision operator()(syntax::eml::Id<A> a) const {
@@ -145,7 +145,7 @@ struct DispatchUnOp {
 
 template <class Op>
 struct DispatchUnExpr {
-    backend::gpu::State* s;
+    backend::gpu::eml::State* s;
     template <class A>
     [[nodiscard]] __forceinline__ __device__
     syntax::eml::Expr operator()(syntax::eml::Id<A> a) const {
@@ -159,7 +159,7 @@ struct DispatchUnExpr {
 // this via Stage::combine interning Op(lhs, rhs) into the pool.
 template <class Op>
 [[nodiscard]] __forceinline__ __device__
-Decision dispatch_prebuilt_binary(backend::gpu::State* s, syntax::eml::Expr a) {
+Decision dispatch_prebuilt_binary(backend::gpu::eml::State* s, syntax::eml::Expr a) {
     static_assert(syntax::eml::is_binary_v<Op>,
                   "dispatch_prebuilt_binary requires a binary Op");
     syntax::eml::Node n = s->pool[a.idx()];
@@ -188,7 +188,7 @@ Decision dispatch_prebuilt_binary(backend::gpu::State* s, syntax::eml::Expr a) {
 template <class Op>
 struct AlgEntry {
     [[nodiscard]] __forceinline__ __device__
-    static Decision apply(backend::gpu::State* s,
+    static Decision apply(backend::gpu::eml::State* s,
                           syntax::eml::Expr a, syntax::eml::Expr b,
                           bool prebuilt) {
         if constexpr (syntax::eml::is_binary_v<Op>) {
@@ -199,7 +199,7 @@ struct AlgEntry {
         } else {
             syntax::eml::Expr target =
                 (prebuilt && !rewrite::plan::has_unwrap_rule<Op>::value)
-                    ? backend::gpu::unary_child(*s, a.template as<Op>())
+                    ? backend::gpu::eml::unary_child(*s, a.template as<Op>())
                     : a;
             return visit_expr(target, detail_dispatch::DispatchUnOp<Op>{s});
         }
@@ -268,7 +268,7 @@ static_assert(std::is_same_v<
 struct AlgDispatchEntry {
     template <class Head, class... Tail>
     [[nodiscard]] __forceinline__ __device__
-    static Decision impl(backend::gpu::State* s, uint8_t a,
+    static Decision impl(backend::gpu::eml::State* s, uint8_t a,
                          syntax::eml::Expr x, syntax::eml::Expr y, bool prebuilt,
                          std::tuple<Head, Tail...>) {
         if (a == alg_index_v<Head>)
@@ -279,7 +279,7 @@ struct AlgDispatchEntry {
     }
 
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, uint8_t a,
+    static Decision run(backend::gpu::eml::State* s, uint8_t a,
                         syntax::eml::Expr x, syntax::eml::Expr y,
                         bool prebuilt = false) {
         return impl(s, a, x, y, prebuilt, Algs{});
@@ -291,46 +291,46 @@ struct AlgDispatchEntry {
 // dispatch directly via InterpretForRuntime (no continuation stack needed).
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_recip_eval(backend::gpu::State* s, syntax::eml::Expr x) {
+syntax::eml::Expr sym_recip_eval(backend::gpu::eml::State* s, syntax::eml::Expr x) {
     return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgRecip>, x);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_mul_eval(backend::gpu::State* s,
+syntax::eml::Expr sym_mul_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
     return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgMul>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_sub_eval(backend::gpu::State* s,
+syntax::eml::Expr sym_sub_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
     return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgSub>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_add_eval(backend::gpu::State* s,
+syntax::eml::Expr sym_add_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
     return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgAdd>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_ln_eval(backend::gpu::State* s, syntax::eml::Expr x) {
+syntax::eml::Expr sym_ln_eval(backend::gpu::eml::State* s, syntax::eml::Expr x) {
     return visit_expr(x, detail_dispatch::DispatchUnExpr<syntax::eml::Ln>{s});
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr sym_exp_eval(backend::gpu::State* s, syntax::eml::Expr x) {
+syntax::eml::Expr sym_exp_eval(backend::gpu::eml::State* s, syntax::eml::Expr x) {
     return visit_expr(x, detail_dispatch::DispatchUnExpr<syntax::eml::Exp>{s});
 }
 
 // ---------- EmlRuntime ----------
 
 struct EmlRuntime {
-    using state_type = backend::gpu::State;
+    using state_type = backend::gpu::eml::State;
     using expr_type  = syntax::eml::Expr;
 
     [[nodiscard]] __forceinline__ __device__
@@ -343,7 +343,7 @@ struct EmlRuntime {
     static bool overflowed(const state_type& s) { return s.overflow; }
 
     __forceinline__ __device__
-    static void init(state_type* s) { backend::gpu::init_state(s); }
+    static void init(state_type* s) { backend::gpu::eml::init_state(s); }
 
     [[nodiscard]] __forceinline__ __device__
     static expr_type ln(state_type* s, expr_type x)  { return sym_ln_eval(s, x); }

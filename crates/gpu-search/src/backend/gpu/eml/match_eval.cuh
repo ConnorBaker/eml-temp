@@ -120,34 +120,34 @@ namespace detail_pred {
 template <class Pred>
 struct eval_on_expr {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State*, syntax::eml::Expr) { return true; }
+    on_expr(backend::gpu::eml::State*, syntax::eml::Expr) { return true; }
 };
 
 template <class K>
 struct eval_on_expr<rewrite::predicates::KindEquals<K>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State*, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State*, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<K>;
     }
 };
 
 template <> struct eval_on_expr<rewrite::predicates::IsRat> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State*, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State*, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Rat>;
     }
 };
 
 template <> struct eval_on_expr<rewrite::predicates::IsUndef> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State*, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State*, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Undef>;
     }
 };
 
 template <> struct eval_on_expr<rewrite::predicates::IsFinite> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State*, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State*, syntax::eml::Expr e) {
         uint8_t d = e.disc();
         return d != syntax::eml::disc_v<syntax::eml::Undef>
             && d != syntax::eml::disc_v<syntax::eml::NegInf>
@@ -157,7 +157,7 @@ template <> struct eval_on_expr<rewrite::predicates::IsFinite> {
 
 template <> struct eval_on_expr<rewrite::predicates::IsInfinite> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State*, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State*, syntax::eml::Expr e) {
         uint8_t d = e.disc();
         return d == syntax::eml::disc_v<syntax::eml::NegInf>
             || d == syntax::eml::disc_v<syntax::eml::PosInf>;
@@ -167,7 +167,7 @@ template <> struct eval_on_expr<rewrite::predicates::IsInfinite> {
 template <int V>
 struct eval_on_expr<rewrite::predicates::RatEqualsLit<V>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Rat>
             && s->pool[e.idx()].rat() == V;
     }
@@ -176,7 +176,7 @@ struct eval_on_expr<rewrite::predicates::RatEqualsLit<V>> {
 template <int Lo, int Hi>
 struct eval_on_expr<rewrite::predicates::RatInRange<Lo, Hi>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         if (e.disc() != syntax::eml::disc_v<syntax::eml::Rat>) return false;
         int v = s->pool[e.idx()].rat();
         return v >= Lo && v <= Hi;
@@ -185,7 +185,7 @@ struct eval_on_expr<rewrite::predicates::RatInRange<Lo, Hi>> {
 
 template <> struct eval_on_expr<rewrite::predicates::RatPositive> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Rat>
             && s->pool[e.idx()].rat() > 0;
     }
@@ -193,7 +193,7 @@ template <> struct eval_on_expr<rewrite::predicates::RatPositive> {
 
 template <> struct eval_on_expr<rewrite::predicates::RatNegative> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Rat>
             && s->pool[e.idx()].rat() < 0;
     }
@@ -201,7 +201,7 @@ template <> struct eval_on_expr<rewrite::predicates::RatNegative> {
 
 template <> struct eval_on_expr<rewrite::predicates::RatZero> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Rat>
             && s->pool[e.idx()].rat() == 0;
     }
@@ -209,7 +209,7 @@ template <> struct eval_on_expr<rewrite::predicates::RatZero> {
 
 template <> struct eval_on_expr<rewrite::predicates::RatNonZero> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return e.disc() == syntax::eml::disc_v<syntax::eml::Rat>
             && s->pool[e.idx()].rat() != 0;
     }
@@ -218,7 +218,7 @@ template <> struct eval_on_expr<rewrite::predicates::RatNonZero> {
 template <class A, class B>
 struct eval_on_expr<rewrite::predicates::And<A, B>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return eval_on_expr<A>::on_expr(s, e) && eval_on_expr<B>::on_expr(s, e);
     }
 };
@@ -226,7 +226,7 @@ struct eval_on_expr<rewrite::predicates::And<A, B>> {
 template <class A, class B>
 struct eval_on_expr<rewrite::predicates::Or<A, B>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return eval_on_expr<A>::on_expr(s, e) || eval_on_expr<B>::on_expr(s, e);
     }
 };
@@ -234,7 +234,7 @@ struct eval_on_expr<rewrite::predicates::Or<A, B>> {
 template <class P>
 struct eval_on_expr<rewrite::predicates::Not<P>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return !eval_on_expr<P>::on_expr(s, e);
     }
 };
@@ -242,7 +242,7 @@ struct eval_on_expr<rewrite::predicates::Not<P>> {
 template <class... Ps>
 struct eval_on_expr<rewrite::predicates::All<Ps...>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return (eval_on_expr<Ps>::on_expr(s, e) && ...);
     }
 };
@@ -250,7 +250,7 @@ struct eval_on_expr<rewrite::predicates::All<Ps...>> {
 template <class... Ps>
 struct eval_on_expr<rewrite::predicates::Any<Ps...>> {
     __device__ __forceinline__ static bool
-    on_expr(backend::gpu::State* s, syntax::eml::Expr e) {
+    on_expr(backend::gpu::eml::State* s, syntax::eml::Expr e) {
         return (eval_on_expr<Ps>::on_expr(s, e) || ...);
     }
 };
@@ -263,14 +263,14 @@ namespace detail_walk {
 
 template <class Op>
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr read_unary_child(backend::gpu::State* s, syntax::eml::Expr parent) {
-    return backend::gpu::unary_child(*s, parent.template as<Op>());
+syntax::eml::Expr read_unary_child(backend::gpu::eml::State* s, syntax::eml::Expr parent) {
+    return backend::gpu::eml::unary_child(*s, parent.template as<Op>());
 }
 
 template <class Op>
 [[nodiscard]] __forceinline__ __device__
-backend::gpu::ChildPair read_binary_children(backend::gpu::State* s, syntax::eml::Expr parent) {
-    return backend::gpu::binary_children(*s, parent.template as<Op>());
+backend::gpu::eml::ChildPair read_binary_children(backend::gpu::eml::State* s, syntax::eml::Expr parent) {
+    return backend::gpu::eml::binary_children(*s, parent.template as<Op>());
 }
 
 // walk<Pattern, N>::extract(s, e, b) — walk pattern against expr e,
@@ -281,16 +281,16 @@ backend::gpu::ChildPair read_binary_children(backend::gpu::State* s, syntax::eml
 template <class Pattern, size_t N>
 struct walk {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
+    extract(backend::gpu::eml::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
 
     __device__ __forceinline__ static bool
-    check(backend::gpu::State*, syntax::eml::Expr, const Bindings<N>&) { return true; }
+    check(backend::gpu::eml::State*, syntax::eml::Expr, const Bindings<N>&) { return true; }
 };
 
 template <int K_idx, size_t N>
 struct walk<rewrite::match::Var<K_idx>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr e, Bindings<N>& b) {
+    extract(backend::gpu::eml::State*, syntax::eml::Expr e, Bindings<N>& b) {
         constexpr uint32_t mask = 1u << K_idx;
         if (b.seen & mask) {
             return b.values[K_idx] == e;
@@ -300,13 +300,13 @@ struct walk<rewrite::match::Var<K_idx>, N> {
         return true;
     }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State*, syntax::eml::Expr, const Bindings<N>&) { return true; }
+    check(backend::gpu::eml::State*, syntax::eml::Expr, const Bindings<N>&) { return true; }
 };
 
 template <int K_idx, class P, size_t N>
 struct walk<rewrite::match::Satisfies<K_idx, P>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr e, Bindings<N>& b) {
+    extract(backend::gpu::eml::State*, syntax::eml::Expr e, Bindings<N>& b) {
         constexpr uint32_t mask = 1u << K_idx;
         if (b.seen & mask) {
             return b.values[K_idx] == e;
@@ -316,7 +316,7 @@ struct walk<rewrite::match::Satisfies<K_idx, P>, N> {
         return true;
     }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>&) {
+    check(backend::gpu::eml::State* s, syntax::eml::Expr e, const Bindings<N>&) {
         return detail_pred::eval_on_expr<P>::on_expr(s, e);
     }
 };
@@ -324,9 +324,9 @@ struct walk<rewrite::match::Satisfies<K_idx, P>, N> {
 template <class K, size_t N>
 struct walk<rewrite::match::AnyKind<K>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
+    extract(backend::gpu::eml::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State*, syntax::eml::Expr e, const Bindings<N>&) {
+    check(backend::gpu::eml::State*, syntax::eml::Expr e, const Bindings<N>&) {
         return e.disc() == syntax::eml::disc_v<K>;
     }
 };
@@ -334,9 +334,9 @@ struct walk<rewrite::match::AnyKind<K>, N> {
 template <class Seed, size_t N>
 struct walk<rewrite::match::Exactly<Seed>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
+    extract(backend::gpu::eml::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State*, syntax::eml::Expr e, const Bindings<N>&) {
+    check(backend::gpu::eml::State*, syntax::eml::Expr e, const Bindings<N>&) {
         return e == Seed::expr();
     }
 };
@@ -344,9 +344,9 @@ struct walk<rewrite::match::Exactly<Seed>, N> {
 template <class K, int V, size_t N>
 struct walk<rewrite::match::RatLit<K, V>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
+    extract(backend::gpu::eml::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>&) {
+    check(backend::gpu::eml::State* s, syntax::eml::Expr e, const Bindings<N>&) {
         return e.disc() == syntax::eml::disc_v<K> && s->pool[e.idx()].rat() == V;
     }
 };
@@ -354,9 +354,9 @@ struct walk<rewrite::match::RatLit<K, V>, N> {
 template <int I, int J, size_t N>
 struct walk<rewrite::match::SameId<I, J>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
+    extract(backend::gpu::eml::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State*, syntax::eml::Expr, const Bindings<N>& b) {
+    check(backend::gpu::eml::State*, syntax::eml::Expr, const Bindings<N>& b) {
         return b.values[I] == b.values[J];
     }
 };
@@ -364,9 +364,9 @@ struct walk<rewrite::match::SameId<I, J>, N> {
 template <class P, size_t N>
 struct walk<rewrite::match::Where<P>, N> {
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
+    extract(backend::gpu::eml::State*, syntax::eml::Expr, Bindings<N>&) { return true; }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>&) {
+    check(backend::gpu::eml::State* s, syntax::eml::Expr e, const Bindings<N>&) {
         return detail_pred::eval_on_expr<P>::on_expr(s, e);
     }
 };
@@ -386,13 +386,13 @@ struct walk<rewrite::match::Shape<Op, P0>, N> {
                   "Ops (leaf kinds), use Exactly<Seed> or AnyKind<K>.");
 
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State* s, syntax::eml::Expr e, Bindings<N>& b) {
+    extract(backend::gpu::eml::State* s, syntax::eml::Expr e, Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
         syntax::eml::Expr c = read_unary_child<Op>(s, e);
         return walk<P0, N>::extract(s, c, b);
     }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>& b) {
+    check(backend::gpu::eml::State* s, syntax::eml::Expr e, const Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
         syntax::eml::Expr c = read_unary_child<Op>(s, e);
         return walk<P0, N>::check(s, c, b);
@@ -406,20 +406,20 @@ struct walk<rewrite::match::Shape<Op, P0, P1>, N> {
                   "For unary Ops, use Shape<Op, P0>.");
 
     __device__ __forceinline__ static bool
-    extract(backend::gpu::State* s, syntax::eml::Expr e, Bindings<N>& b) {
+    extract(backend::gpu::eml::State* s, syntax::eml::Expr e, Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
         auto p = read_binary_children<Op>(s, e);
-        syntax::eml::Expr c0 = backend::gpu::pool_to_expr(*s, p.lhs);
-        syntax::eml::Expr c1 = backend::gpu::pool_to_expr(*s, p.rhs);
+        syntax::eml::Expr c0 = backend::gpu::eml::pool_to_expr(*s, p.lhs);
+        syntax::eml::Expr c1 = backend::gpu::eml::pool_to_expr(*s, p.rhs);
         if (!walk<P0, N>::extract(s, c0, b)) return false;
         return walk<P1, N>::extract(s, c1, b);
     }
     __device__ __forceinline__ static bool
-    check(backend::gpu::State* s, syntax::eml::Expr e, const Bindings<N>& b) {
+    check(backend::gpu::eml::State* s, syntax::eml::Expr e, const Bindings<N>& b) {
         if (e.disc() != syntax::eml::disc_v<Op>) return false;
         auto p = read_binary_children<Op>(s, e);
-        syntax::eml::Expr c0 = backend::gpu::pool_to_expr(*s, p.lhs);
-        syntax::eml::Expr c1 = backend::gpu::pool_to_expr(*s, p.rhs);
+        syntax::eml::Expr c0 = backend::gpu::eml::pool_to_expr(*s, p.lhs);
+        syntax::eml::Expr c1 = backend::gpu::eml::pool_to_expr(*s, p.rhs);
         return walk<P0, N>::check(s, c0, b) && walk<P1, N>::check(s, c1, b);
     }
 };
@@ -437,7 +437,7 @@ struct MatchExtractBindings<rewrite::match::Shape<M_Op, Ps...>> {
 
     template <class... Ks>
     __device__ __forceinline__ static Bindings<N>
-    capture(backend::gpu::State* s, const ChildExprs<Ks...>& cs) {
+    capture(backend::gpu::eml::State* s, const ChildExprs<Ks...>& cs) {
         Bindings<N> b{};
         b.valid = extract_impl<0, Ps...>(s, cs, b);
         return b;
@@ -446,7 +446,7 @@ struct MatchExtractBindings<rewrite::match::Shape<M_Op, Ps...>> {
 private:
     template <size_t I, class First, class... Rest, class... Ks>
     __device__ __forceinline__ static bool
-    extract_impl(backend::gpu::State* s, const ChildExprs<Ks...>& cs, Bindings<N>& b) {
+    extract_impl(backend::gpu::eml::State* s, const ChildExprs<Ks...>& cs, Bindings<N>& b) {
         if (!detail_walk::walk<First, N>::extract(s, cs.values[I], b)) return false;
         if constexpr (sizeof...(Rest) > 0) {
             return extract_impl<I + 1, Rest...>(s, cs, b);
@@ -456,7 +456,7 @@ private:
 
     template <size_t I, class... Ks>
     __device__ __forceinline__ static bool
-    extract_impl(backend::gpu::State*, const ChildExprs<Ks...>&, Bindings<N>&) {
+    extract_impl(backend::gpu::eml::State*, const ChildExprs<Ks...>&, Bindings<N>&) {
         return true;
     }
 };
@@ -472,14 +472,14 @@ struct MatchValueCheck<rewrite::match::Shape<M_Op, Ps...>> {
 
     template <class... Ks>
     __device__ __forceinline__ static bool
-    holds(backend::gpu::State* s, const ChildExprs<Ks...>& cs, const Bindings<N>& b) {
+    holds(backend::gpu::eml::State* s, const ChildExprs<Ks...>& cs, const Bindings<N>& b) {
         return check_impl<0, Ps...>(s, cs, b);
     }
 
 private:
     template <size_t I, class First, class... Rest, class... Ks>
     __device__ __forceinline__ static bool
-    check_impl(backend::gpu::State* s, const ChildExprs<Ks...>& cs, const Bindings<N>& b) {
+    check_impl(backend::gpu::eml::State* s, const ChildExprs<Ks...>& cs, const Bindings<N>& b) {
         if (!detail_walk::walk<First, N>::check(s, cs.values[I], b)) return false;
         if constexpr (sizeof...(Rest) > 0) {
             return check_impl<I + 1, Rest...>(s, cs, b);
@@ -489,7 +489,7 @@ private:
 
     template <size_t I, class... Ks>
     __device__ __forceinline__ static bool
-    check_impl(backend::gpu::State*, const ChildExprs<Ks...>&, const Bindings<N>&) {
+    check_impl(backend::gpu::eml::State*, const ChildExprs<Ks...>&, const Bindings<N>&) {
         return true;
     }
 };

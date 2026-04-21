@@ -31,13 +31,13 @@ namespace rewrite::plan {
 
 // BackendInternFor specialization bridges the library's abstract
 // `for_op<Op>(StateT*, ExprT...) -> ExprT` requirement to the EML
-// backend's concrete `backend::gpu::intern_for<Op>`.
+// backend's concrete `backend::gpu::eml::intern_for<Op>`.
 template <>
-struct BackendInternFor<backend::gpu::State> {
+struct BackendInternFor<backend::gpu::eml::State> {
     template <class Op, class... Args>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr for_op(backend::gpu::State* s, Args... args) {
-        return backend::gpu::intern_for<Op>(s, args...);
+    static syntax::eml::Expr for_op(backend::gpu::eml::State* s, Args... args) {
+        return backend::gpu::eml::intern_for<Op>(s, args...);
     }
 };
 
@@ -49,7 +49,7 @@ namespace rewrite::computes {
 // CanonUndef's canonical expression. Specialization resolved at
 // rewrite::computes::rat_arith_result call sites.
 template <>
-struct OverflowPolicy<backend::gpu::State> {
+struct OverflowPolicy<backend::gpu::eml::State> {
     [[nodiscard]] __forceinline__ __device__
     static syntax::eml::Expr undef_expr() {
         return theory::eml::CanonUndef::expr();
@@ -58,13 +58,13 @@ struct OverflowPolicy<backend::gpu::State> {
 
 // BackendRatIntern specialization bridges the library's abstract
 // `intern_rat(StateT*, int8_t) -> ExprT` requirement to the EML
-// backend's concrete `backend::gpu::intern(State*, disc, c1, c2)`.
+// backend's concrete `backend::gpu::eml::intern(State*, disc, c1, c2)`.
 // This is the pair of the OverflowPolicy above.
 template <>
-struct BackendRatIntern<backend::gpu::State> {
+struct BackendRatIntern<backend::gpu::eml::State> {
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr intern_rat(backend::gpu::State* s, int8_t v) {
-        return backend::gpu::intern(s, syntax::eml::disc_v<syntax::eml::Rat>, v, 0);
+    static syntax::eml::Expr intern_rat(backend::gpu::eml::State* s, int8_t v) {
+        return backend::gpu::eml::intern(s, syntax::eml::disc_v<syntax::eml::Rat>, v, 0);
     }
 };
 

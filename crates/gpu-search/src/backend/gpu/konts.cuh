@@ -58,11 +58,11 @@ template <class T> inline constexpr bool is_tail_v = is_tail<T>::value;
 
 template <class Stage, class Rest>
 struct TreeKont {
-    template <class Decision, class SF, class KontsTuple>
+    template <class Decision, class SF, class KontsTuple, class AlgsTuple>
     [[nodiscard]] __forceinline__ __device__
-    static Decision handle(State* s, syntax::eml::Expr result, const SF& frame) {
+    static Decision handle(backend::gpu::eml::State* s, syntax::eml::Expr result, const SF& frame) {
         syntax::eml::Expr combined =
-            Stage::template combine<State, syntax::eml::Expr, SF>(s, result, frame);
+            Stage::template combine<backend::gpu::eml::State, syntax::eml::Expr, SF>(s, result, frame);
 
         // `prebuilt` = true when combined is a pre-built Op node
         // (combine interned via intern_for<BuildOp>), false when
@@ -81,10 +81,11 @@ struct TreeKont {
             if constexpr (detail::is_tail_v<Next>) {
                 // Next is a Tail — emit TAIL to its alg; alg's DONE is
                 // the plan's output. No Kont pushed, so carry is
-                // irrelevant.
+                // irrelevant. Alg index is looked up generically via
+                // AlgsTuple, keeping this file basis-agnostic.
                 Decision d{};
                 d.kind     = Decision::TAIL;
-                d.alg      = backend::gpu::eml::alg_index_v<typename Next::alg>;
+                d.alg      = index_of_v<typename Next::alg, AlgsTuple>;
                 d.prebuilt = combined_pre_built;
                 d.val      = combined;
                 return d;
@@ -97,11 +98,11 @@ struct TreeKont {
                 // (e.g., PlanRecipMul's first stage carrying r_a)
                 // populates the frame so the next stage's combine can
                 // reference the carried state via SavedRef<I>.
-                SF new_frame = Stage::template carry<State, syntax::eml::Expr, SF>(
+                SF new_frame = Stage::template carry<backend::gpu::eml::State, syntax::eml::Expr, SF>(
                     s, result, frame);
                 Decision d{};
                 d.kind     = Decision::CALL;
-                d.alg      = backend::gpu::eml::alg_index_v<typename Next::alg>;
+                d.alg      = index_of_v<typename Next::alg, AlgsTuple>;
                 d.cont     = index_of_v<TreeKont<Next, NextRest>, KontsTuple>;
                 d.prebuilt = combined_pre_built;
                 d.val      = combined;
@@ -205,18 +206,18 @@ inline constexpr uint8_t index_of_v = index_of<T, Tuple>::value;
 
 namespace detail {
 
-template <size_t I, class KontsTuple, class Decision, class SavedFrame>
+template <size_t I, class KontsTuple, class AlgsTuple, class Decision, class SavedFrame>
 struct kont_dispatch_impl {
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(State* s, uint8_t idx, syntax::eml::Expr result,
+    static Decision run(backend::gpu::eml::State* s, uint8_t idx, syntax::eml::Expr result,
                         const SavedFrame& frame) {
         if constexpr (I < std::tuple_size_v<KontsTuple>) {
             if (idx == I) {
                 using K = std::tuple_element_t<I, KontsTuple>;
-                return K::template handle<Decision, SavedFrame, KontsTuple>(
+                return K::template handle<Decision, SavedFrame, KontsTuple, AlgsTuple>(
                     s, result, frame);
             }
-            return kont_dispatch_impl<I + 1, KontsTuple, Decision, SavedFrame>
+            return kont_dispatch_impl<I + 1, KontsTuple, AlgsTuple, Decision, SavedFrame>
                 ::run(s, idx, result, frame);
         } else {
             __builtin_unreachable();

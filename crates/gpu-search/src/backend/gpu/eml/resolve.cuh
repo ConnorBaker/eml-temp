@@ -17,17 +17,17 @@ namespace backend::gpu::eml {
 // the commutative-canonicalization invariant for commutative Ops.
 template <class Op>
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr intern_for_unary(backend::gpu::State* s, syntax::eml::Expr a) {
+syntax::eml::Expr intern_for_unary(backend::gpu::eml::State* s, syntax::eml::Expr a) {
     static_assert(syntax::eml::is_unary_v<Op>, "intern_for_unary on non-unary Op");
-    return backend::gpu::intern_unary<Op>(s, a.idx());
+    return backend::gpu::eml::intern_unary<Op>(s, a.idx());
 }
 
 template <class Op>
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr intern_for_binary(backend::gpu::State* s,
+syntax::eml::Expr intern_for_binary(backend::gpu::eml::State* s,
                                     syntax::eml::Expr a, syntax::eml::Expr b) {
     static_assert(syntax::eml::is_binary_v<Op>, "intern_for_binary on non-binary Op");
-    return backend::gpu::intern_binary<Op>(s, a, b);
+    return backend::gpu::eml::intern_binary<Op>(s, a, b);
 }
 
 // ---------- resolve_value<Expr> ----------
@@ -43,7 +43,7 @@ template <int N>
 struct resolve_value<rewrite::expr::Ref<N>> {
     template <size_t B>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr run(backend::gpu::State*, const Bindings<B>& b) {
+    static syntax::eml::Expr run(backend::gpu::eml::State*, const Bindings<B>& b) {
         return b.values[N];
     }
 };
@@ -53,7 +53,7 @@ template <class Seed>
 struct resolve_value<rewrite::expr::Canonical<Seed>> {
     template <size_t B>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr run(backend::gpu::State*, const Bindings<B>&) {
+    static syntax::eml::Expr run(backend::gpu::eml::State*, const Bindings<B>&) {
         return Seed::expr();
     }
 };
@@ -69,7 +69,7 @@ template <class Op, class Arg0>
 struct resolve_value<rewrite::expr::Build<Op, Arg0>> {
     template <size_t B>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr run(backend::gpu::State* s, const Bindings<B>& b) {
+    static syntax::eml::Expr run(backend::gpu::eml::State* s, const Bindings<B>& b) {
         syntax::eml::Expr a0 = resolve_value<Arg0>::run(s, b);
         return intern_for_unary<Op>(s, a0);
     }
@@ -79,7 +79,7 @@ template <class Op, class Arg0, class Arg1>
 struct resolve_value<rewrite::expr::Build<Op, Arg0, Arg1>> {
     template <size_t B>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr run(backend::gpu::State* s, const Bindings<B>& b) {
+    static syntax::eml::Expr run(backend::gpu::eml::State* s, const Bindings<B>& b) {
         syntax::eml::Expr a0 = resolve_value<Arg0>::run(s, b);
         syntax::eml::Expr a1 = resolve_value<Arg1>::run(s, b);
         return intern_for_binary<Op>(s, a0, a1);
@@ -91,7 +91,7 @@ template <class F, class... Args>
 struct resolve_value<rewrite::expr::Compute<F, Args...>> {
     template <size_t B>
     [[nodiscard]] __forceinline__ __device__
-    static syntax::eml::Expr run(backend::gpu::State* s, const Bindings<B>& b) {
+    static syntax::eml::Expr run(backend::gpu::eml::State* s, const Bindings<B>& b) {
         return F::apply(s, resolve_value<Args>::run(s, b)...);
     }
 };

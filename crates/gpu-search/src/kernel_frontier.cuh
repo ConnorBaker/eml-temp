@@ -27,13 +27,13 @@
 #include "syntax/eml/expr.cuh"
 #include "eml_search_basis.cuh"
 
-namespace backend::gpu {
+namespace backend::gpu::eml {
 
 // Map a witness leaf-kind byte to the kernel's Expr handle for that
 // leaf. Must stay in sync with the host-side LeafKind encoding and
-// EmlSearchBasis::leaf_expr. The mapping is a small compile-time
-// switch rather than a `type_nodes[]` array because the witness
-// bytecode hardcodes the kind, so we don't need per-thread indirection.
+// EmlSearchBasis::leaf_expr. EML-specific — the mapping encodes the
+// EML leaf alphabet (ONE/VAR0/VAR1/NEGINF). Other bases supply their
+// own witness_leaf_expr via their respective basis layer.
 __forceinline__ __device__
 syntax::eml::Expr witness_leaf_expr(uint8_t kind) {
     // Matches EmlSearchBasis::Leaf: ONE=0, VAR0=1, VAR1=2, NEGINF=3.
@@ -46,7 +46,7 @@ syntax::eml::Expr witness_leaf_expr(uint8_t kind) {
     }
 }
 
-}  // namespace backend::gpu
+}  // namespace backend::gpu::eml
 
 // One thread = one (i, j) pair. Stride layout keeps memory access
 // coalesced within a warp when num_b is large and contiguous across
@@ -101,7 +101,7 @@ __device__ void frontier_join_kernel_impl(
     for (uint32_t p = 0; p < witness_len_a; p++) {
         uint8_t op = __ldg(&a_bytes[p]);
         if (op < 128) {
-            stack[sp++] = backend::gpu::witness_leaf_expr(op);
+            stack[sp++] = backend::gpu::eml::witness_leaf_expr(op);
         } else {
             Expr children[K_ARITY];
             #pragma unroll
@@ -116,7 +116,7 @@ __device__ void frontier_join_kernel_impl(
     for (uint32_t p = 0; p < witness_len_b; p++) {
         uint8_t op = __ldg(&b_bytes[p]);
         if (op < 128) {
-            stack[sp++] = backend::gpu::witness_leaf_expr(op);
+            stack[sp++] = backend::gpu::eml::witness_leaf_expr(op);
         } else {
             Expr children[K_ARITY];
             #pragma unroll

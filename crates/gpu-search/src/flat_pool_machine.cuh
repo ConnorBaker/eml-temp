@@ -1,9 +1,13 @@
 #pragma once
 
-// backend::gpu  — flat-pool execution machine. Exposes the per-thread
-// `State` and the low-level `intern`/`intern_unary`/`intern_binary`
-// helpers that the EML alg/kont handlers rely on. Uses `syntax::eml`
-// handle types and `theory::eml` canonical seeds.
+// Flat-pool execution machine.
+//
+// `backend::gpu::OverflowReason` is the one generic piece — a basis-
+// neutral enum naming the three abort paths. Everything State-bearing
+// (pool storage, intern helpers, init_state) is EML-specific because
+// it names `syntax::eml::Node` / `syntax::eml::Expr` / `theory::eml`
+// canonical seeds; those live in `backend::gpu::eml::` so the generic
+// namespace stays pure.
 
 #include "rewrite_kernel_config.cuh"
 #include "syntax/eml/expr.cuh"
@@ -26,11 +30,15 @@ enum class OverflowReason : uint8_t {
     HyloStack = 3,
 };
 
+}  // namespace backend::gpu
+
+namespace backend::gpu::eml {
+
 struct State {
     syntax::eml::Node pool[POOL_SIZE];
     uint8_t           pool_size;
     bool              overflow;
-    OverflowReason    overflow_reason;
+    backend::gpu::OverflowReason overflow_reason;
 };
 
 // Soft cap on State footprint. GPU local-memory pressure scales with
@@ -46,7 +54,7 @@ static_assert(sizeof(State) <= POOL_SIZE * sizeof(syntax::eml::Node) + 16,
 // `overflowed()` fast-path check unchanged while enabling reason
 // inspection at post-search time.
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr set_overflow(State* s, OverflowReason r);
+syntax::eml::Expr set_overflow(State* s, backend::gpu::OverflowReason r);
 
 template <class K>
 [[nodiscard]] __forceinline__ __device__
@@ -77,15 +85,15 @@ __forceinline__ __device__ void init_state(State* s) {
         s->pool[i] = theory::eml::CANONICAL_NODES[i];
     s->pool_size       = theory::eml::CANONICAL_COUNT;
     s->overflow        = false;
-    s->overflow_reason = OverflowReason::None;
+    s->overflow_reason = backend::gpu::OverflowReason::None;
 }
 
 [[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr set_overflow(State* s, OverflowReason r) {
+syntax::eml::Expr set_overflow(State* s, backend::gpu::OverflowReason r) {
     s->overflow = true;
     // Keep the first reason to land; later overflows in the same
     // search cascade don't overwrite a more-informative earlier cause.
-    if (s->overflow_reason == OverflowReason::None) {
+    if (s->overflow_reason == backend::gpu::OverflowReason::None) {
         s->overflow_reason = r;
     }
     return theory::eml::EXPR_UNDEF;
@@ -101,10 +109,10 @@ syntax::eml::Expr intern(State* s, uint8_t disc, int8_t c1, uint8_t c2) {
         if (n.disc() == disc) disc_count++;
     }
     if (disc_count >= INTERN_CAP) [[unlikely]] {
-        return set_overflow(s, OverflowReason::InternCap);
+        return set_overflow(s, backend::gpu::OverflowReason::InternCap);
     }
     if (s->pool_size >= POOL_SIZE) [[unlikely]] {
-        return set_overflow(s, OverflowReason::PoolFull);
+        return set_overflow(s, backend::gpu::OverflowReason::PoolFull);
     }
     uint8_t id = s->pool_size++;
     s->pool[id] = target;
@@ -136,8 +144,7 @@ syntax::eml::Expr intern_binary(State* s, syntax::eml::Expr c1, syntax::eml::Exp
 }
 
 // Arity-polymorphic intern wrapper. Overloaded on arg count so Op's
-// arity is SFINAE-checked by the overload resolution. Per DESIGN.md
-// line 1225-1226.
+// arity is SFINAE-checked by the overload resolution.
 template <class Op>
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr intern_for(State* s, syntax::eml::Expr a) {
@@ -152,4 +159,4 @@ syntax::eml::Expr intern_for(State* s, syntax::eml::Expr a, syntax::eml::Expr b)
     return intern_binary<Op>(s, a, b);
 }
 
-}  // namespace backend::gpu
+}  // namespace backend::gpu::eml

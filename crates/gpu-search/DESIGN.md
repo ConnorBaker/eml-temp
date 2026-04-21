@@ -197,7 +197,6 @@ crates/gpu-search/src/
 │   └── gpu/                        # namespace: backend::gpu::
 │       ├── decision.cuh            # SavedFrameN<N>, DecisionT<SF>.
 │       ├── hylo.cuh                # Generic trampoline.
-│       ├── kind_switch.cuh         # switch_over_kinds<Universe> helper.
 │       ├── konts.cuh               # TreeKont, KontsFor,
 │       │                           # CollectKontsFromShapes,
 │       │                           # kont_dispatch_impl.
@@ -255,9 +254,9 @@ universes and is out of scope.
 
 **`backend::gpu::`** owns the generic GPU runtime: `DecisionT`,
 `SavedFrameN`, the `hylo` trampoline, `TreeKont`,
-`CollectKontsFromShapes`, `kont_dispatch_impl`, and
-`switch_over_kinds`. It consumes `rewrite::` AST and shape-tag
-types but names no theory-specific types.
+`CollectKontsFromShapes`, and `kont_dispatch_impl`. It consumes
+`rewrite::` AST and shape-tag types but names no theory-specific
+types.
 
 **`backend::gpu::eml::`** is the thin theory-specific backend layer
 that instantiates the generic machinery for EML. It declares the
@@ -1327,14 +1326,6 @@ syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
 }
 ```
 
-### Kind switch (generic)
-
-`backend/gpu/kind_switch.cuh::switch_over_kinds<Universe>(runtime_kind, handler)`
-expands to a dense switch statement with one case per kind type in
-`Universe`, invoking `handler.template operator()<K>()` on the
-selected kind. NVCC compiles the recursive `if`/`if constexpr`
-chain to a jump table because the cases are dense.
-
 ### Synthesized continuations (generic)
 
 `backend/gpu/konts.cuh` defines:
@@ -2375,7 +2366,6 @@ through interned `Expr` handles.
 | --- | --- |
 | `decision.cuh` | `SavedFrameN<N>`, `DecisionT<SF>` |
 | `hylo.cuh` | Generic `hylo_run` trampoline |
-| `kind_switch.cuh` | `switch_over_kinds<Universe>` |
 | `konts.cuh` | `TreeKont`, `KontsFor`, `CollectKontsFromShapes`, `kont_dispatch_impl`, `index_of_v` |
 | `lower.cuh` | Primary `Lower<ShapeTag>` template (EML pins specializations) |
 

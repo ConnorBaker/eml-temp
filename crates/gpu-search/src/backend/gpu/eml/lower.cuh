@@ -30,7 +30,7 @@ template <>
 struct Lower<rewrite::shapes::PureReturn> {
     template <class Action, size_t N>
     [[nodiscard]] __forceinline__ __device__
-    static Decision emit(backend::gpu::State* s, const Bindings<N>& b) {
+    static Decision emit(backend::gpu::eml::State* s, const Bindings<N>& b) {
         using Inner = typename rewrite::action::detail::inner_of_t<Action>;
         return done(resolve_value<Inner>::run(s, b));
     }
@@ -41,7 +41,7 @@ template <class F>
 struct Lower<rewrite::shapes::ReturnCompute<F>> {
     template <class Action, size_t N>
     [[nodiscard]] __forceinline__ __device__
-    static Decision emit(backend::gpu::State* s, const Bindings<N>& b) {
+    static Decision emit(backend::gpu::eml::State* s, const Bindings<N>& b) {
         using Inner = typename rewrite::action::detail::inner_of_t<Action>;
         return done(resolve_value<Inner>::run(s, b));
     }
@@ -60,7 +60,7 @@ template <class Op, class Arg0>
 struct tail_for<rewrite::expr::Build<Op, Arg0>> {
     template <size_t N>
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, const Bindings<N>& b) {
+    static Decision run(backend::gpu::eml::State* s, const Bindings<N>& b) {
         syntax::eml::Expr a0 = resolve_value<Arg0>::run(s, b);
         return tail<alg_tag_for<Op>>(a0);
     }
@@ -71,7 +71,7 @@ template <class Op, class Arg0, class Arg1>
 struct tail_for<rewrite::expr::Build<Op, Arg0, Arg1>> {
     template <size_t N>
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::State* s, const Bindings<N>& b) {
+    static Decision run(backend::gpu::eml::State* s, const Bindings<N>& b) {
         syntax::eml::Expr a0 = resolve_value<Arg0>::run(s, b);
         syntax::eml::Expr a1 = resolve_value<Arg1>::run(s, b);
         return tail<alg_tag_for<Op>>(a0, a1);
@@ -84,7 +84,7 @@ template <class Op>
 struct Lower<rewrite::shapes::TailInto<Op>> {
     template <class Action, size_t N>
     [[nodiscard]] __forceinline__ __device__
-    static Decision emit(backend::gpu::State* s, const Bindings<N>& b) {
+    static Decision emit(backend::gpu::eml::State* s, const Bindings<N>& b) {
         using Inner = typename rewrite::action::detail::inner_of_t<Action>;
         return detail_tail::tail_for<Inner>::run(s, b);
     }
@@ -105,7 +105,7 @@ template <class Plan>
 struct Lower<rewrite::shapes::CallTree<Plan>> {
     template <class Action, size_t N>
     [[nodiscard]] __forceinline__ __device__
-    static Decision emit(backend::gpu::State* s, const Bindings<N>& b) {
+    static Decision emit(backend::gpu::eml::State* s, const Bindings<N>& b) {
         using HeadStage = typename rewrite::plan::detail::plan_head_t<Plan>;
         using Rest      = typename rewrite::plan::detail::plan_tail_t<Plan>;
 
@@ -114,7 +114,7 @@ struct Lower<rewrite::shapes::CallTree<Plan>> {
         // would only read it if HeadExpr = Result, which the canonical
         // transform forbids at the head).
         syntax::eml::Expr head =
-            HeadStage::template prepare_head<backend::gpu::State, syntax::eml::Expr, N>(
+            HeadStage::template prepare_head<backend::gpu::eml::State, syntax::eml::Expr, N>(
                 s, syntax::eml::Expr{}, b);
 
         // `prebuilt` flags whether `head` is a pre-built Op node (from
@@ -142,7 +142,7 @@ struct Lower<rewrite::shapes::CallTree<Plan>> {
             d.cont     = all_kont_index_v<backend::gpu::TreeKont<HeadStage, Rest>>;
             d.prebuilt = head_pre_built;
             d.val      = head;
-            d.frame    = HeadStage::template prepare_saved<backend::gpu::State, N, SavedFrame>(s, b);
+            d.frame    = HeadStage::template prepare_saved<backend::gpu::eml::State, N, SavedFrame>(s, b);
             return d;
         }
     }

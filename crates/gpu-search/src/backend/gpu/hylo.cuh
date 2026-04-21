@@ -21,7 +21,7 @@ namespace backend::gpu {
 
 template <class Decision, class Frame, class AlgDispatch, class KontDispatch>
 [[nodiscard]] __noinline__ __device__
-syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
+syntax::eml::Expr hylo_run(backend::gpu::eml::State* s, uint8_t initial_alg,
                            syntax::eml::Expr a, syntax::eml::Expr b = {}) {
     Frame conts[HYLO_STACK_SIZE];
     int sp = 0;
@@ -36,7 +36,7 @@ syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
                 break;
             case Decision::CALL: {
                 if (sp >= HYLO_STACK_SIZE) [[unlikely]] {
-                    return set_overflow(s, OverflowReason::HyloStack);
+                    return backend::gpu::eml::set_overflow(s, OverflowReason::HyloStack);
                 }
                 conts[sp++] = {d.cont, d.frame};
                 d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);
