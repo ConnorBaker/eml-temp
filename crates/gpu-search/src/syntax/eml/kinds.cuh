@@ -2,12 +2,17 @@
 
 // syntax::eml::*  — pure kind tags for the EML basis.
 //
-// Tag structs, the Kinds tuple, KindTraits, and the is_*_v predicates live
-// here. Runtime handle types (Expr, Id, Node) live in the sibling
-// `expr.cuh`. Rewrite-library Arity/KindsAllowed specializations live in
-// `arity.cuh`.
+// Tag structs + the `Kinds` tuple are the only basis-unique parts.
+// `KindTraits` / `Kind` concept / `is_*_v` predicates come from the
+// generic `syntax::KindTraitsFor<Kinds, K>` machinery in
+// `syntax/kind_traits.cuh`.
+//
+// Runtime handle types (Expr, Id, Node) live in the sibling `expr.cuh`
+// (also thin aliases into the library). Rewrite-library
+// Arity/KindsAllowed specializations live in `arity.cuh`.
 
 #include "../core.cuh"
+#include "../kind_traits.cuh"
 
 namespace syntax::eml {
 
@@ -28,25 +33,13 @@ using Kinds = std::tuple<Undef, NegInf, PosInf, Var0, Var1,
                          Rat, Exp, Ln, Recip, Sub, Add, Mul>;
 
 template <class K>
-struct KindTraits : K {
-    static constexpr uint8_t disc = index_of_v<K, Kinds>;
-};
+using KindTraits = syntax::KindTraitsFor<Kinds, K>;
 
 template <class K>
-concept Kind = requires {
-    { KindTraits<K>::disc }           -> std::same_as<const uint8_t&>;
-    { KindTraits<K>::is_unary }       -> std::same_as<const bool&>;
-    { KindTraits<K>::is_binary }      -> std::same_as<const bool&>;
-    { KindTraits<K>::is_commutative } -> std::same_as<const bool&>;
-    { KindTraits<K>::is_finite }      -> std::same_as<const bool&>;
-    { KindTraits<K>::is_singleton }   -> std::same_as<const bool&>;
-};
+concept Kind = syntax::KindOf<Kinds, K>;
 
-template <class... Ks>
-constexpr bool all_kinds(std::tuple<Ks...>) { return (Kind<Ks> && ...); }
-
-static_assert(all_kinds(Kinds{}),
-              "every type in Kinds must specialize KindTraits with all fields");
+static_assert(syntax::all_kinds<Kinds>(Kinds{}),
+              "every type in Kinds must satisfy KindOf<Kinds, K>");
 
 template <Kind K> inline constexpr uint8_t disc_v           = KindTraits<K>::disc;
 template <Kind K> inline constexpr bool    is_unary_v       = KindTraits<K>::is_unary;
@@ -112,9 +105,6 @@ constexpr bool commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
 // encode DESIGN §"Canonical child ordering" (lines 160-195) as
 // static_assertions so a regression in the priority table or swap
 // rule surfaces at compile time, not as a mysterious K-count drift.
-//
-// The triple represents (disc, idx). We pick one representative per
-// priority band plus in-band index cases.
 
 // Well-formed priority table: monotone across priority bands.
 static_assert(priority_of_disc(disc_v<Undef>)  == 0, "Undef priority");

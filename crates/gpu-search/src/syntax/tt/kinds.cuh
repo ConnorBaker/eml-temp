@@ -22,6 +22,7 @@
 // a single `Mul` ambiguous between two theories' Pool layouts.
 
 #include "../core.cuh"
+#include "../kind_traits.cuh"
 
 namespace syntax::tt {
 
@@ -43,25 +44,13 @@ using Kinds = std::tuple<Undef, NegInf, PosInf, Var0, Var1, Var2,
                          Rat, Exp, Ln, Recip, Sub, Add, Mul>;
 
 template <class K>
-struct KindTraits : K {
-    static constexpr uint8_t disc = index_of_v<K, Kinds>;
-};
+using KindTraits = syntax::KindTraitsFor<Kinds, K>;
 
 template <class K>
-concept Kind = requires {
-    { KindTraits<K>::disc }           -> std::same_as<const uint8_t&>;
-    { KindTraits<K>::is_unary }       -> std::same_as<const bool&>;
-    { KindTraits<K>::is_binary }      -> std::same_as<const bool&>;
-    { KindTraits<K>::is_commutative } -> std::same_as<const bool&>;
-    { KindTraits<K>::is_finite }      -> std::same_as<const bool&>;
-    { KindTraits<K>::is_singleton }   -> std::same_as<const bool&>;
-};
+concept Kind = syntax::KindOf<Kinds, K>;
 
-template <class... Ks>
-constexpr bool all_kinds(std::tuple<Ks...>) { return (Kind<Ks> && ...); }
-
-static_assert(all_kinds(Kinds{}),
-              "every type in Kinds must specialize KindTraits with all fields");
+static_assert(syntax::all_kinds<Kinds>(Kinds{}),
+              "every type in Kinds must satisfy KindOf<Kinds, K>");
 
 template <Kind K> inline constexpr uint8_t disc_v           = KindTraits<K>::disc;
 template <Kind K> inline constexpr bool    is_unary_v       = KindTraits<K>::is_unary;
