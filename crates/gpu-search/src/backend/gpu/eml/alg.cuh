@@ -16,9 +16,9 @@
 
 #include <cstdint>
 #include <tuple>
-#include <type_traits>
 
 #include "../../../rewrite/signature.cuh"
+#include "../../../syntax/core.cuh"       // index_of_v
 #include "../../../syntax/eml/kinds.cuh"
 
 namespace backend::gpu::eml {
@@ -26,19 +26,11 @@ namespace backend::gpu::eml {
 using Algs = std::tuple<syntax::eml::Mul, syntax::eml::Sub, syntax::eml::Add,
                         syntax::eml::Ln,  syntax::eml::Exp, syntax::eml::Recip>;
 
-namespace detail {
-template <class T, class Tuple> struct index_of;
-template <class T, class Head, class... Tail>
-struct index_of<T, std::tuple<Head, Tail...>>
-    : std::integral_constant<uint8_t, static_cast<uint8_t>(
-        std::is_same_v<T, Head> ? 0 : 1 + index_of<T, std::tuple<Tail...>>::value)> {};
-template <class T>
-struct index_of<T, std::tuple<>>
-    : std::integral_constant<uint8_t, static_cast<uint8_t>(-1)> {};
-}
-
+// `alg_index_v<Op>` is just the position of Op in `Algs`. The generic
+// `index_of_v<T, Tuple>` in syntax/core.cuh already does this lookup;
+// no basis-local reimplementation needed.
 template <class Op>
-inline constexpr uint8_t alg_index_v = detail::index_of<Op, Algs>::value;
+inline constexpr uint8_t alg_index_v = index_of_v<Op, Algs>;
 
 // Identity map — kept as a using-alias for call-site compatibility.
 // Any caller that wrote `alg_tag_for<Op>` in the Alg-tag era gets Op
