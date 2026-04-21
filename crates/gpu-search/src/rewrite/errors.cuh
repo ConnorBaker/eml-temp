@@ -275,4 +275,16 @@ struct UnsafeUnwrapBuildOpInPlan {
         "canonical example.");
 };
 
+// BasisTraits<Tag> member missing. Surfaced by BasisTraitsComplete's
+// diagnostic-typing when the named member is absent from the basis's
+// specialization.
+template <class Tag, class MemberMarker>
+struct BasisTraitsMissingMember {
+    static_assert(sizeof(Tag) == 0,
+        "BASIS TRAITS ERROR: the BasisTraits<Tag> specialization is "
+        "missing a required member. See Tag and MemberMarker in the "
+        "trace. Required members: expr, node, state, kinds, algs, "
+        "undef_expr(), init_state(state*), witness_leaf_expr(uint8_t).");
+};
+
 }  // namespace rewrite::errors

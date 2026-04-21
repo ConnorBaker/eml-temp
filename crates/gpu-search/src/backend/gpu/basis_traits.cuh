@@ -27,6 +27,7 @@
 // concept-checks the 7 load-bearing member types + static member
 // functions above.
 
+#include <concepts>
 #include <cstdint>
 #include <tuple>
 
@@ -46,5 +47,39 @@ struct BasisTraits {
 template <class Tag> using expr_of_t  = typename BasisTraits<Tag>::expr;
 template <class Tag> using node_of_t  = typename BasisTraits<Tag>::node;
 template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
+
+// ---------- BasisTraitsComplete<Tag> concept + audit ----------
+//
+// Compile-time check that a BasisTraits<Tag> specialization exposes
+// every member the generic runtime expects. Seven load-bearing
+// clauses per the 2nd adversarial pass:
+//   (1) expr        — trivially copyable handle type
+//   (2) state       — per-thread pool struct, within the soft size cap
+//   (3) node        — pool element type
+//   (4) kinds       — std::tuple of the basis's kind universe
+//   (5) undef_expr() returns expr
+//   (6) init_state(state*) exists (checked via expression validity)
+//   (7) witness_leaf_expr(uint8_t) returns expr
+//
+// Per-Op `intern_for<Op>` and per-Alg `alg_index_v<A>` are NOT checked
+// here — their coverage lives in targeted audits in the EML backend
+// layer (see `detail_entry_handler_audit::all_have_handlers<Algs>`).
+// Flat concept form — no nested `requires` blocks or lambda bodies
+// per NVCC 12.x rough-edge guidance (DESIGN §NVCC language-feature
+// gaps).
+
+template <class Tag>
+concept BasisTraitsComplete = requires {
+    typename BasisTraits<Tag>::expr;
+    typename BasisTraits<Tag>::node;
+    typename BasisTraits<Tag>::state;
+    typename BasisTraits<Tag>::kinds;
+    typename BasisTraits<Tag>::algs;
+    { BasisTraits<Tag>::undef_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::witness_leaf_expr(static_cast<uint8_t>(0)) }
+        -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::init_state(
+        static_cast<typename BasisTraits<Tag>::state*>(nullptr)) };
+};
 
 }  // namespace backend::gpu

@@ -11,11 +11,21 @@
 #include "../../rewrite/shape.cuh"
 #include "../../rewrite/algebra_laws.cuh"
 #include "../../backend/gpu/eml/handlers.cuh"
+#include "../../backend/gpu/eml/traits.cuh"
 #include "../../rewrite_kernel_config.cuh"
 #include "theory.cuh"
 #include "compute_properties.cuh"
 
 namespace theory::eml {
+
+// BasisTraitsComplete audit: EML's specialization of
+// `backend::gpu::BasisTraits<eml_tag>` must expose every member the
+// generic runtime layer expects. Fires a clean concept-constraint
+// error if a member is missing or has the wrong type.
+static_assert(backend::gpu::BasisTraitsComplete<backend::gpu::eml::eml_tag>,
+              "backend::gpu::BasisTraits<eml_tag> specialization is "
+              "incomplete — see backend/gpu/basis_traits.cuh for the "
+              "required member list.");
 
 // Each audit here is double-asserted: once on `::value` (human-readable
 // pass/fail), once on `std::is_same_v<diagnostic, void>` which, on
