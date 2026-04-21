@@ -56,12 +56,12 @@ static_assert(std::is_same_v<
 // ---------- Alg index lookup works through traits ----------
 static_assert(
     backend::gpu::BasisTraits<backend::gpu::tt::tt_tag>::
-        template alg_index_v<backend::gpu::tt::AlgMul> == 0,
-    "AlgMul must be at index 0 in TT Algs");
+        template alg_index_v<syntax::tt::Mul> == 0,
+    "Mul must be at index 0 in TT Algs");
 static_assert(
     backend::gpu::BasisTraits<backend::gpu::tt::tt_tag>::
-        template alg_index_v<backend::gpu::tt::AlgRecip> == 5,
-    "AlgRecip must be at index 5 in TT Algs");
+        template alg_index_v<syntax::tt::Recip> == 5,
+    "Recip must be at index 5 in TT Algs");
 
 // Forces an entry point so nvcc emits a PTX artifact. The kernel body
 // is empty — the real verification is the static_asserts above, which

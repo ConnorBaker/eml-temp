@@ -1,16 +1,10 @@
 #pragma once
 
-// backend::gpu::tt  — TT alg tag registry. Parallel to EML's:
-// canonical-form operators (Mul, Sub, Add, Ln, Exp, Recip) each get
-// their own tag; `Algs` is the ordered tuple (index = runtime
-// Decision::alg value); `alg_index_v` / `alg_tag_for<Op>` wire them
-// to syntax::tt kinds.
-//
-// The T (ternary search atom) itself is NOT in the canonical-form
-// kind universe — it's the search-basis atom handled by the search
-// kernel's combine(), not a dispatchable Op. If a future canonical
-// ternary Op appears, it would be added here plus gain a
-// rewrite::ternary_t arity tag.
+// backend::gpu::tt  — TT alg registry (1:1 with canonical-form Kinds).
+// See backend/gpu/eml/alg.cuh for the rationale: alg tags used to be
+// distinct empty structs, but they map 1:1 to syntax Kinds with no
+// downstream use of the indirection, so `Algs` is just the tuple of
+// canonical-form Kinds for the basis.
 
 #include <cstdint>
 #include <tuple>
@@ -21,14 +15,8 @@
 
 namespace backend::gpu::tt {
 
-struct AlgMul   {};
-struct AlgSub   {};
-struct AlgAdd   {};
-struct AlgLn    {};
-struct AlgExp   {};
-struct AlgRecip {};
-
-using Algs = std::tuple<AlgMul, AlgSub, AlgAdd, AlgLn, AlgExp, AlgRecip>;
+using Algs = std::tuple<syntax::tt::Mul, syntax::tt::Sub, syntax::tt::Add,
+                        syntax::tt::Ln,  syntax::tt::Exp, syntax::tt::Recip>;
 
 namespace detail {
 template <class T, class Tuple> struct index_of;
@@ -41,17 +29,10 @@ struct index_of<T, std::tuple<>>
     : std::integral_constant<uint8_t, static_cast<uint8_t>(-1)> {};
 }
 
-template <class AlgTag>
-inline constexpr uint8_t alg_index_v = detail::index_of<AlgTag, Algs>::value;
+template <class Op>
+inline constexpr uint8_t alg_index_v = detail::index_of<Op, Algs>::value;
 
 template <class Op>
-using alg_tag_for =
-    std::conditional_t<std::is_same_v<Op, syntax::tt::Mul>,   AlgMul,
-    std::conditional_t<std::is_same_v<Op, syntax::tt::Sub>,   AlgSub,
-    std::conditional_t<std::is_same_v<Op, syntax::tt::Add>,   AlgAdd,
-    std::conditional_t<std::is_same_v<Op, syntax::tt::Ln>,    AlgLn,
-    std::conditional_t<std::is_same_v<Op, syntax::tt::Exp>,   AlgExp,
-    std::conditional_t<std::is_same_v<Op, syntax::tt::Recip>, AlgRecip,
-    void>>>>>>;
+using alg_tag_for = Op;
 
 }  // namespace backend::gpu::tt

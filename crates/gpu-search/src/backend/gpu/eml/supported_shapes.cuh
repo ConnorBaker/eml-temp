@@ -684,12 +684,12 @@ using RawSubSubZeroYC =
 static_assert(std::is_same_v<
     typename derive::build_to_plan<RawAddLnLn>::type,
     pl::Seq<
-        pl::Stage<AlgMul,
+        pl::Stage<syntax::eml::Mul,
                   exp::Build<syntax::eml::Mul, pl::Slot<0>, pl::Slot<1>>,
                   std::tuple<>,
                   syntax::eml::Ln,
                   pl::BuildArgs<pl::Result>>,
-        pl::Tail<AlgLn, pl::Result, std::tuple<>>>>,
+        pl::Tail<syntax::eml::Ln, pl::Result, std::tuple<>>>>,
     "derive::build_to_plan<RawAddLnLn> regressed");
 
 // RawSubLnLn = Normalize<Build<Ln, Build<Mul, Ref<0>, Build<Recip, Ref<1>>>>>
@@ -697,17 +697,17 @@ static_assert(std::is_same_v<
 static_assert(std::is_same_v<
     typename derive::build_to_plan<RawSubLnLn>::type,
     pl::Seq<
-        pl::Stage<AlgRecip,
+        pl::Stage<syntax::eml::Recip,
                   pl::Slot<1>,
                   std::tuple<pl::Slot<0>>,
                   syntax::eml::Mul,
                   pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
-        pl::Stage<AlgMul,
+        pl::Stage<syntax::eml::Mul,
                   pl::Result,
                   std::tuple<>,
                   syntax::eml::Ln,
                   pl::BuildArgs<pl::Result>>,
-        pl::Tail<AlgLn, pl::Result, std::tuple<>>>>,
+        pl::Tail<syntax::eml::Ln, pl::Result, std::tuple<>>>>,
     "derive::build_to_plan<RawSubLnLn> regressed");
 
 // RawRecipMul = Normalize<Build<Mul, Build<Recip, Ref<0>>, Build<Recip, Ref<1>>>>
@@ -717,18 +717,18 @@ static_assert(std::is_same_v<
 static_assert(std::is_same_v<
     typename derive::build_to_plan<RawRecipMul>::type,
     pl::Seq<
-        pl::Stage<AlgRecip,
+        pl::Stage<syntax::eml::Recip,
                   pl::Slot<0>,
                   std::tuple<pl::Slot<1>>,
                   pl::Identity,
                   pl::BuildArgs<pl::SavedRef<0>>,
                   std::tuple<pl::Result>>,
-        pl::Stage<AlgRecip,
+        pl::Stage<syntax::eml::Recip,
                   pl::Result,
                   std::tuple<>,
                   syntax::eml::Mul,
                   pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
-        pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
+        pl::Tail<syntax::eml::Mul, pl::Result, std::tuple<>>>>,
     "derive::build_to_plan<RawRecipMul> regressed");
 
 // ---------- Synthetic "right-deep" and "left-deep" verification ----------
@@ -747,18 +747,18 @@ using SyntheticRightDeep =
 static_assert(std::is_same_v<
     typename derive::build_to_plan<SyntheticRightDeep>::type,
     pl::Seq<
-        pl::Stage<AlgRecip, pl::Slot<0>, std::tuple<pl::Slot<1>>,
+        pl::Stage<syntax::eml::Recip, pl::Slot<0>, std::tuple<pl::Slot<1>>,
                   pl::Identity,
                   pl::BuildArgs<pl::SavedRef<0>>,
                   std::tuple<pl::Result>>,
-        pl::Stage<AlgExp, pl::Result, std::tuple<>,
+        pl::Stage<syntax::eml::Exp, pl::Result, std::tuple<>,
                   syntax::eml::Ln,
                   pl::BuildArgs<pl::Result>,
                   std::tuple<pl::SavedRef<0>>>,
-        pl::Stage<AlgLn, pl::Result, std::tuple<>,
+        pl::Stage<syntax::eml::Ln, pl::Result, std::tuple<>,
                   syntax::eml::Mul,
                   pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
-        pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
+        pl::Tail<syntax::eml::Mul, pl::Result, std::tuple<>>>>,
     "derive::build_to_plan<SyntheticRightDeep> regressed");
 
 // Shape: Mul(Ln(Exp(x)), Recip(y)) — mirror of the above.
@@ -770,18 +770,18 @@ using SyntheticLeftDeep =
 static_assert(std::is_same_v<
     typename derive::build_to_plan<SyntheticLeftDeep>::type,
     pl::Seq<
-        pl::Stage<AlgExp, pl::Slot<0>, std::tuple<pl::Slot<1>>,
+        pl::Stage<syntax::eml::Exp, pl::Slot<0>, std::tuple<pl::Slot<1>>,
                   syntax::eml::Ln,
                   pl::BuildArgs<pl::Result>,
                   std::tuple<pl::SavedRef<0>>>,
-        pl::Stage<AlgLn, pl::Result, std::tuple<>,
+        pl::Stage<syntax::eml::Ln, pl::Result, std::tuple<>,
                   pl::Identity,
                   pl::BuildArgs<pl::SavedRef<0>>,
                   std::tuple<pl::Result>>,
-        pl::Stage<AlgRecip, pl::Result, std::tuple<>,
+        pl::Stage<syntax::eml::Recip, pl::Result, std::tuple<>,
                   syntax::eml::Mul,
                   pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
-        pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
+        pl::Tail<syntax::eml::Mul, pl::Result, std::tuple<>>>>,
     "derive::build_to_plan<SyntheticLeftDeep> regressed");
 
 // Shape: Mul(Ln(Exp(x)), Ln(Exp(y))) — both sides deep. Must resolve

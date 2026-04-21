@@ -1,10 +1,18 @@
 #pragma once
 
-// backend::gpu::eml  — EML alg tag registry.
+// backend::gpu::eml  — EML alg registry.
 //
-// The `Algs` tuple declares the six EML operator tags in a fixed order;
-// the index of a tag in the tuple is its runtime `Decision::alg` value.
-// The hylo trampoline dispatches on this index.
+// An "alg" is the runtime dispatch target for a canonical-form operator.
+// In practice it's 1:1 with the operator's syntax Kind — AlgMul was
+// historically a distinct empty struct mapping to syntax::eml::Mul, but
+// the indirection had no downstream use. Algs now just IS the tuple of
+// the operator Kinds; `alg_tag_for<Op> = Op` and `alg_index_v<Op>` is
+// the Kind's position in `Algs`. hylo's `Decision::alg` is still a
+// uint8_t index into this tuple.
+//
+// The same pattern works for any future basis — its alg registry is
+// just its canonical-form Kind tuple. `backend/gpu/tt/alg.cuh` uses the
+// same structure with `syntax::tt::*` kinds.
 
 #include <cstdint>
 #include <tuple>
@@ -15,14 +23,8 @@
 
 namespace backend::gpu::eml {
 
-struct AlgMul   {};
-struct AlgSub   {};
-struct AlgAdd   {};
-struct AlgLn    {};
-struct AlgExp   {};
-struct AlgRecip {};
-
-using Algs = std::tuple<AlgMul, AlgSub, AlgAdd, AlgLn, AlgExp, AlgRecip>;
+using Algs = std::tuple<syntax::eml::Mul, syntax::eml::Sub, syntax::eml::Add,
+                        syntax::eml::Ln,  syntax::eml::Exp, syntax::eml::Recip>;
 
 namespace detail {
 template <class T, class Tuple> struct index_of;
@@ -35,17 +37,13 @@ struct index_of<T, std::tuple<>>
     : std::integral_constant<uint8_t, static_cast<uint8_t>(-1)> {};
 }
 
-template <class AlgTag>
-inline constexpr uint8_t alg_index_v = detail::index_of<AlgTag, Algs>::value;
-
 template <class Op>
-using alg_tag_for =
-    std::conditional_t<std::is_same_v<Op, syntax::eml::Mul>,   AlgMul,
-    std::conditional_t<std::is_same_v<Op, syntax::eml::Sub>,   AlgSub,
-    std::conditional_t<std::is_same_v<Op, syntax::eml::Add>,   AlgAdd,
-    std::conditional_t<std::is_same_v<Op, syntax::eml::Ln>,    AlgLn,
-    std::conditional_t<std::is_same_v<Op, syntax::eml::Exp>,   AlgExp,
-    std::conditional_t<std::is_same_v<Op, syntax::eml::Recip>, AlgRecip,
-    void>>>>>>;
+inline constexpr uint8_t alg_index_v = detail::index_of<Op, Algs>::value;
+
+// Identity map — kept as a using-alias for call-site compatibility.
+// Any caller that wrote `alg_tag_for<Op>` in the Alg-tag era gets Op
+// itself under the new representation.
+template <class Op>
+using alg_tag_for = Op;
 
 }  // namespace backend::gpu::eml

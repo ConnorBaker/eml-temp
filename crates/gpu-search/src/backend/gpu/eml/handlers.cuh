@@ -214,64 +214,23 @@ struct EmlDispatchPolicy {
 template <class Op>
 using AlgEntry = backend::gpu::AlgEntry<eml_tag, Op, EmlDispatchPolicy>;
 
-template <class AlgTag> struct entry_handler_for;
-template <> struct entry_handler_for<AlgMul>   { using type = AlgEntry<syntax::eml::Mul>;   };
-template <> struct entry_handler_for<AlgSub>   { using type = AlgEntry<syntax::eml::Sub>;   };
-template <> struct entry_handler_for<AlgAdd>   { using type = AlgEntry<syntax::eml::Add>;   };
-template <> struct entry_handler_for<AlgRecip> { using type = AlgEntry<syntax::eml::Recip>; };
-template <> struct entry_handler_for<AlgLn>    { using type = AlgEntry<syntax::eml::Ln>;    };
-template <> struct entry_handler_for<AlgExp>   { using type = AlgEntry<syntax::eml::Exp>;   };
+// With Alg tags collapsed to syntax Kinds (backend/gpu/eml/alg.cuh),
+// entry_handler_for<Op> is just an alias to AlgEntry<Op> — no
+// specialization chain needed. The generic `all_have_handlers`-style
+// audit is unnecessary because there's no way for entry_handler_for<Op>
+// to be ill-formed: it's a single alias template.
+template <class Op> using entry_handler_for = AlgEntry<Op>;
 
-// Enforce: every AlgEntry<Op> has Op ∈ syntax::eml::Kinds. AlgEntry
-// branches on `is_binary_v<Op>`, which is only defined for Kinds.
-// A future Alg tag with an Op outside Kinds would silently hit the
-// unary branch; the concept check surfaces it as a hard compile error.
-static_assert(syntax::eml::Kind<syntax::eml::Mul>,   "AlgMul Op not a Kind");
-static_assert(syntax::eml::Kind<syntax::eml::Sub>,   "AlgSub Op not a Kind");
-static_assert(syntax::eml::Kind<syntax::eml::Add>,   "AlgAdd Op not a Kind");
-static_assert(syntax::eml::Kind<syntax::eml::Recip>, "AlgRecip Op not a Kind");
-static_assert(syntax::eml::Kind<syntax::eml::Ln>,    "AlgLn Op not a Kind");
-static_assert(syntax::eml::Kind<syntax::eml::Exp>,   "AlgExp Op not a Kind");
-
-// Enforce: every Alg in `Algs` has an `entry_handler_for` specialization.
-// Missing handler should surface at the declaration boundary, not at
-// the dispatch site inside AlgDispatchEntry::impl. Uses a SFINAE probe
-// to detect whether entry_handler_for<Alg>::type is well-formed; on
-// miss, the first offending Alg is named via
-// `rewrite::errors::MissingAlgHandler<Alg>`.
-namespace detail_entry_handler_audit {
-
-template <class Alg, class = void>
-struct has_entry_handler : std::false_type {};
-template <class Alg>
-struct has_entry_handler<Alg, std::void_t<typename entry_handler_for<Alg>::type>>
-    : std::true_type {};
-
-template <class AlgsTuple> struct all_have_handlers;
-template <class... A>
-struct all_have_handlers<std::tuple<A...>>
-    : std::bool_constant<(has_entry_handler<A>::value && ...)> {};
-
-// Find-first-missing walker; yields `void` if every Alg has a handler,
-// otherwise names the first broken Alg inside a MissingAlgHandler.
-template <class AlgsTuple> struct find_missing_handler { using type = void; };
-template <class A, class... Rest>
-struct find_missing_handler<std::tuple<A, Rest...>> {
-    using type = std::conditional_t<has_entry_handler<A>::value,
-        typename find_missing_handler<std::tuple<Rest...>>::type,
-        rewrite::errors::MissingAlgHandler<A>>;
-};
-
-}  // namespace detail_entry_handler_audit
-
-static_assert(detail_entry_handler_audit::all_have_handlers<Algs>::value,
-              "Some Alg tag in the Algs tuple lacks an entry_handler_for "
-              "specialization. Add one in handlers.cuh below the primary "
-              "declaration, or remove the tag from Algs.");
-static_assert(std::is_same_v<
-                  typename detail_entry_handler_audit::find_missing_handler<Algs>::type,
-                  void>,
-              "See rewrite::errors::MissingAlgHandler in the compile trace");
+// Every entry in Algs is a syntax Kind by construction (Algs = tuple
+// of syntax Kinds per alg.cuh). Document the invariant with one
+// concept check rather than six.
+static_assert((syntax::eml::Kind<syntax::eml::Mul>
+            && syntax::eml::Kind<syntax::eml::Sub>
+            && syntax::eml::Kind<syntax::eml::Add>
+            && syntax::eml::Kind<syntax::eml::Recip>
+            && syntax::eml::Kind<syntax::eml::Ln>
+            && syntax::eml::Kind<syntax::eml::Exp>),
+    "Every Op in Algs must satisfy the syntax::eml::Kind concept.");
 
 struct AlgDispatchEntry {
     template <class Head, class... Tail>
@@ -280,7 +239,7 @@ struct AlgDispatchEntry {
                          syntax::eml::Expr x, syntax::eml::Expr y, bool prebuilt,
                          std::tuple<Head, Tail...>) {
         if (a == alg_index_v<Head>)
-            return entry_handler_for<Head>::type::apply(s, x, y, prebuilt);
+            return entry_handler_for<Head>::apply(s, x, y, prebuilt);
         if constexpr (sizeof...(Tail) > 0)
             return impl(s, a, x, y, prebuilt, std::tuple<Tail...>{});
         __builtin_unreachable();
@@ -301,28 +260,28 @@ struct AlgDispatchEntry {
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_recip_eval(backend::gpu::eml::State* s, syntax::eml::Expr x) {
     return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
-        s, alg_index_v<AlgRecip>, x);
+        s, alg_index_v<syntax::eml::Recip>, x);
 }
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_mul_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
     return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
-        s, alg_index_v<AlgMul>, a, b);
+        s, alg_index_v<syntax::eml::Mul>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_sub_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
     return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
-        s, alg_index_v<AlgSub>, a, b);
+        s, alg_index_v<syntax::eml::Sub>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_add_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
     return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
-        s, alg_index_v<AlgAdd>, a, b);
+        s, alg_index_v<syntax::eml::Add>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
