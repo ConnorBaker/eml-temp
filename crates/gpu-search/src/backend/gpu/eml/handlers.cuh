@@ -63,8 +63,18 @@ struct TerminalEmit {
 };
 
 struct EmlBackend {
-    using state_t    = backend::gpu::eml::State;
-    using decision_t = Decision;
+    // Per-basis markers exposed to generic templates that need to
+    // know "which basis am I lowering for?" — generic Lower reads
+    // Tag / AlgsTuple / SavedFrame / AllKonts through these to stay
+    // basis-neutral at the body level.
+    using tag             = eml_tag;
+    using state_t         = backend::gpu::eml::State;
+    using decision_t      = Decision;
+    using saved_frame_t   = SavedFrame;
+    using algs_tuple      = backend::gpu::eml::Algs;
+    using all_konts_tuple = backend::gpu::eml::AllKonts;
+    using SupportedShapes = backend::gpu::eml::SupportedShapes;
+
     template <class... Ks> using child_exprs_t = ChildExprs<Ks...>;
     template <size_t N>    using bindings_t    = Bindings<N>;
 
@@ -82,8 +92,6 @@ struct EmlBackend {
 
     template <class Op>
     using TerminalEmit = backend::gpu::eml::TerminalEmit<Op>;
-
-    using SupportedShapes = backend::gpu::eml::SupportedShapes;
 };
 
 // ---------- Per-(Op, ChildKinds) dispatch via InterpretForRuntime ----------
