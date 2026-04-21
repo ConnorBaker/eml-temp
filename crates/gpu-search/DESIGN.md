@@ -1,197 +1,116 @@
 # GPU Rewrite Kernel: Abstraction Design
 
-This is the living design document for the GPU search kernel's abstraction
-layers. It captures: (a) the refactor that landed; (b) the commitment to a
-specific canonical form and reduction measure for the EML basis; (c) the
-four-layer architecture (syntax / rewrite library / GPU backend / EML theory);
-(d) the library's DSLs, normalization, classification, shape extraction,
-and audit machinery; (e) the backend's `Lower` interface and synthesized
-continuation registry; (f) the theory's declarations and audit block;
-(g) the categorical destination; (h) the adversarial analysis.
+This document specifies the GPU search kernel's layered design as
+currently implemented. It captures: (a) the canonical form and
+reduction measure the EML basis commits to; (b) the four-layer
+architecture (syntax / rewrite library / GPU backend / EML theory);
+(c) the library's DSLs, normalization, classification, shape
+extraction, Plan metaprogram, and audit machinery; (d) the backend's
+`Lower` interface and synthesized continuation registry; (e) the
+theory's declarations and audit block; (f) the categorical framing
+and future-interpreter surface; (g) outstanding risks and work.
 
-The framework lives inside `crates/gpu-search/src/` but in separate
-directories mirroring its layers, so a future extraction of the `rewrite::`
-library to a standalone crate is a physical move, not a redesign.
+The framework lives inside `crates/gpu-search/src/` in directories
+that mirror the layers, so a future extraction of the `rewrite::`
+library to a standalone crate is a physical move rather than a
+redesign.
 
 ## Constraints
 
-- **Single basis per binary.** We compile one kernel per basis; coexistence
-  of multiple bases in one translation unit is not a goal.
-- **Compile-time erasure.** All abstraction machinery resolves at template
-  instantiation time. The generated PTX must match — within inliner noise —
-  what a hand-written specialized kernel would produce.
+- **Single basis per binary.** We compile one kernel per basis;
+  coexistence of multiple bases in one translation unit is not a
+  goal.
+- **Compile-time erasure.** All abstraction machinery resolves at
+  template instantiation time. The generated PTX matches — within
+  inliner noise — what a hand-written specialized kernel would
+  produce.
 - **Exact symbolic reasoning.** No floating-point arithmetic, no
-  approximations. The kernel does structural term rewriting; every hit is
-  exact.
-- **Correct-by-construction.** Missing cases, missing implementations, and
-  silent fall-throughs are compile errors, not runtime bugs.
+  approximations. The kernel does structural term rewriting; every
+  hit is exact.
+- **Correct-by-construction.** Missing cases, missing implementations,
+  and silent fall-throughs are compile errors, not runtime bugs.
   `__builtin_unreachable` paths that depend on author vigilance are
-  avoided. Remaining unreachables are guarded by structural invariants
-  (e.g., an index is in range by construction through `static_assert`).
+  avoided. The remaining unreachables are guarded by structural
+  invariants (e.g., an index is in range by construction through
+  `static_assert`).
 - **Closed DSL.** Every construct authors write is built from
   library-provided primitives plus structural combinators. No
   author-written `apply` body, no author-written predicate body, no
   per-rule opaque mechanism. `Compute` takes one of
   `rewrite::computes::*` (or a `Compose` over them); `Where` /
   `Satisfies` take one of `rewrite::predicates::*` (or a boolean
-  combinator). The remaining runtime trust base is the pool layer
-  (`intern_for<Op>` in `flat_pool_machine.cuh`), whose invariants are
-  named and CI-property-tested, not ad-hoc.
+  combinator). The runtime trust base is the pool layer
+  (`intern_for<Op>` in `flat_pool_machine.cuh`), whose invariants
+  are named and CI-property-tested, not ad-hoc.
 - **Layered.** Syntax, rewrite library, backend, and theory live in
-  separate directories, separate namespaces, and separate type languages.
-  A theory's rewrites are not properties of syntax tags.
+  separate directories, separate namespaces, and separate type
+  languages. A theory's rewrites are not properties of syntax tags.
 
-## Status snapshot
-
-| Piece | State |
-| --- | --- |
-| Type-list `Alg` / `Kont` / `Target` + generated dispatch | Landed (Part I). |
-| `AlgC` / `KontC` / `EmlTargetC` concept audits | Landed. |
-| Canonical-form commitment (Part II) | Adopted. |
-| Four-layer architecture (Part III) | Adopted. |
-| Rewrite library — AST, DSL, normalization, classification, shape extraction, audits (Part IV) | Planned; atomic drop. |
-| Synthesized Kont registry replacing hand-coded tags (Part V) | Part of the atomic drop. |
-| `InterpretForStatic` scaffold (docs / egglog / measure checker) | API reserved; no consumer at landing. |
-
-Baseline performance (mul K=17, sm_89) is 77 ms / 37 regs / 82% occupancy.
-Every abstraction step must preserve this envelope, verified with `ncu`
-and `cargo bench -p tree-search` before/after.
+Baseline performance (mul K=17, sm_89) is ~77 ms / 37 regs / 82%
+occupancy. Every abstraction change is verified with `ncu` and
+`cargo bench -p tree-search` before/after.
 
 ---
 
-## Part I: The refactor that landed
+## Part I: Canonical form and reduction measure
 
-Pre-refactor, three places in the kernel relied on `__builtin_unreachable`
-default arms after plain `enum`-valued switches:
-
-1. `Alg` (`RECIP / MUL / SUB / ADD`) dispatched in `hylo` via `switch (alg)`.
-2. `Kont` (`K_LN / K_MUL / K_RECIP_MUL / K_MUL_LN / K_NEG`) in the hylo
-   unwind loop.
-3. `Target` (`EXP / LN / NEG / ...`) in `build_target`.
-
-All three would silently `__builtin_unreachable` on a missing arm.
-
-For each, we replaced the plain enum + switch with:
-
-- A tuple of tag structs (`Algs = std::tuple<AlgRecip, AlgMul, AlgSub, AlgAdd>`).
-- Each tag carries a static `apply(...)` (or `build(...)`) with a signature
-  mandated by a concept (`AlgC`, `KontC`, `EmlTargetC`).
-- A `static_assert` fold over the tuple enforces every listed tag satisfies
-  the concept.
-- Runtime dispatch is a template-generated recursive `if`-chain over the
-  tuple that compiles down to the same jump table as the original switch.
-
-Construction flipped from value-level to type-level:
-`tail(Alg::SUB, x, y)` → `tail<AlgSub>(x, y)`,
-`call(Alg::RECIP, x, K_MUL_LN, saved)` → `call<AlgRecip, KontMulLn>(x, saved)`.
-
-Every `Kont` handler returns a `Decision` with unified semantics (`DONE` /
-`TAIL` / `CALL`). The `hylo` body collapsed to one switch inside a single
-`for(;;)`:
-
-```cpp
-Expr hylo(State* s, Alg initial_alg, Expr a, Expr b = {}) {
-    Frame conts[HYLO_STACK_SIZE];
-    int sp = 0;
-    Decision d = alg_dispatch(s, initial_alg, a, b);
-    for (;;) {
-        switch (d.kind) {
-            case Decision::TAIL: d = alg_dispatch(s, d.alg, d.val, d.arg2); break;
-            case Decision::CALL: {
-                if (sp >= HYLO_STACK_SIZE) [[unlikely]] { s->overflow = true; return EXPR_UNDEF; }
-                conts[sp++] = {d.cont, d.saved};
-                d = alg_dispatch(s, d.alg, d.val, d.arg2);
-                break;
-            }
-            case Decision::DONE: {
-                if (sp == 0) return d.val;
-                Frame f = conts[--sp];
-                d = kont_dispatch(s, f.k, d.val, f.saved);
-                break;
-            }
-        }
-    }
-}
-```
-
-### Verification at landing
-
-- PTX compile: clean.
-- `cargo build --release -p tree-search --features gpu`: clean.
-- `cargo test`: 3/3 (bytecode tests).
-- `search 17 mul --gpu`: 8 hits at K=17, identical to baseline.
-- `bench mul --max-k 17 --runs 3`: 77.95 ms, 37 regs, 82% occupancy, 74%
-  L1, 100% L2 — within noise of the 77 ms / 38 reg / 82% baseline.
-
-### What this does not address
-
-The control-flow layer is clean. The *simplification rules themselves* —
-the case specializations inside `MulCase`, `SubCase`, etc. — are still
-hand-written per kind-pair. Common algebraic properties (identity,
-absorber, inverse cancellation) are repeated across operators.
-Context-dependent rules live in different specializations picked by
-`requires` clauses but the underlying semantic equation is never named.
-The rest of this document addresses that layer.
-
----
-
-## Part II: Canonical form and reduction measure
-
-Before specifying the rewrite framework, we fix the canonical form of the
-EML basis and the reduction measure rewrites are expected to decrease.
-These commitments are what the framework encodes; it cannot derive them.
+Before specifying the rewrite framework, we fix the canonical form
+of the EML basis and the reduction measure rewrites are expected to
+decrease. These commitments are what the framework encodes; it
+cannot derive them.
 
 ### The EML canonical form
 
 Logarithms canonicalize *inward*. The existing rules establish this:
 
-| Existing rewrite | Location | Direction |
+| Existing rewrite | Rule tag | Direction |
 | --- | --- | --- |
-| `Add(Ln a, Ln b) → Ln(Mul(a, b))` | `eml_rewrite_theory.cuh:446-448` | inward |
-| `Sub(Ln a, Ln b) → Ln(Mul(a, Recip(b)))` | `eml_rewrite_theory.cuh:394-396` | inward |
-| `Ln(Exp x) → x` | `eml_rewrite_theory.cuh` | peel |
-| `Exp(Ln x) → x` | `eml_rewrite_theory.cuh` | peel |
+| `Add(Ln a, Ln b) → Ln(Mul(a, b))` | `add_ln_ln` | inward |
+| `Sub(Ln a, Ln b) → Ln(Mul(a, Recip(b)))` | `sub_ln_ln` | inward |
+| `Ln(Exp x) → x` | `ln_exp` | peel |
+| `Exp(Ln x) → x` | `exp_ln` | peel |
 
-The opposite orientation (`Ln(Mul a b) → Add(Ln a, Ln b)`) does not fire.
-These are mathematically equivalent equations; the rewrite system commits
-to one direction, recorded as part of each rule's computed classification
-(Part IV).
+The opposite orientation (`Ln(Mul a b) → Add(Ln a, Ln b)`) does not
+fire. These are mathematically equivalent equations; the rewrite
+system commits to one direction, recorded as part of each rule's
+computed classification (Part III).
 
 ### Canonical child ordering for commutative operators
 
-Commutative operators canonicalize their children's order at intern time
-by **semantic priority**, not pool index. Priority is a total order on
-kinds:
+Commutative operators canonicalize their children's order at intern
+time by **semantic priority**, not pool index. Priority is a total
+order on kinds (`syntax/eml/kinds.cuh::KindPriority`):
 
 | Priority band | Kinds |
 | --- | --- |
-| 0–2 (special) | `Undef`, `NegInf`, `PosInf` |
-| 3 (literals) | `Rat` |
-| 4–5 (variables) | `Var0`, `Var1` |
-| 10+ (compound) | `Recip`, `Ln`, `Exp`, `Mul`, `Sub`, `Add`, ... |
+| 0 (special) | `Undef`, `NegInf`, `PosInf` |
+| 1 (literals) | `Rat` |
+| 2 (variables) | `Var0`, `Var1` |
+| 3 (compound) | `Recip`, `Ln`, `Exp`, `Mul`, `Sub`, `Add` |
 
-Within a band, tie-breaks are deterministic and stateless (Rat literals
-compare by value; Vars by index; compound expressions by a structural
-hash). The ordering depends only on the structure of the Exprs, not on
-their allocation order.
+Within a band, tie-breaks are deterministic (lower pool index wins
+position 0). The ordering depends only on the structure of the
+Exprs, not on their allocation order across threads.
 
-Consequence: `Mul(1, x)` and `Mul(x, 1)` both canonicalize to `Mul(1, x)`
-because `Rat` has priority 3 and `Var0` has priority 4. Rules author in
-the canonical form only — `Shape<Mul, Exactly<One>, Var<0>> → Return<Ref<0>>`
-covers both input orderings. The mirror pairs that a pool-index ordering
-would force disappear.
+Consequence: `Mul(1, x)` and `Mul(x, 1)` both canonicalize to
+`Mul(1, x)` because `Rat` has priority 1 and `Var0` has priority 2.
+Rules are authored in the canonical form only —
+`Shape<Mul, Exactly<One>, Var<0>> → Return<Ref<0>>` covers both
+input orderings. The mirror pairs that a pool-index ordering would
+force disappear.
 
-This is a change from the prior kernel's commutative canonicalization
-(which sorted by pool index). The commutative-child sort happens inside
-`intern_for<Op>` for every commutative `Op`; see Part V for the
-implementation.
+The commutative-child sort happens inside `intern_binary<Op>` for
+every commutative `Op`; the swap predicate
+`syntax::eml::commutative_needs_swap` is property-tested against
+antisymmetry and within-band monotonicity as `static_assert`s in
+`syntax/eml/kinds.cuh`.
 
 ### Basis encodings
 
-Some rewrites exist because the EML basis lacks a primitive. Negation
-has no operator; it is encoded as `Sub(0, x)`. Rather than treat this as
-a one-off escape hatch, the theory declares the encoding once at the
-theory level:
+Some rewrites exist because the EML basis lacks a primitive.
+Negation has no operator; it is encoded as `Sub(0, x)`. Rather than
+treat this as a one-off escape hatch, the theory declares the
+encoding once at the theory level:
 
 ```cpp
 using NegationEncoding = rewrite::encoding::Negation<
@@ -201,144 +120,176 @@ using NegationEncoding = rewrite::encoding::Negation<
 ```
 
 With this declaration, the library structurally classifies rules
-involving the encoding (`NegationInteraction`, `NegationCompose`) and
-audits the theory's rule set for consistency with the declaration
-(Part VII). Distribution rules like `Recip(Mul(a, b)) → Mul(Recip(a), Recip(b))`
-are not encodings but genuine algebraic properties; they classify as
+involving the encoding (`NegationInteraction`, `NegationCompose`)
+and audits the theory's rule set for consistency with the
+declaration (Part V). Distribution rules like
+`Recip(Mul(a, b)) → Mul(Recip(a), Recip(b))` are not encodings but
+genuine algebraic properties; they classify as
 `Distribution<Recip, Mul>`.
 
 ### Reduction measure
 
-The framework commits to **node count** as the primary reduction measure
-for termination.
+The framework commits to **node count** as the primary reduction
+measure for termination.
 
 - **Strict contractions.** `Identity`, `Absorber`, `SelfResult`,
-  `InverseCancel`, `InversePair`. Each strictly decreases node count; the
-  library infers this from the classification.
-- **Structural rearrangements.** `Homomorphism` / `HomomorphismWithInv`
-  rewrites preserve node count but decrease a secondary measure (the
-  number of top-level non-`Ln` operators).
+  `InverseCancel`, `InversePair`, `ConstantEval`, `Propagation`.
+  Each strictly decreases node count; the library infers this from
+  the classification.
+- **Structural rearrangements.** `Homomorphism` /
+  `HomomorphismWithInv` rewrites preserve node count but decrease
+  a secondary measure (the number of top-level non-`Ln` operators).
 - **Encoding-interaction rewrites.** `NegationCompose` /
-  `NegationInteraction` are classified as measure-preserving bridges
-  within the declared encoding. Non-cyclicity is structural (the
-  rewritten shape does not contain the encoding's form as a subpattern).
+  `NegationInteraction` are classified as measure-preserving
+  bridges within the declared encoding. Non-cyclicity is
+  structural (the rewritten shape does not contain the encoding's
+  form as a subpattern).
 
-Every classification implies a reduction-measure class; authors neither
-assert nor override the measure. A future `MeasureInterp` (Part VIII)
-verifies each classification's measure is consistent with its `Match →
-Action` node-count change.
+Every classification implies a reduction-measure class; authors
+neither assert nor override the measure. The `MeasureConsistency`
+audit (Part V) verifies each classification's implied measure is
+consistent with its `Match → Action` node-count change.
 
 ### Confluence
 
-The current rule set is confluent by author construction. The framework
-does not check confluence statically. Conflict detection
-(`NoConflictingRules`) catches the most common violation: two rules with
-equivalent normalized matches, overlapping scopes, and different
-classifications. For semantic confluence we rely on the CPU-side fuzzer
-and the overflow counter in the kernel.
+The current rule set is confluent by author construction. The
+framework does not check confluence statically.
+`NoConflictingRules` catches the most common violation: two rules
+with equivalent normalized matches, overlapping scopes, and
+different classifications. For semantic confluence we rely on the
+CPU-side fuzzer and the overflow counter in the kernel.
 
 ---
 
-## Part III: Architecture — four layers
+## Part II: Architecture — four layers
 
-The system splits into four namespaces and four directories with strict
-concept boundaries. The backend and theory each have a generic shell and
-an EML-specific inner directory, but the layering is:
-**syntax → rewrite library → backend → theory** with dependencies flowing
-rightward only.
+The system splits into four namespaces and four directories with
+strict concept boundaries. The backend and theory each have a
+generic shell and an EML-specific inner directory, but the layering
+is **syntax → rewrite library → backend → theory** with
+dependencies flowing rightward only.
 
 ```
 crates/gpu-search/src/
 ├── syntax/                         # namespace: syntax::
+│   ├── core.cuh                    # Basis-agnostic Kind-options vocabulary
+│   │                               # (NullaryKind, UnaryKind, BinaryKind,
+│   │                               #  ValueKind, arity/finiteness/
+│   │                               #  commutativity tags, index_of_v).
 │   └── eml/                        # namespace: syntax::eml::
-│       [pure kind tags (Mul, Ln, Rat, ...) + ArityOf / KindsAllowed
-│        specializations — no theory, backend, or rewrite dependency]
+│       ├── kinds.cuh               # Kind tag structs, Kinds tuple,
+│       │                           # KindTraits, KindPriority +
+│       │                           # commutative_needs_swap invariants.
+│       ├── expr.cuh                # Runtime Expr/Id/Node handles.
+│       ├── arity.cuh               # rewrite::ArityOf / KindsAllowed
+│       │                           # specializations.
+│       └── dispatch.cuh            # visit_expr kind-visitor (compile-time
+│                                   # exhaustiveness checked via Kinds tuple).
 │
 ├── rewrite/                        # namespace: rewrite::
 │   [AST, DSL, normalization, classification, shape extraction,
-│    interpreter scaffolds, audits, named errors — basis-agnostic,
-│    backend-agnostic; consumes syntax::]
+│    Plan metaprogram, interpreter scaffolds, audits, named errors
+│    — basis-agnostic, backend-agnostic; consumes syntax::]
 │
 ├── backend/                        # namespace: backend::
 │   └── gpu/                        # namespace: backend::gpu::
-│       │  [generic GPU runtime templates: DecisionT, SavedFrameN,
-│       │   TreeKont, generic dispatch machinery —
-│       │   theory-independent; consumes rewrite::]
+│       ├── decision.cuh            # SavedFrameN<N>, DecisionT<SF>.
+│       ├── hylo.cuh                # Generic trampoline.
+│       ├── kind_switch.cuh         # switch_over_kinds<Universe> helper.
+│       ├── konts.cuh               # TreeKont, KontsFor,
+│       │                           # CollectKontsFromShapes,
+│       │                           # kont_dispatch_impl.
+│       ├── lower.cuh               # Shape-family fallthrough (specializes
+│       │                           # nothing; EML pins the concrete
+│       │                           # Lower<ShapeTag> specializations).
 │       └── eml/                    # namespace: backend::gpu::eml::
-│           [EML-specific: Algs registry, SupportedShapes, concrete
-│            Decision / SavedFrame / Konts aliases, Lower specializations
-│            that reference theory::eml / syntax::eml types, EmlBackend
-│            aggregate — consumes rewrite::, backend::gpu::, theory::eml::,
-│            syntax::eml::]
+│           [EML-specific: Algs registry, SupportedShapes, Decision /
+│            SavedFrame / Konts aliases, Lower specializations,
+│            EmlBackend, EmlRuntime.]
 │
 ├── theory/                         # namespace: theory::
 │   └── eml/                        # namespace: theory::eml::
-│       [EmlTheory::ProgramFor<Op> declarations, NegationEncoding,
-│        domains, canonical seeds, Compute types with test vectors,
-│        audit block — consumes rewrite:: and syntax::eml::
-│        (re-exports kinds via namespace-level `using`)]
+│       ├── seeds.cuh               # Canonical seed declarations.
+│       ├── domains.cuh             # FiniteDomain / HasOneInfinite /
+│       │                           # HasUndef + Intersect specializations.
+│       ├── theory.cuh              # EmlTheory, ProgramFor<Op>,
+│       │                           # NegationEncoding, rule DSL forms.
+│       ├── compute_properties.cuh  # theory_properties_of<Prim>,
+│       │                           # OverflowPolicy + BackendRatIntern
+│       │                           # + BackendInternFor specializations.
+│       ├── plan_properties.cuh     # plan::has_unwrap_rule<Op>
+│       │                           # specializations.
+│       └── audits.cuh              # static_assert audit block.
 │
-├── flat_pool_machine.cuh           # pool + intern (unchanged)
-├── rewrite_search_kernel.cuh       # generic search loop (unchanged)
-├── kernel_search.cu                # kernel entry: search (baseline)
-├── kernel_pilot.cu                 # kernel entry: pilot (fingerprints)
+├── flat_pool_machine.cuh           # per-thread State + intern helpers
+├── rewrite_search_kernel.cuh       # generic search loop
+├── rewrite_kernel_config.cuh       # POOL_SIZE / MAX_LEAVES / INTERN_CAP
+├── eml_search_basis.cuh            # Leaf alphabet, combine, Target dispatch
+├── kernel_search.cu                # kernel entry: baseline search
+├── kernel_pilot.cu                 # kernel entry: fingerprint pilot
 └── kernel_frontier_ep.cu           # kernel entry: frontier-DP join
 ```
 
 ### Layer responsibilities
 
-**`rewrite::` library** owns the algebra, normalization, classification,
-shape extraction, and audit machinery. It is **backend-agnostic**:
-no reference to `State*`, `Decision`, `hylo`, or any GPU-specific
-machinery appears in `rewrite::`. Two customization points bridge to
-concrete backends without naming them: `BackendRatIntern<StateT>`
-(theory supplies `intern_rat`) and `BackendInternFor<StateT>` (theory
-supplies an arity-polymorphic `for_op<Op>`). The library is a
-candidate for extraction to a standalone crate once a second consumer
-materializes.
+**`rewrite::` library** owns the algebra, normalization,
+classification, shape extraction, Plan metaprogram, and audit
+machinery. It is **backend-agnostic**: no reference to `State*`,
+`Decision`, `hylo`, or any GPU-specific machinery appears in
+`rewrite::`. Two customization points bridge to concrete backends
+without naming them: `BackendRatIntern<StateT>` (theory supplies
+`intern_rat`) and `BackendInternFor<StateT>` (theory supplies an
+arity-polymorphic `for_op<Op>`). The library is a candidate for
+extraction to a standalone crate once a second consumer materializes.
 
 Syntax-layer references (kind tags like `syntax::eml::Rat` as
-`input_kinds` / `output_kind` aliases on Compute primitives) ARE
+`input_kinds` / `output_kind` aliases on Compute primitives) are
 permitted: "which kinds a primitive consumes" is inherent syntax
-information. What's forbidden is function-signature dependence on
-specific `ExprT` or `StateT` types — those always flow as deduced or
-explicit template parameters so the library stays basis-neutral. A
-fully syntax-decoupled library would require per-theory kind
-universes and is out of scope for the initial drop.
+information. What is forbidden is function-signature dependence on
+specific `ExprT` or `StateT` types — those always flow as deduced
+or explicit template parameters so the library stays basis-neutral.
+A fully syntax-decoupled library would require per-theory kind
+universes and is out of scope.
 
-**`backend::gpu::`** owns the generic GPU runtime: `Decision`, `hylo`,
-`Alg` dispatch, the generic continuation machinery (`TreeKont`), and the generic `kont_dispatch`. It consumes `rewrite::`
-AST and shape-tag types but names no theory-specific types. This layer
-is (mostly) theory-portable: a second basis using the same GPU runtime
-would reuse it.
+**`backend::gpu::`** owns the generic GPU runtime: `DecisionT`,
+`SavedFrameN`, the `hylo` trampoline, `TreeKont`,
+`CollectKontsFromShapes`, `kont_dispatch_impl`, and
+`switch_over_kinds`. It consumes `rewrite::` AST and shape-tag
+types but names no theory-specific types.
 
 **`backend::gpu::eml::`** is the thin theory-specific backend layer
-that instantiates the generic machinery for EML. It declares
-`SupportedShapes` (whose entries reference `theory::eml::*` types),
-specializes `Lower<ShapeTag>` for the shapes the EML theory uses, and
-exposes an `EmlBackend` aggregate type with the handler bundle
-(`MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`, `Lower`)
-that `InterpretForRuntime` consumes. This is where the backend's and
-theory's type universes meet; keeping it physically isolated prevents
-the generic GPU runtime from accumulating per-theory includes.
+that instantiates the generic machinery for EML. It declares the
+`Algs` tuple, the `SupportedShapes` whitelist and the
+`derive::build_to_plan` metaprogram, specializes `Lower<ShapeTag>`
+for every shape the EML theory emits, and exposes `EmlBackend`
+(handler bundle for `InterpretForRuntime`) and `EmlRuntime`
+(semantic-operation interface consumed by the search basis).
 
-**`theory::eml::`** owns the basis declarations: `EmlTheory::ProgramFor<Op>`
-for each operator, the `NegationEncoding` declaration, domain and
-canonical seed definitions, `Compute` types with `consteval`-verified
-test vectors, and the audit block of `static_assert`s that proves the
-theory is internally consistent and covered by the backend.
+**`theory::eml::`** owns the basis declarations:
+`EmlTheory::ProgramFor<Op>` for each operator, the
+`NegationEncoding` declaration, domain and canonical seed
+definitions, theory-side property specializations
+(`theory_properties_of<Prim>`, `has_unwrap_rule<Op>`,
+`OverflowPolicy` / `BackendRatIntern` / `BackendInternFor`), and
+the audit block of `static_assert`s that proves the theory is
+internally consistent and covered by the backend.
 
 **`syntax::eml::`** is the syntax layer: pure kind tags
-(`Mul`, `Ln`, `Rat`, etc.) plus `rewrite::ArityOf<Op>` specializations.
-Syntax has no rewrite content, no backend content, no theory content.
-Theory and backend `using`-import the tags they need from `syntax::eml::`
-(e.g., `theory::eml` aliases them via `using syntax::eml::Mul;` at
-namespace scope). The convention throughout the examples: unqualified
-`Mul` / `Sub` / `Ln` / etc. inside `theory::eml::` or `backend::gpu::eml::`
-scopes refer to the `syntax::eml::` declarations.
+(`Mul`, `Ln`, `Rat`, …), the `Kinds` tuple, `KindPriority` for
+semantic child ordering, runtime `Expr` / `Node` / `Id<K>` handles,
+the `visit_expr` kind-visitor, and `rewrite::ArityOf<Op>` /
+`KindsAllowed<Op>` specializations. Syntax has no rewrite content,
+no backend content, no theory content. Theory and backend
+`using`-import the tags they need from `syntax::eml::`
+(`theory::eml` aliases them via `using syntax::eml::Mul;` at
+namespace scope).
 
-**`flat_pool_machine.cuh`** and the kernel-level files are unchanged
-runtime primitives.
+**`flat_pool_machine.cuh`** and the kernel-level files are
+runtime primitives. The pool machine exposes `intern_unary`,
+`intern_binary`, `intern_for<Op>`, `init_state`, and
+`set_overflow`; the commutative canonicalization invariant
+(I2 below) is realized inside `intern_binary` when the Op's
+`is_commutative_v` is true.
 
 ### Cross-layer handshakes
 
@@ -347,42 +298,45 @@ interfaces:
 
 - `rewrite::ArityOf<Op>` — syntax provides; library consumes for
   arity-polymorphic machinery.
-- `rewrite::shapes::*` — library vocabulary for lowering shapes; backend
-  whitelists its `SupportedShapes`; library's `BackendCoversTheory`
+- `rewrite::shapes::*` — library vocabulary for lowering shapes;
+  backend whitelists its `SupportedShapes`; `BackendCoversTheory`
   audits coverage.
-- `backend::gpu::eml::Lower<ShapeTag>::emit` — backend provides; library's
-  runtime interpreter invokes.
-- `rewrite::CanonicalProgramFor_t<Theory, Op>` — library computes from
-  the theory's `ProgramFor<Op>`; all audits and interpreters consume
-  through this alias, never through raw `ProgramFor`.
+- `backend::gpu::eml::Lower<ShapeTag>::emit` — backend provides;
+  the runtime interpreter invokes.
+- `rewrite::CanonicalProgramFor_t<Theory, Op>` — library computes
+  from the theory's `ProgramFor<Op>`; all audits and interpreters
+  consume through this alias, never through raw `ProgramFor`.
+- `rewrite::computes::OverflowPolicy<StateT>` /
+  `BackendRatIntern<StateT>` / `rewrite::plan::BackendInternFor<StateT>`
+  — theory provides; library primitives and Plan stages consume.
 
 ---
 
-## Part IV: The rewrite library
+## Part III: The rewrite library
 
 ### The three ASTs
 
 Three parallel free algebras, each with a library-provided AST,
 normalization pass, and concept set.
 
-**Program** — the control/combinator layer:
+**Program** — the control/combinator layer (`rewrite/program.cuh`):
 
 ```cpp
 namespace rewrite {
     template <class... Rs>           struct Seq      {};  // ordered first-match
     template <class Domain, class R> struct Scoped   {};  // applicability filter
     template <class Guard, class R>  struct Guarded  {};  // runtime predicate gate
-    template <class M, class A, class Meta = DefaultMeta>
+    template <class M, class A, class Meta = meta::DefaultMeta>
                                      struct Rule     {};
     template <class Op>              struct Terminal {};  // unconditional fallback
 }
 ```
 
 Grammar: `Program ::= Seq(Program*) | Scoped(D, P) | Guarded(G, P) |
-Rule(M, A, Meta) | Terminal(Op)`. An operator's rewrite behavior is one
-Program.
+Rule(M, A, Meta) | Terminal(Op)`. An operator's rewrite behavior is
+one Program.
 
-**Match** — pattern recognition:
+**Match** — pattern recognition (`rewrite/match.cuh`):
 
 ```cpp
 namespace rewrite::match {
@@ -390,24 +344,20 @@ namespace rewrite::match {
     template <class K>                  struct AnyKind   {};
     template <class Seed>               struct Exactly   {};
     template <class K, auto V>          struct RatLit    {};
-    template <class Op, class... Ps>    struct Shape     {};  // arbitrarily nestable
-    template <int M, int N>             struct SameId    {};  // linearity constraint
-    template <class Pred>               struct Where     {};  // structural predicate leaf
-    template <int N, class Pred>        struct Satisfies {};  // predicate on bound var
+    template <class Op, class... Ps>    struct Shape     {};
+    template <int M, int N>             struct SameId    {};
+    template <class Pred>               struct Where     {};
+    template <int N, class Pred>        struct Satisfies {};
 }
 ```
 
-The DSL is closed. Arbitrary nesting of `Shape` is allowed. Linearity on
-shared `Var<N>` indices is enforced at compile time during normalization.
-`Where` and `Satisfies` take predicate types satisfying `PredicateC` —
-a typed callback contract, not an opaque escape.
+The DSL is closed. Arbitrary nesting of `Shape` is allowed.
+Linearity on shared `Var<N>` indices is enforced at compile time
+during normalization. `Where` and `Satisfies` take predicate types
+satisfying `PredicateC` — a typed callback contract, not an opaque
+escape.
 
-#### Match: compile-time vs. runtime evaluation
-
-Match evaluation splits into two phases. The compile-time phase
-determines *applicability*: given an operator and its child kinds as
-template parameters, can this rule's structural skeleton possibly fire?
-The runtime phase extracts and checks values.
+#### Match: compile-time vs runtime evaluation
 
 | Construct | Evaluated at | Semantics |
 | --- | --- | --- |
@@ -418,16 +368,18 @@ The runtime phase extracts and checks values.
 | `Exactly<Seed>` | runtime | bound Expr handle equals the seed's declared Expr |
 | `RatLit<K, V>` | compile + runtime | compile-time kind equals `K`; runtime pool value equals `V` |
 | `SameId<M, N>` | runtime | `Bindings[M] == Bindings[N]` (handle identity, post-intern) |
-| `Where<Pred>` | compile + runtime | `Pred` is a structural predicate expression over library primitives; the library interprets its tree against `Bindings` |
+| `Where<Pred>` | compile + runtime | `Pred` is a structural predicate expression over library primitives |
 | `Satisfies<N, Pred>` | compile + runtime | same, applied to `Bindings[N]` |
 
 This split drives the handler contracts on the backend side
 (`MatchAppliesAt` / `MatchExtractBindings` / `MatchValueCheck`,
-specified in Part V). Compile-time checks run via `if constexpr` in
-`InterpretForRuntime`'s Seq walk; rules whose skeleton can't match are
-discarded before code generation and contribute no runtime cost.
+specified in Part IV). Compile-time checks run via `if constexpr`
+in `InterpretForRuntime`'s Seq walk; rules whose skeleton cannot
+match are discarded before code generation and contribute no
+runtime cost.
 
-**Expression / Action** — RHS construction, split from control strategy:
+**Expression / Action** — RHS construction (`rewrite/expr.cuh`,
+`rewrite/action.cuh`):
 
 ```cpp
 namespace rewrite::expr {
@@ -435,7 +387,7 @@ namespace rewrite::expr {
     template <class Seed>              struct Canonical {};  // declared canonical constant
     template <class Op, class... Args> struct Build     {};  // construct Op(args...)
     template <class Prim, class... Args>
-                                       struct Compute   {};  // computation over library primitives
+                                       struct Compute   {};
 }
 
 namespace rewrite::action {
@@ -445,120 +397,66 @@ namespace rewrite::action {
 ```
 
 `Compute<Prim, Args...>` requires `Prim` to be a member of
-`rewrite::computes::*` (the library-provided primitive vocabulary) or a
-`Compose<Outer, Inner...>` over them. Authors cannot supply an arbitrary
-type with an `apply` body (see "Compute: primitive vocabulary" below).
+`rewrite::computes::*` (the library-provided primitive vocabulary)
+or a `Compose<Outer, Inner...>` over them. Authors cannot supply
+arbitrary types with an `apply` body.
 
-The expression algebra is reusable across interpreters; the action wrapper
-encodes the operational strategy. The split keeps `expr::` interpretable
-by interpreters (docs, egglog) that don't care about control flow.
+The expression algebra is reusable across interpreters; the action
+wrapper encodes the operational strategy. The split keeps
+`expr::` interpretable by interpreters (`InterpretForStatic`) that
+do not care about control flow.
 
 ### Signature and arity
 
-Arity is a first-class syntactic property. The signature is minimal:
-operators and their arities.
+Arity is a first-class syntactic property. The signature is
+minimal: operators and their arities
+(`rewrite/signature.cuh` + `syntax/eml/arity.cuh`):
 
 ```cpp
 namespace rewrite {
     struct nullary_t {};
     struct unary_t   {};
     struct binary_t  {};
-    // future: template <size_t N> struct n_ary_t {};
 
-    template <class Op> struct ArityOf;       // specialized per operator (in syntax)
-    template <class Op> struct KindsAllowed;  // specialized per operator: std::tuple of
-                                              // kinds each child position may take
+    template <class Op> struct ArityOf;
+    template <class Op> struct KindsAllowed;
 
-    // Aggregates ops + the derived kind universe (union of per-op child kinds).
     template <class... Ops>
     struct Signature {
         using ops   = std::tuple<Ops...>;
         using kinds = typename detail::union_of_t<
-            typename KindsAllowed<Ops>::type...>;  // deduplicated union
+            typename KindsAllowed<Ops>::type...>;
     };
 }
 ```
 
 `ArityOf<Op>` and `KindsAllowed<Op>` specializations live in
-`syntax/eml/arity.cuh`:
-
-```cpp
-namespace rewrite {
-    template <> struct ArityOf<syntax::eml::Mul>   { using type = binary_t; };
-    template <> struct ArityOf<syntax::eml::Sub>   { using type = binary_t; };
-    template <> struct ArityOf<syntax::eml::Add>   { using type = binary_t; };
-    template <> struct ArityOf<syntax::eml::Ln>    { using type = unary_t;  };
-    template <> struct ArityOf<syntax::eml::Exp>   { using type = unary_t;  };
-    template <> struct ArityOf<syntax::eml::Recip> { using type = unary_t;  };
-
-    // The kind universe each child position may take (for all ops, child
-    // kinds are drawn from the same EML alphabet). Per-op specializations
-    // let future ops carry sort-like restrictions without rebasing the kind
-    // universe.
-    template <class Op>
-    struct KindsAllowed {
-        using type = std::tuple<
-            syntax::eml::Rat, syntax::eml::Var0, syntax::eml::Var1,
-            syntax::eml::Undef, syntax::eml::NegInf, syntax::eml::PosInf,
-            syntax::eml::Mul, syntax::eml::Sub, syntax::eml::Add,
-            syntax::eml::Ln, syntax::eml::Exp, syntax::eml::Recip>;
-    };
-}
-```
+`syntax/eml/arity.cuh`; the `Kinds` tuple in
+`syntax/eml/kinds.cuh` is the EML kind universe (`Undef`,
+`NegInf`, `PosInf`, `Var0`, `Var1`, `Rat`, `Exp`, `Ln`, `Recip`,
+`Sub`, `Add`, `Mul`).
 
 Seeds and sorts are intentionally not in the signature. Seeds are
-theory-level canonical constants; sorts are not needed for the current
-kernel. Both can be added later without breaking the signature contract.
+theory-level canonical constants; sorts are not needed for the
+current kernel.
 
 ### Normalization
 
-`NormalizeRule` canonicalizes Match and Action jointly: `Var` indices are
-renumbered to contiguous 0..N-1 in left-to-right traversal order,
-preserving shared bindings; `Ref`s in the Action are renamed to match;
-validation ensures every `Ref` targets a bound `Var`.
+`NormalizeRule` canonicalizes Match and Action jointly: `Var`
+indices are renumbered to contiguous 0..N-1 in left-to-right
+traversal order, preserving shared bindings; `Ref`s in the Action
+are renamed to match; validation ensures every `Ref` targets a
+bound `Var`.
+
+`NormalizeProgram` flattens nested `Seq`, drops
+`Scoped<AnyDomain, P>`, intersects nested scopes
+(`Scoped<D1, Scoped<D2, P>>` → `Scoped<Intersect<D1, D2>, P>`),
+normalizes every contained Rule, and enforces program invariants
+(exactly one `Terminal<Op>`, and it is the last element of the
+outermost `Seq`).
 
 ```cpp
 namespace rewrite {
-    template <class R>
-    struct NormalizeRule {
-        using M    = typename R::match;
-        using A    = typename R::action;
-        using Meta = typename R::meta;
-
-        using VarMap = typename detail::collect_vars<M>::type;
-        using NormM  = typename detail::rewrite_match<M, VarMap>::type;
-        using NormA  = typename detail::rewrite_action<A, VarMap>::type;
-
-        static_assert(detail::all_refs_bound_v<NormA, VarMap>,
-                      "Action references a Var not bound by the Match");
-
-        using type = Rule<NormM, NormA, Meta>;
-    };
-
-    template <class R>
-    using NormalizeRule_t = typename NormalizeRule<R>::type;
-}
-```
-
-`NormalizeProgram` flattens nested `Seq`, drops `Scoped<AnyDomain, P>`,
-intersects nested scopes (`Scoped<D1, Scoped<D2, P>>` →
-`Scoped<Intersect<D1, D2>, P>`), normalizes every contained Rule, and
-enforces program invariants (exactly one `Terminal<Op>`, and it is last).
-
-```cpp
-namespace rewrite {
-    template <class P>
-    struct NormalizeProgram {
-        using flattened = typename detail::flatten_seq<P>::type;
-        using scoped    = typename detail::simplify_scope<flattened>::type;
-        using type      = typename detail::normalize_rules<scoped>::type;
-
-        static_assert(detail::terminal_is_last<type>::value,
-                      "Terminal<Op> must be the last element of the outermost Seq");
-        static_assert(detail::exactly_one_terminal<type>::value,
-                      "Exactly one Terminal<Op> is permitted per program");
-    };
-
     template <class Theory, class Op>
     using CanonicalProgramFor_t =
         typename NormalizeProgram<
@@ -566,39 +464,55 @@ namespace rewrite {
 }
 ```
 
-All downstream consumers — classification, audits, both interpreter
-scaffolds — read `CanonicalProgramFor_t<Theory, Op>`. Raw `ProgramFor<Op>`
-is never consumed directly. The compiler memoizes the instantiation per
-translation unit.
+All downstream consumers — classification, audits, both
+interpreter scaffolds — read `CanonicalProgramFor_t<Theory, Op>`.
+Raw `ProgramFor<Op>` is never consumed directly. The compiler
+memoizes the instantiation per translation unit.
+
+NormalizeProgram is idempotent: applying it twice yields the same
+type as applying it once. Theory-side `audits.cuh` pins this as a
+`static_assert` for every EML op.
 
 ### Classification
 
-Classification is library-computed from the normalized `(Match, Action)`
-pair. Author metadata is restricted to `name` (trace/debug) and
-optional `priority` (ordering hint, semantically neutral). Nothing
-load-bearing is author-declared.
+Classification is library-computed from the normalized
+`(Match, Action)` pair (`rewrite/classify.cuh`). Author metadata is
+restricted to `name` (trace/debug) and optional `priority` (ordering
+hint, semantically neutral). Nothing load-bearing is
+author-declared.
 
 #### Classification tag types
 
 ```cpp
 namespace rewrite::classification {
-    // Side for Identity, Absorber, InverseCancel's outer asymmetry.
     struct LeftSide  {};
     struct RightSide {};
+    struct Inward    {};
+    struct Outward   {};
+    struct LeftNested  {};
+    struct RightNested {};
 
-    // Direction for Homomorphism orientation.
-    struct Inward  {};  // Wrap(a) Outer Wrap(b) → Wrap(a Inner b)
-    struct Outward {};  // reverse — not used in EML
-
-    // Nesting for InverseCancel (which operand contains the Inv).
-    struct LeftNested  {};  // Op(Inv(x), x)
-    struct RightNested {};  // Op(x, Inv(x))
+    template <class Op, class Side, class Seed>           struct Identity             {};
+    template <class Op, class Side, class MatchSeed, class ResultSeed>
+                                                          struct Absorber             {};
+    template <class Op, class E>                          struct SelfResult           {};
+    template <class Op, class Inv, class Side, class Seed>
+                                                          struct InverseCancel        {};
+    template <class F, class G>                           struct InversePair          {};
+    template <class Op, class F>                          struct ConstantEval         {};
+    template <class Op, class TriggerKind, class ResultSeed>
+                                                          struct Propagation          {};
+    template <class Outer, class Inner, class Wrap, class Direction>
+                                                          struct Homomorphism         {};
+    template <class Outer, class Inner, class Wrap, class Inv>
+                                                          struct HomomorphismWithInv  {};
+    template <class Outer, class Inner>                   struct Distribution         {};
+    template <class Enc, class OuterOp, class Rewrite>    struct NegationInteraction  {};
+    template <class Enc, class OuterOp>                   struct NegationCompose      {};
+    template <class Op>                                   struct TerminalConstructor  {};
+    template <class M, class A>                           struct Rearrangement        {};
 }
 ```
-
-These carry no data; they are tag types used to parametrize the
-classification family (`Identity<Op, Side, Seed>`,
-`Homomorphism<..., Direction>`, `InverseCancel<..., Config>`, etc.).
 
 #### Vocabulary
 
@@ -613,6 +527,10 @@ classification family (`Identity<Op, Side, Seed>`,
 | `InversePair<F, G>` | `Shape<F, Shape<G, Var<0>>>` | `Return<Ref<0>>` |
 | `ConstantEval<Op, F>` | `Shape<Op, Var<0>, ...>` + kind constraints | `Return<Compute<F, Ref<0>, ...>>` |
 | `Propagation<Op, TriggerKind, ResultSeed>` | `Shape<Op, AnyKind<TriggerKind>, ...>` (any position) | `Return<Canonical<ResultSeed>>` |
+| `ConstantReturn<Op, ResultSeed>` | `Shape<Op, Var<N>, ...>` (unary or binary, pure Vars) | `Return<Canonical<ResultSeed>>` |
+| `BinaryPropagation<Op, LeftTrigger, RightTrigger, ResultSeed>` | `Shape<Op, Trigger_0, Trigger_1>` (triggers are `Exactly<Seed>` or `Satisfies<N, Pred>`) | `Return<Canonical<ResultSeed>>` |
+| `UnaryPredicateReturn<Op, Pred, ResultSeed>` | `Shape<Op, Satisfies<N, Pred>>` | `Return<Canonical<ResultSeed>>` |
+| `UnaryPredicateIdentity<Op, Pred>` | `Shape<Op, Satisfies<N, Pred>>` | `Return<Ref<N>>` |
 
 *Homomorphism family:*
 
@@ -622,8 +540,8 @@ classification family (`Identity<Op, Side, Seed>`,
 | `HomomorphismWithInv<Outer, Inner, Wrap, Inv>` | same LHS | `Normalize<Build<Wrap, Normalize<Build<Inner, Ref<0>, Normalize<Build<Inv, Ref<1>>>>>>>` |
 | `Distribution<Outer, Inner>` | `Shape<Outer, Shape<Inner, Var<0>, Var<1>>>` | `Normalize<Build<Inner, Normalize<Build<Outer, Ref<0>>>, Normalize<Build<Outer, Ref<1>>>>>` |
 
-*Encoding family* (theory-parameterized; fires only if the theory
-declares a `NegationEncoding`):
+*Encoding family* (fires only if the theory declares a
+`NegationEncoding`):
 
 | Classification | Recognized pattern |
 | --- | --- |
@@ -637,114 +555,83 @@ declares a `NegationEncoding`):
 | `TerminalConstructor<Op>` | `Terminal<Op>` — unconditional intern |
 | `Rearrangement<NormalizedMatch, NormalizedAction>` | valid rewrite not fitting a named role; library still normalizes, conflict-checks, and lowers the rule |
 
-`Rearrangement` is the principled catch-all. It is **not** an escape
-hatch: the library has full structural access to the rule and can verify
-everything except its algebraic role. The goal is to reach zero
-`Rearrangement`s on the current rule set (see Appendix C).
+`Rearrangement` is the principled catch-all. It is **not** an
+escape hatch: the library has full structural access to the rule
+and can verify everything except its algebraic role. The goal is
+to minimize `Rearrangement`s; every rule in the current EML theory
+classifies to a named category, with the exception noted under
+"Sub rule coverage" below.
 
 #### Dispatch
 
-`ClassifyRule<Theory, R>` is a priority template over the normalized rule:
+`ClassifyRule<Theory, R>` is implemented as a lazy
+`first_with_type<Probe, Fallback>` chain in
+`rewrite/classify.cuh`. The probe order is most-specific-first:
+deeper structural patterns (`InverseCancel`, `InversePair`,
+`HomomorphismWithInv`) come before their simpler counterparts;
+theory-parameterized classifications precede the generic
+fallback. Classifier predicates are mutually exclusive, so the
+chain is functionally equivalent to an `if constexpr` ladder.
 
-```cpp
-namespace rewrite {
-    template <class Theory, class R>
-    struct ClassifyRule {
-    private:
-        using NR = NormalizeRule_t<R>;
+Adding a category that overlaps an existing one requires inserting
+the probe at the correct position in the chain.
 
-        static consteval auto classify() {
-            if constexpr (detail::is_terminal_v<NR>)                     return detail::classify_terminal<NR>{};
-            else if constexpr (detail::is_inverse_cancel_v<NR>)          return detail::classify_inverse_cancel<NR>{};
-            else if constexpr (detail::is_inverse_pair_v<NR>)            return detail::classify_inverse_pair<NR>{};
-            else if constexpr (detail::is_hom_with_inv_v<NR>)            return detail::classify_hom_with_inv<NR>{};
-            else if constexpr (detail::is_homomorphism_v<NR>)            return detail::classify_homomorphism<NR>{};
-            else if constexpr (detail::is_distribution_v<NR>)            return detail::classify_distribution<NR>{};
-            else if constexpr (detail::is_neg_compose_v<Theory, NR>)     return detail::classify_neg_compose<Theory, NR>{};
-            else if constexpr (detail::is_neg_interaction_v<Theory, NR>) return detail::classify_neg_interaction<Theory, NR>{};
-            else if constexpr (detail::is_propagation_v<NR>)             return detail::classify_propagation<NR>{};
-            else if constexpr (detail::is_absorber_v<NR>)                return detail::classify_absorber<NR>{};
-            else if constexpr (detail::is_identity_v<NR>)                return detail::classify_identity<NR>{};
-            else if constexpr (detail::is_self_result_v<NR>)             return detail::classify_self_result<NR>{};
-            else if constexpr (detail::is_constant_eval_v<NR>)           return detail::classify_constant_eval<NR>{};
-            else                                                         return detail::classify_rearrangement<NR>{};
-        }
+#### `ConstantReturn` non-linearity gate
 
-    public:
-        using type = decltype(classify());
-    };
-
-    template <class Theory, class R>
-    using ClassifyRule_t = typename ClassifyRule<Theory, R>::type;
-}
-```
-
-Priority is most-specific-first: deeper structural patterns
-(`InverseCancel`, `InversePair`, `HomomorphismWithInv`) come before their
-simpler counterparts; theory-parameterized classifications precede the
-generic fallback. A library-internal coverage audit confirms the
-vocabulary is exhaustive for every synthetic (Op, seed-combo, ref-combo)
-pattern up to a bound.
-
-**Implementation note.** `src/rewrite/classify.cuh` implements this
-dispatch via a lazy `first_with_type<Probe, Fallback>` chain that
-resolves the OUTERMOST matching probe — functionally equivalent to
-the `if constexpr` form above because the classifier predicates are
-mutually exclusive. The `else` branches in the source read from
-`classify_identity_*` (outermost) down to `classify_constant_eval`
-(innermost), terminating at `fallback_rearrangement`. Adding a
-category that overlaps an existing one requires inserting the probe
-at the correct position in the chain.
+The `classify_constant_return` binary probe matches
+`Shape<Op, Var<N0>, Var<N1>> → Return<Canonical<ResultSeed>>` under
+a `requires (N0 != N1)` clause. The gate ensures the non-linear
+`Shape<Op, Var<N>, Var<N>> → Return<Canonical<Seed>>` form — which
+is `SelfResult<Op, Canonical<Seed>>` — is not silently absorbed as
+`ConstantReturn` if a refactor later reorders the probe chain so
+that `ConstantReturn` sits above `SelfResult`. Without the gate,
+such a reorder would shift the classification of `sub_self` and
+similar self-collision rules and quietly invalidate their
+classification pins.
 
 #### Classification under scope
 
-Classification captures the algebraic role of `(Match, Action)`; it does
-not fold in the `Scoped<D, ...>` wrapper. A rule like
+Classification captures the algebraic role of `(Match, Action)`;
+it does not fold in the `Scoped<D, ...>` wrapper. A rule like
 `Scoped<FiniteDomain, Rule<Shape<Mul, Exactly<Zero>, Var<0>>, Return<Canonical<Zero>>, ...>>`
 classifies as `Absorber<Mul, LeftSide, CanonRatZero, CanonRatZero>`.
-The scope is tracked separately via `ScopeOf<Program, Rule>`, which
-walks up from the leaf to collect all enclosing `Scoped<D, ...>`
-domains, intersecting them (defined below in "Scope extraction from
-Programs").
+The scope is tracked separately via `ScopeOf<Program, Rule>`
+(`rewrite/scope.cuh`), which walks from the program root to the
+rule leaf, intersecting every enclosing `Scoped<D, ...>`.
 
 Audits consult classification and scope jointly:
 
 - `NoConflictingRules` compares classifications *and* requires the
-  scopes to overlap (`Overlaps_v<S1, S2>`, see "Scope algebra" below).
-- `CommutativeMonoid<Theory, Op>` requires `Identity<Op, LeftSide, _>`
-  and `Identity<Op, RightSide, _>` to be present regardless of their
-  scope. The natural reading is "this operator is a commutative monoid
-  on whatever domain the identities are scoped to." If the identities
-  are unconditional (`AnyDomain` scope), the monoid is total; if scoped,
-  it's a monoid on the subdomain. A stricter
-  `UnconditionalCommutativeMonoid<Theory, Op>` concept is available for
-  callers that need the total-domain guarantee.
-- `AbelianGroup<Theory, Op>` similarly requires an `InverseCancel`
-  classification in the program; scope is reported but not required to
-  match the identity's scope.
+  scopes to overlap (`Overlaps_v<S1, S2>`).
+- `CommutativeMonoid<Theory, Op>` requires both sides of an
+  Identity classification to be present regardless of their scope.
+  The natural reading is "this operator is a commutative monoid on
+  whatever domain the identities are scoped to." A stricter
+  `UnconditionalCommutativeMonoid<Theory, Op>` exists for callers
+  that need the total-domain guarantee; EML's Mul and Add identity
+  rules both satisfy the stricter form.
+- `AbelianGroup<Theory, Op>` similarly requires either an
+  `InverseCancel` classification or a declared
+  `NegationEncoding`; scope is reported but not required to match
+  the identity's scope.
 
 #### Commutative match canonicalization
 
-The initial drop adopts the **semantic child ordering** commitment from
-Part II. Commutative operators canonicalize their children's order at
-intern time by kind-level priority (`Undef`/`NegInf`/`PosInf` < `Rat` <
-`Var*` < compound ops). Rules are written in canonical form only; a
-single `Shape<Mul, Exactly<One>, Var<0>>` covers both `Mul(1, x)` and
+Commutative operators canonicalize their children's order at
+intern time by kind-level priority
+(`Undef`/`NegInf`/`PosInf` < `Rat` < `Var*` < compound ops).
+Rules are written in canonical form only; a single
+`Shape<Mul, Exactly<One>, Var<0>>` covers both `Mul(1, x)` and
 `Mul(x, 1)` because both canonicalize to the same interned node.
 
-Mirror pairs in the prior pre-intern design collapse to single rules.
-The rule inventory (Appendix C) drops ~6 entries under this change.
-The `Mirror<R>` combinator once reserved for lifting authors out of
-writing both sides is no longer needed and is not included.
-
 Non-commutative operators (`Sub`, `Recip`, `Exp`, `Ln`) do not
-canonicalize child order; their rules preserve the natural argument
-positions.
+canonicalize child order; their rules preserve the natural
+argument positions.
 
 ### Scope algebra
 
-Domains are compile-time predicates over arity + child-kind tuples.
-Every domain satisfies `DomainC`:
+Domains are compile-time predicates over arity + child-kind tuples
+(`rewrite/domain.cuh`). Every domain satisfies `DomainC`:
 
 ```cpp
 namespace rewrite {
@@ -753,8 +640,8 @@ template <class D>
 concept DomainC = requires {
     typename D::tag;  // unique identity; used for equality in Intersect
 } && requires {
-    // Every domain declares `covers<Arity, Kinds>` as a constexpr bool.
-    { D::template covers<unary_t, std::tuple<int>> } -> std::convertible_to<bool>;
+    { D::template covers<unary_t, std::tuple<int>> }
+        -> std::convertible_to<bool>;
 };
 
 namespace domain {
@@ -768,45 +655,28 @@ namespace domain {
         template <class Arity, class Kinds> static constexpr bool covers = false;
     };
 
-    // Library default: intersection of two predicates conjoins them.
     template <class D1, class D2>
     struct Conjunction {
         using tag = Conjunction;
         template <class Arity, class Kinds>
         static constexpr bool covers =
-            D1::template covers<Arity, Kinds> && D2::template covers<Arity, Kinds>;
+            D1::template covers<Arity, Kinds>
+         && D2::template covers<Arity, Kinds>;
     };
 }
 
 }
 ```
 
-`Intersect<D1, D2>` is a library trait. It has library-level defaults
-handling `AnyDomain` / `NeverDomain` / reflexivity; theories specialize
-it for domain pairs known to be disjoint or otherwise simplifiable.
-Pairs the theory doesn't specialize fall through to the `Conjunction`
-default.
+`Intersect<D1, D2>` is a library trait. It has library-level
+defaults handling `AnyDomain` / `NeverDomain` / reflexivity;
+theories specialize it for domain pairs known to be disjoint or
+otherwise simplifiable. Pairs the theory does not specialize fall
+through to `Conjunction<D1, D2>` — conservative, overlap-preserving.
 
-```cpp
-namespace rewrite::domain {
-
-template <class D1, class D2> struct Intersect { using type = Conjunction<D1, D2>; };
-
-template <class D> struct Intersect<AnyDomain, D>    { using type = D; };
-template <class D> struct Intersect<D, AnyDomain>    { using type = D; };
-template <class D> struct Intersect<NeverDomain, D>  { using type = NeverDomain; };
-template <class D> struct Intersect<D, NeverDomain>  { using type = NeverDomain; };
-template <class D> struct Intersect<D, D>            { using type = D; };
-
-template <class D1, class D2>
-using Intersect_t = typename Intersect<D1, D2>::type;
-
-}
-```
-
-**Emptiness and overlap.** The single mechanism theories use to declare
-disjointness is specializing `Intersect<D1, D2>` to produce
-`NeverDomain`. From that, the library derives:
+**Emptiness and overlap.** The single mechanism theories use to
+declare disjointness is specializing `Intersect<D1, D2>` to
+produce `NeverDomain`. From that, the library derives:
 
 ```cpp
 namespace rewrite::domain {
@@ -818,79 +688,26 @@ namespace rewrite::domain {
 }
 ```
 
-Theories specialize `Intersect`, not `is_empty`. That keeps emptiness
-and intersection in one vocabulary and avoids divergence between two
-ways of declaring the same fact. `NormalizeProgram` drops any
-`Scoped<D, P>` with `is_empty_v<D>` true; `NoConflictingRules` uses
-`Overlaps_v<S1, S2>`. Because `Intersect` defaults to `Conjunction<D1, D2>`
-(a non-empty type) when theories don't specialize, two scopes whose
-disjointness the theory hasn't declared are treated as overlapping —
-conservative, and catches conflicts the theory didn't anticipate.
+`NormalizeProgram` drops any `Scoped<D, P>` with `is_empty_v<D>`
+true; `NoConflictingRules` uses `Overlaps_v<S1, S2>`.
 
 ### Scope extraction from Programs
 
-Rules carry their scope implicitly through enclosing `Scoped<D, P>`
-wrappers. `ScopeOf<Program, Rule>` walks a canonical program from its
-root to a specific Rule leaf, accumulating scopes via `Intersect`:
-
-```cpp
-namespace rewrite {
-
-namespace detail {
-
-// Walks Program looking for Target; AccumulatedScope threads enclosing
-// Scoped<D, ...> intersections down the recursion. Returns NeverDomain
-// when Target is not found on the path.
-template <class Program, class Target,
-          class AccumulatedScope = domain::AnyDomain>
-struct scope_of { using type = domain::NeverDomain; };
-
-// Rule leaf matches: return the accumulated scope.
-template <class M, class A, class Meta, class Acc>
-struct scope_of<Rule<M, A, Meta>, Rule<M, A, Meta>, Acc> { using type = Acc; };
-
-// Seq: search each alternative; first match wins.
-template <class First, class... Rest, class Target, class Acc>
-struct scope_of<Seq<First, Rest...>, Target, Acc> {
-    using type = typename detail::first_non_never<
-        typename scope_of<First,           Target, Acc>::type,
-        typename scope_of<Seq<Rest...>,    Target, Acc>::type
-    >::type;
-};
-template <class Target, class Acc>
-struct scope_of<Seq<>, Target, Acc> { using type = domain::NeverDomain; };
-
-// Scoped: intersect the accumulator with D, recurse.
-template <class D, class Inner, class Target, class Acc>
-struct scope_of<Scoped<D, Inner>, Target, Acc>
-    : scope_of<Inner, Target, domain::Intersect_t<Acc, D>> {};
-
-// Guarded: not a scope; pass through.
-template <class G, class Inner, class Target, class Acc>
-struct scope_of<Guarded<G, Inner>, Target, Acc>
-    : scope_of<Inner, Target, Acc> {};
-
-// Terminal: not a Rule; doesn't match.
-template <class Op, class Target, class Acc>
-struct scope_of<Terminal<Op>, Target, Acc> { using type = domain::NeverDomain; };
-
-}
-
-template <class Program, class Rule>
-using ScopeOf_t = typename detail::scope_of<Program, Rule>::type;
-
-}
-```
+`ScopeOf_t<Program, Rule>` (`rewrite/scope.cuh`) walks a canonical
+program from its root to a specific Rule leaf, accumulating scopes
+via `Intersect`. The walk returns `NeverDomain` if the target is
+not found on any path.
 
 `ScopeOf_t<CanonicalProgramFor_t<Theory, Op>, R>` is the canonical
-scope of a rule: the intersection of every `Scoped<D, ...>` wrapper
-between the program's root and `R`'s position. `NoConflictingRules`
-consults it when computing overlap; audits that tolerate scope (like
-`CommutativeMonoid`) report it back to callers via the result type.
+scope of a rule; audits consult it when computing overlap.
+`CollectShapeOrigins_t<Theory, Sig>` walks every rule in every
+operator's canonical program, producing `ShapeOrigin<Op, Rule, Shape>`
+triples for `BackendCoversTheory` to consume.
 
 ### Concepts
 
-Beyond `DomainC`, the library's concept set:
+Beyond `DomainC`, the library's concept set
+(`rewrite/concepts.cuh`):
 
 ```cpp
 namespace rewrite {
@@ -904,22 +721,18 @@ concept MatchC =
 
 template <class A>
 concept ActionC = (detail::is_return_v<A> || detail::is_normalize_v<A>)
-                  && detail::is_valid_expr_v<typename detail::inner_of_action<A>::type>;
+               && detail::is_valid_expr_v<typename detail::inner_of_action<A>::type>;
 
 template <class P>
 concept PredicateC =
     detail::is_library_predicate_v<P>
     || (detail::is_predicate_combinator_v<P>
         && detail::predicate_args_satisfy_v<P>);
-// Library predicates: rewrite::predicates::*. Combinators:
-// And, Or, Not, All, Any. No author-provided check body.
 
 template <class F>
 concept ComputeC =
     detail::is_library_primitive_v<F>
     || (detail::is_compose_v<F> && detail::compose_types_match_v<F>);
-// Library primitives: rewrite::computes::*. Compose recursively takes
-// ComputeC inners. No author-provided apply body.
 
 template <class Sig>
 concept SignatureC = requires {
@@ -941,19 +754,23 @@ template <class P>
 concept ProgramC = detail::is_well_formed_program_v<P>;
 // Well-formed: every leaf satisfies RuleC or TerminalC; every Scoped's
 // domain satisfies DomainC; the outermost Seq ends with exactly one
-// Terminal<Op>. Violations produce named error types via the audits.
+// Terminal<Op>.
+
+template <class T>
+concept TheoryC = /* has Sig satisfying SignatureC + ProgramFor<Op>
+                     for every Op ∈ Sig::ops */;
 
 }
 ```
 
-These concepts are the public contract; the `detail::` traits are the
-implementation. Each concept has a corresponding audit in Part VII
-that produces a named error type on violation, so "this type does not
-satisfy ConceptC" diagnostics point at the specific violating clause.
+These concepts are the public contract; the `detail::` traits are
+the implementation. Each concept has a corresponding audit in
+Part V that produces a named error type on violation.
 
 ### Shape tags
 
-Lowering shapes are the vocabulary the backend consumes.
+Lowering shapes are the vocabulary the backend consumes
+(`rewrite/shape.cuh`):
 
 ```cpp
 namespace rewrite::shapes {
@@ -964,81 +781,90 @@ namespace rewrite::shapes {
 }
 ```
 
-`CallChain<OpChain...>` was part of the initial vocabulary but no EML
-rule ever classified to it — `CallTree` with zero saved frames is
-strictly more general. Deleted from the library (`shape.cuh`,
-`konts.cuh`, `lower.cuh`) along with its associated `ChainKont`
-synthesis. Restore if a future theory needs linear Normalize-chains as
-a distinct shape.
+`CallChain<OpChain...>` was part of the initial vocabulary but no
+EML rule ever classified to it — `CallTree` with zero saved frames
+is strictly more general. It has been deleted from the library
+(shape, lower, konts); restore if a future theory needs linear
+Normalize-chains as a distinct shape.
 
 #### Terminal placement invariant
 
-The `Terminal<Op>` element in every `ProgramFor<Op>` MUST sit at the
-outermost `Seq`, not inside any `Scoped<D, ...>` or `Guarded<G, ...>`
-wrapper. The reason is structural: `NormalizeProgram` folds
-`Scoped<D1, Scoped<D2, ...>>` through `Intersect<D1, D2>` and drops
-`Scoped<NeverDomain, ...>` to `Seq<>`. A Terminal nested in such a
-scope would silently disappear when the scope reduces to empty,
-leaving the op's ProgramFor without its Terminal fallback.
+The `Terminal<Op>` element in every `ProgramFor<Op>` MUST sit at
+the outermost `Seq`, not inside any `Scoped<D, ...>` or
+`Guarded<G, ...>` wrapper. The reason is structural:
+`NormalizeProgram` folds `Scoped<D1, Scoped<D2, ...>>` through
+`Intersect<D1, D2>` and drops `Scoped<NeverDomain, ...>` to
+`Seq<>`. A `Terminal` nested in such a scope would silently
+disappear when the scope reduces to empty.
 
 The `program_well_formed_v<P>` predicate — consumed by
-`ProgramC<P>` (concepts.cuh) and by `CanonicalProgramFor_t`'s
-internal `static_assert` — enforces this: a malformed placement
-surfaces `errors::TerminalNotLast<Op, Program>` at the theory's
-concept-check or canonical-form site.
+`ProgramC<P>` and by `CanonicalProgramFor_t`'s internal
+`static_assert` — enforces this: a malformed placement surfaces
+`errors::TerminalNotLast<Op, Program>` at the theory's concept-check
+or canonical-form site.
 
-`ShapeOf<NormalizedAction>` maps a normalized action to a shape tag via
-structural pattern dispatch. `CallTree<Plan>` covers actions with multiple
-non-flat arguments (e.g., `SubCase<Ln, Ln>`); `Plan` is a CPS-transformed
-type-level sequence of stages, each carrying its saved arguments and its
-post-operation.
+`ShapeOf<NormalizedAction>` maps a normalized action to a shape
+tag via structural pattern dispatch. `CallTree<Plan>` covers
+actions with multiple Normalize levels; `Plan` is a CPS-transformed
+type-level sequence of stages.
 
-`CollectShapeOrigins_t<Theory, Sig>` walks every rule in every operator's
-canonical program, producing `ShapeOrigin<Op, Rule, Shape>` triples.
-`CollectShapes_t` is the deduplicated shape projection. The backend's
-`SupportedShapes` must cover `CollectShapes_t`; the audit
-`BackendCoversTheory` (Part VII) enforces this.
+`CollectShapeOrigins_t<Theory, Sig>` walks every rule in every
+operator's canonical program, producing `ShapeOrigin<Op, Rule, Shape>`
+triples. `CollectShapes_t` is the deduplicated shape projection. The
+backend's `SupportedShapes` must cover `CollectShapes_t`;
+`BackendCoversTheory` (Part V) enforces this with per-origin
+diagnostics.
 
 ### The two interpreter scaffolds
 
-The library ships two catamorphism scaffolds over the Program AST,
-sharing an internal structural walk but exposing distinct interfaces.
+The library ships two catamorphism scaffolds over the Program AST.
 
-**`InterpretForRuntime`** is the Decision-emitting catamorphism. It
-drives the kernel's runtime rewriting. Backends provide handlers for
-matching (`MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`)
-and lowering (`Lower<ShapeTag>`). The scaffold walks
-`CanonicalProgramFor_t<Theory, Op>`, invokes handlers per rule, and
-emits a `Decision` for the first-fired rule (or falls through to
-`Terminal<Op>`).
+**`InterpretForRuntime`** (`rewrite/interpret_runtime.cuh`) is the
+Decision-emitting catamorphism. It drives the kernel's runtime
+rewriting. Backends provide handlers for matching
+(`MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`) and
+lowering (`Lower<ShapeTag>`); the scaffold walks
+`CanonicalProgramFor_t<Theory, Op>`, invokes handlers per rule,
+and emits a `Decision` for the first-fired rule (or signals the
+caller should fall through to the backend's `TerminalEmit<Op>`).
 
-```cpp
-namespace rewrite {
-    template <class Backend, class Theory, class Op, class... ChildKinds>
-    struct InterpretForRuntime;
-}
-```
+**`InterpretForStatic`** (`rewrite/interpret_static.cuh`) is the
+string/data-producing catamorphism. Backends provide a Renderer
+with `render_rule` / `render_terminal` / `render_scoped_open/close`
+/ `render_guarded_open/close` / `render_seq_open/close/sep`
+methods. The scaffold walks the same AST but consumes only
+structural data — no `State*`, no `Expr`, no `Decision`.
 
-**`InterpretForStatic`** is the string/data-producing catamorphism.
-Backends provide `render_rule`, `render_match`, `render_action`,
-`render_meta`. The scaffold walks the same AST but consumes only the
-structural data — no `State*`, no `Expr`, no `Decision`. It is reserved
-for docs emitters, egglog generators, measure checkers, and cost
-estimators. No consumer at the initial drop; reserving the API ensures
-future interpreters are additive.
+Four concrete renderers ship in `rewrite/renderers.cuh`:
 
-```cpp
-namespace rewrite {
-    template <class Renderer, class Theory, class Op>
-    struct InterpretForStatic;
-}
-```
+- `RuleNameDumper` — emits one line per rule tag. Proves the
+  scaffold walks the full AST.
+- `ClassificationReport` — emits
+  `<rule_name> -> <classification_tag>` per rule. Shows the
+  classifier's decision per rule.
+- `MeasureReport` — emits
+  `<rule_name>  class=<MeasureClass> match=<N> action=<M> delta=<±K>`
+  per rule. Uses `ExpectedMeasureClass_t` + the `match_nodes` /
+  `action_nodes` traits from audits.cuh. When `MeasureConsistency`
+  fails, this report names exactly which rule(s) have the
+  unexpected node-count delta.
+- `CostReport` — emits `<rule_name>  shape=<ShapeTag> cost=<N>`
+  per rule. Cost weights: `PureReturn` = 0, `ReturnCompute` = 1,
+  `TailInto<Op>` = 2, `CallTree<Plan>` = 2 + (#stages). Useful for
+  the CPU-side planner when choosing between candidate rewrites.
+
+All four renderers are exercised by `theory/eml/audits.cuh`, which
+instantiates the scaffold on `EmlTheory::ProgramFor<Mul>` and
+asserts the returned type is `std::string`. Additional interpreters
+(egglog generator, docs emitter) are additive files consuming the
+same scaffold — `ClassificationReport` and `MeasureReport` serve
+as templates.
 
 ### Structural construction surface
 
-With the DSL closed over primitive vocabularies, the remaining places
-where authors supply names (not bodies) are structural choices the
-library verifies:
+With the DSL closed over primitive vocabularies, the remaining
+places where authors supply names (not bodies) are structural
+choices the library verifies:
 
 | Construct | What authors choose | What the library verifies |
 | --- | --- | --- |
@@ -1049,110 +875,129 @@ library verifies:
 
 The remaining irreducible trust surface is:
 
-- **`intern_for<Op>`** correctness — named invariants I1–I3, CI-property-tested.
-- **`ArityOf<Op>` / `KindsAllowed<Op>`** specializations (one line per operator).
+- **`intern_for<Op>`** correctness — named invariants I1–I3,
+  CI-property-tested.
+- **`ArityOf<Op>` / `KindsAllowed<Op>`** specializations
+  (one line per operator).
 - **`NegationEncoding`** declaration (one line per theory,
   consistency-audited).
-- **Library primitives** (`computes::*`, `predicates::*`) — library-owned,
-  verified once per primitive.
+- **Library primitives** (`computes::*`, `predicates::*`) —
+  library-owned, verified once per primitive.
 
-Each trust point is library-owned or one-line-per-theory, and each has a
-named audit. There is no author-supplied body affecting rewrite
-correctness.
+Each trust point is library-owned or one-line-per-theory, and
+each has a named audit.
 
 ### Compute: primitive vocabulary
 
 `Compute<Prim, Args...>` takes a library-provided primitive or a
-`Compose` over them. There is no author-supplied `apply`. The library
-ships the full primitive set once, verifies each primitive exhaustively
-and symbolically, and exposes the vocabulary for theories to use.
+`Compose` over them (`rewrite/computes.cuh`). There is no
+author-supplied `apply` body.
 
 ```cpp
 namespace rewrite::computes {
 
-// Rational arithmetic primitives. Each has a declared input kind list,
-// output kind, and a set of library-verified properties.
-struct RatAdd     {};   // (Rat, Rat) → Rat
-struct RatSub     {};   // (Rat, Rat) → Rat
-struct RatMul     {};   // (Rat, Rat) → Rat
-struct RatNeg     {};   // (Rat) → Rat
+struct RatAdd {
+    using input_kinds = std::tuple<syntax::eml::Rat, syntax::eml::Rat>;
+    using output_kind = syntax::eml::Rat;
+    template <class StateT, class ExprT>
+    [[nodiscard]] __device__ static ExprT apply(StateT* s, ExprT a, ExprT b);
+};
+// RatSub, RatMul, RatNeg follow the same pattern.
 
-// Composition: Compose<Outer, Inner0, Inner1, ...> applies Outer to the
-// outputs of Inner0, Inner1, ... each of which is itself a Compute primitive
-// (or another Compose). Types are checked: each Inner's output kind must
-// match Outer's corresponding input kind.
 template <class Outer, class... Inners> struct Compose {};
 
 }
 ```
 
-Current EML theory only needs the four rational arithmetic primitives
-above. Future primitives considered but not shipped at landing:
-`RatRecip` (Rat → Rat), `RatAbs` (Rat → Rat), `RatFromInt`
-(IntLit → Rat), `RatCompare` (Rat, Rat → SignKind returning -1/0/1).
-Each added primitive must land a `properties_of<Prim>` specialization
-and a `tests/compute_primitives.rs` case — the library audit machinery
-is set up for them, they just aren't needed yet.
+The four primitives are implemented in
+`rewrite/computes.cuh::detail::library_primitives`; adding a
+primitive to that tuple automatically routes it through
+`is_library_primitive_v`, the property well-formedness fold, and
+the Rust test-coverage manifest in `tests/compute_primitives.rs`.
 
-Concept:
+Each primitive declares a tuple of algebraic properties
+(`properties_of<Prim>`). The library ships:
+
+- `CommutativeIn<I, J>` — argument positions I, J may be swapped.
+- `IdentityOn<Seed>` — full (two-sided) identity.
+- `RightIdentityOn<Seed>` — one-sided identity; requires binary
+  primitive.
+- `AbsorberOn<Seed>` — two-sided absorber.
+- `InverseOf<OtherPrim>` — `Prim(x, OtherPrim(x))` = identity.
+- `Involution` — `Prim(Prim(x)) = x` (unary).
+
+Theory-independent properties (Commutativity, Involution,
+InverseOf) are declared in `rewrite/computes.cuh::properties_of`.
+Theory-chosen seeds (IdentityOn / AbsorberOn / RightIdentityOn)
+live in `theory/eml/compute_properties.cuh::theory_properties_of`
+and concatenate with library properties via `all_properties_of_t`.
+
+The `ComputePrimitiveConsistent<Prim>` audit verifies every
+declared property is structurally well-formed against the
+primitive's `input_kinds` / `output_kind`: `CommutativeIn<I, J>`
+requires `I < arity && J < arity && kinds[I] == kinds[J]`;
+`IdentityOn<Seed>` requires `Seed::kind == output_kind`; etc.
+Failure surfaces
+`errors::ComputePrimitiveMalformed<Prim, Property>` in the compile
+trace.
+
+Runtime semantic verification over a bounded rational domain
+lives in `tests/compute_primitives.rs` (enumerates
+|num|, |denom| ≤ 64 against the Rust reference implementation).
+
+#### Backend bridges for Compute
+
+Compute primitives need an Expr to return on overflow and a way to
+intern freshly-computed values. Two customization points:
 
 ```cpp
-namespace rewrite {
+namespace rewrite::computes {
 
-template <class F>
-concept ComputeC =
-    detail::is_library_primitive_v<F>
-    || (detail::is_compose_v<F> && detail::compose_types_match_v<F>);
+template <class State>
+struct OverflowPolicy {
+    // Primary template unspecialized; theories opt in.
+};
+
+template <class StateT>
+struct BackendRatIntern {
+    static_assert(sizeof(StateT) == 0,
+                  "Theory must specialize rewrite::computes::BackendRatIntern");
+};
+
+template <class StateT>
+[[nodiscard]] __device__ auto rat_arith_result(StateT* s, int v)
+    -> decltype(BackendRatIntern<StateT>::intern_rat(s, static_cast<int8_t>(v)))
+{
+    if (v < -128 || v > 127) [[unlikely]] {
+        s->overflow = true;
+        return OverflowPolicy<StateT>::undef_expr();
+    }
+    return BackendRatIntern<StateT>::intern_rat(s, static_cast<int8_t>(v));
+}
 
 }
 ```
 
-No author-facing `F::apply`, no author test vectors. Every primitive's
-correctness is library-owned:
-
-- **Exhaustive testing at CI time** over a bounded domain (`|num|, |denom| ≤ 64`
-  for Rat primitives — ~10^8 pairs per binary op, feasible as a CI job).
-- **Symbolic verification** of algebraic properties (`CommutativeIn<0, 1>`
-  for `RatMul` and `RatAdd`; `IdentityOn<Rat{1, 1}>` for `RatMul`;
-  `AbsorberOn<Rat{0, 1}>` for `RatMul`; `InverseOf<RatNeg>` for `RatAdd`
-  under the appropriate domain; etc.). The property set is encoded in
-  `rewrite::computes::properties_of<Prim>` and audited by the library's
-  `ComputePrimitiveConsistent<Prim>` concept — run once per primitive,
-  verified via the same exhaustive testing plus algebraic-law checkers.
-- **Compose inherits properties by algebraic rule** — the library proves
-  that `Compose<Outer, Inner...>` has certain properties when Outer and
-  each Inner have them.
-
-Theory authors never write correctness-affecting code. A theory that
-needs a computation the primitive vocabulary doesn't provide must land
-the new primitive in `rewrite::computes::` as a library change, where
-it's audited once for everyone.
-
-Usage in rules looks like:
-
-```cpp
-Rule<match::Shape<Mul, match::Var<0>, match::Var<1>>,
-     action::Return<action::Compute<computes::RatMul,
-                                     action::Ref<0>, action::Ref<1>>>,
-     meta::Tag<"mul_rat_rat">>
-```
+EML specializes both in `theory/eml/compute_properties.cuh`:
+`OverflowPolicy<backend::gpu::State>::undef_expr()` returns
+`theory::eml::CanonUndef::expr()`;
+`BackendRatIntern<backend::gpu::State>::intern_rat(s, v)` interns
+a Rat node through the pool.
 
 ### Predicates: primitive vocabulary
 
 `Where<Pred>` and `Satisfies<N, Pred>` take a structural predicate
-expression over library primitives — not an arbitrary `check` method.
+expression over library primitives (`rewrite/predicates.cuh`).
 
 ```cpp
 namespace rewrite::predicates {
 
-// Kind inspection (compile-time on the bound var's kind).
 template <class K>            struct KindEquals  {};
-struct IsFinite   {};   // kind is not NegInf, PosInf, or Undef
-struct IsInfinite {};   // kind is NegInf or PosInf
+struct IsFinite   {};
+struct IsInfinite {};
 struct IsUndef    {};
 struct IsRat      {};
 
-// Rat-value inspection (runtime pool read; no side effects).
 template <auto V>             struct RatEqualsLit {};
 template <auto Lo, auto Hi>   struct RatInRange   {};
 struct RatPositive  {};
@@ -1160,249 +1005,28 @@ struct RatNegative  {};
 struct RatZero      {};
 struct RatNonZero   {};
 
-// Relational (runtime, pure).
-struct RatEq   {};   // applied to Bindings via Where<RatEq<Ref<M>, Ref<N>>>
+struct RatEq   {};
 struct RatLess {};
 
-// Boolean combinators.
 template <class P1, class P2> struct And {};
 template <class P1, class P2> struct Or  {};
 template <class P>            struct Not {};
-template <class... Ps>        struct All {};  // short-circuiting n-ary And
-template <class... Ps>        struct Any {};  // short-circuiting n-ary Or
+template <class... Ps>        struct All {};
+template <class... Ps>        struct Any {};
 
 }
 ```
 
-`PredicateC<P>` is structural:
+The library's match evaluator interprets each primitive — a small
+switch over the predicate's tag type, no user callbacks involved.
+Adding a new predicate is a library change, scoped and audited.
 
-```cpp
-template <class P>
-concept PredicateC =
-    detail::is_library_predicate_v<P>
-    || (detail::is_predicate_combinator_v<P> &&
-        detail::predicate_args_satisfy_v<P>);
-```
+### Plan metaprogram
 
-The library's match evaluator interprets each primitive — a small switch
-over the predicate's tag type, no user callbacks involved. Adding a new
-predicate is a library change, scoped and audited.
-
-### The remaining runtime trust base
-
-`intern_for<Op>` is the pool's API, not a DSL construct. It's the one
-piece of runtime code the framework trusts as a base layer. Rather than
-treating it as ambient, the framework names its invariants:
-
-- **(I1) Idempotence.** `intern_for<Op>(s, args)` returns the same Expr
-  on repeated calls within a thread's lifetime.
-- **(I2) Commutative canonicalization.** For commutative `Op`,
-  `intern_for<Op>(s, {a, b}) == intern_for<Op>(s, {b, a})` via the
-  semantic child ordering (Part II).
-- **(I3) Consistency.** The Expr returned maps to a Node with `node_op(n)
-  == Op` and children matching the canonicalized arguments.
-
-These are named invariants, property-tested in CI against
-`flat_pool_machine.cuh`. They are not compile-time closed (no template
-can verify a runtime pool implementation), but they are audited, not
-ambient.
-
-### Trust grading summary
-
-After the closure, the trust surface grades as:
-
-| Construct | Verification |
-| --- | --- |
-| `Compute<Prim, Args...>` where `Prim ∈ computes::*` or `Compose` thereof | Library-owned: exhaustive testing + symbolic property verification |
-| `Where<Pred>` / `Satisfies<N, Pred>` where `Pred` is a structural predicate expression | Library-owned: tag-dispatched interpretation, no user code |
-| `Lower<Shape>` (library-owned specialization) | Signature + author review; no per-theory extension |
-| `intern_for<Op>` (`flat_pool_machine.cuh`) | Named invariants I1–I3; CI property tests |
-
-Every item is library-owned or invariant-bound. No author-supplied body
-affects rewrite correctness.
-
----
-
-## Part V: The GPU backend
-
-The backend splits into a generic layer (`backend::gpu::`) hosting
-runtime primitives and library-parameterized templates, and an
-EML-specific layer (`backend::gpu::eml::`) hosting every type that
-names a `theory::eml::*` or `syntax::eml::*` symbol.
-
-### Runtime primitives
-
-Runtime types split between the generic and EML-specific backend layers.
-
-**Generic (`backend::gpu::`)** — templates and free functions whose
-definitions don't depend on the theory's concrete shape set:
-
-```cpp
-namespace backend::gpu {
-
-// SavedFrame size depends on the theory; the generic layer provides a
-// template, and the EML layer pins it to a concrete alias.
-template <size_t N>
-struct SavedFrameN {
-    Expr slots[N];
-};
-
-// Decision is also templated over SavedFrame so TreeKont /
-// kont_dispatch_impl can operate without knowing the concrete slot count.
-template <class SavedFrame>
-struct DecisionT {
-    enum Kind : uint8_t { DONE, TAIL, CALL };
-    Kind        kind;
-    uint8_t     alg;      // alg index, for TAIL and CALL
-    uint8_t     cont;     // kont index, for CALL
-    Expr        val;      // primary value: result on DONE, head on TAIL/CALL
-    Expr        arg2;     // second argument for binary TAIL
-    SavedFrame  frame;    // saved state for CALL
-};
-
-// Helper constructors take the concrete DecisionT<SavedFrame> from the
-// point of use; expressed via CTAD at the call site in Lower specializations.
-template <class SF> __device__ DecisionT<SF> done(Expr v);
-template <class SF> __device__ DecisionT<SF> tail (uint8_t alg, Expr a, Expr b = {});
-template <class SF> __device__ DecisionT<SF> call (uint8_t alg, uint8_t cont,
-                                                    Expr head, const SF& frame = {});
-
-// Arity-polymorphic intern: dispatches on ArityOf<Op> to the underlying
-// intern_unary / intern_binary in flat_pool_machine.cuh. Honors the
-// commutative-canonicalization invariant (I2) — for commutative Ops,
-// children are sorted by semantic priority (Part II) before interning.
-template <class Op, class... Ks>
-__device__ Expr intern_for(State* s, const rewrite::ChildExprs<Ks...>& cs);
-
-}
-```
-
-**EML-specific (`backend::gpu::eml::`)** — concrete aliases pinning the
-generic templates to this basis's sizes, plus the alg-tag registry
-naming theory ops:
-
-```cpp
-namespace backend::gpu::eml {
-
-// kMaxSavedSlots is defined alongside SupportedShapes (below) after the
-// Plan section. The forward reference here just says: pinned once
-// SupportedShapes is declared.
-using SavedFrame = backend::gpu::SavedFrameN<kMaxSavedSlots>;
-using Decision   = backend::gpu::DecisionT<SavedFrame>;
-
-struct Frame {
-    uint8_t    kont_index;
-    SavedFrame saved;
-};
-
-// Alg-tag registry: one tag per theory op, in a fixed order. The index
-// is the Decision::alg value.
-struct AlgMul   {};
-struct AlgSub   {};
-struct AlgAdd   {};
-struct AlgLn    {};
-struct AlgExp   {};
-struct AlgRecip {};
-
-using Algs = std::tuple<AlgMul, AlgSub, AlgAdd, AlgLn, AlgExp, AlgRecip>;
-
-template <class AlgTag>
-inline constexpr uint8_t alg_index_v =
-    rewrite::detail::index_of<Algs, AlgTag>::value;
-
-template <class Op>
-using alg_tag_for =
-    std::conditional_t<std::is_same_v<Op, theory::eml::Mul>,   AlgMul,
-    std::conditional_t<std::is_same_v<Op, theory::eml::Sub>,   AlgSub,
-    std::conditional_t<std::is_same_v<Op, theory::eml::Add>,   AlgAdd,
-    std::conditional_t<std::is_same_v<Op, theory::eml::Ln>,    AlgLn,
-    std::conditional_t<std::is_same_v<Op, theory::eml::Exp>,   AlgExp,
-    std::conditional_t<std::is_same_v<Op, theory::eml::Recip>, AlgRecip,
-    void>>>>>>;  // void triggers SFINAE failure for unrecognized ops
-
-}
-```
-
-All Lower specializations in the generic layer use `backend::gpu::eml::`
-names (via `using namespace` at the call site or explicit qualification)
-to get the concrete `Decision`, `SavedFrame`, `alg_index_v`, etc.
-`theory::eml::Mul` etc. refer to `syntax::eml::Mul` tags re-exported
-into `theory::eml::` via namespace-level `using` declarations.
-
-### `Lower<ShapeTag>` specializations
-
-Each supported shape has one `Lower` specialization emitting a
-`Decision`. All specializations are generic on the shape's type
-parameters: `Lower<TailInto<Op>>` is generic in `Op`, not per-operator.
-The theory only enters through `alg_index_v<alg_tag_for<Op>>` and
-`kont_index_v<K>`, which look up the per-binary `Algs` and `Konts`
-tuples. So Lower specializations live in `backend::gpu::` alongside
-the primary template.
-
-```cpp
-namespace backend::gpu {
-
-template <class ShapeTag> struct Lower;
-
-template <>
-struct Lower<rewrite::shapes::PureReturn> {
-    template <class E, class Bindings>
-    __device__ static Decision emit(State* s, const Bindings& b) {
-        return done(resolve_flat<E>(s, b));
-    }
-};
-
-template <class F>
-struct Lower<rewrite::shapes::ReturnCompute<F>> {
-    template <class Args, class Bindings>
-    __device__ static Decision emit(State* s, const Bindings& b) {
-        auto values = std::apply(
-            [&](auto... refs) { return std::tuple{resolve_value(s, b, refs)...}; },
-            Args{});
-        auto out = std::apply([](auto... xs) { return F::apply(xs...); }, values);
-        return done(intern_value(s, out));
-    }
-};
-
-template <class Op>
-struct Lower<rewrite::shapes::TailInto<Op>> {
-    template <class Args, class Bindings>
-    __device__ static Decision emit(State* s, const Bindings& b) {
-        return tail<alg_tag_for<Op>>(resolve_flat<Args>(s, b)...);
-    }
-};
-
-template <class Plan>
-struct Lower<rewrite::shapes::CallTree<Plan>> {
-    template <class Args, class Bindings>
-    __device__ static Decision emit(State* s, const Bindings& b) {
-        using HeadStage = detail::plan_head_t<Plan>;
-        using Rest      = detail::plan_tail_t<Plan>;
-        using SF        = backend::gpu::eml::SavedFrame;
-
-        Decision d;
-        d.kind  = Decision::CALL;
-        d.alg   = alg_index_v<alg_tag_for<typename HeadStage::alg>>;
-        d.cont  = kont_index_v<TreeKont<HeadStage, Rest>>;
-        // First stage's HeadExpr is resolved from Bindings only; no
-        // forwarded value yet, so pass a zero Expr as a placeholder
-        // (resolve_head will not read it because Result can't appear
-        // in a first-stage HeadExpr by construction).
-        d.val   = HeadStage::prepare_head(s, Expr{}, b);
-        d.frame = HeadStage::template prepare_saved<Bindings::size(), SF>(s, b);
-        return d;
-    }
-};
-
-}
-```
-
-### CPS transform: `Plan` and `Stage`
-
-A `CallTree<Plan>` shape encodes a tree-structured action's lowering.
-The library performs the CPS transform once per normalized action and
-reuses the resulting `Plan` type across rules producing identical
-post-canonicalization structure.
+`CallTree<Plan>` encodes a tree-structured action's lowering. The
+library defines Plan element types and resolvers in
+`rewrite/plan.cuh`; the backend runs a metaprogram on raw action
+trees to produce canonical Plans.
 
 #### Placeholder grammar
 
@@ -1412,64 +1036,122 @@ references via two distinct placeholder kinds:
 ```cpp
 namespace rewrite::plan {
 
-// In HeadExpr and Saved: refers to Bindings[N]. Resolved at CALL time
-// when prepare_head / prepare_saved run (Bindings still available).
-template <size_t N> struct Slot {};
-
-// In BArgs: refers to SavedFrame.slots[I]. Resolved when the
-// continuation fires; Bindings are no longer available at that point.
-template <size_t I> struct SavedRef {};
-
-// In BArgs: refers to the Expr the inner call's DONE delivered.
-struct Result {};
-
-// Tuple wrapping the positional arguments to Build<BuildOp, ...>.
+template <size_t N> struct Slot {};        // Bindings[N] at CALL-site resolution
+template <size_t I> struct SavedRef {};    // SavedFrame.slots[I] at continuation-fire time
+struct Result {};                          // Expr the inner call's DONE delivered
 template <class... Elems> struct BuildArgs {};
 
 }
 ```
 
-Grammars:
-
-```
-HeadExpr ::= Slot<N> | Canonical<Seed> | Build<Op, HeadExpr...>
-Saved    ::= std::tuple<Slot<N>...>
-BArg     ::= SavedRef<I> | Canonical<Seed> | Result | Build<Op, BArg...>
-BArgs    ::= BuildArgs<BArg...>
-```
-
 Disjoint placeholder sets keep the resolver library type-safe:
-`resolve_head` never sees `SavedRef` or `Result`; `resolve_barg` never
-sees `Slot`.
+`resolve_head` never sees `SavedRef` or a raw `Result` outside the
+forwarded-head case; `resolve_barg` never sees `Slot`.
 
 #### Plan structure
 
 ```cpp
 namespace rewrite::plan {
 
-// A Stage is one non-terminal continuation level.
-//   Alg       — operator whose Alg the stage calls
-//   HeadExpr  — the expression to normalize (read from Bindings)
-//   Saved     — tuple of Slots saved into SavedFrame for combine
-//   BuildOp   — operator to Build when the continuation fires
-//   BArgs     — BuildArgs<BArg...> describing positional arguments
-template <class Alg, class HeadExpr, class Saved, class BuildOp, class BArgs>
+template <class Alg, class HeadExpr, class Saved, class BuildOp,
+          class BArgs, class CarrySaved = std::tuple<>>
 struct Stage;
 
-// A Tail is the terminal stage. Its alg's DONE is the plan's output;
-// no combine runs.
 template <class Alg, class HeadExpr, class Saved>
 struct Tail;
 
-// A Plan is an ordered Seq: zero or more Stages followed by exactly one Tail.
 template <class... Elems> struct Seq {};
+
+struct Identity {};  // BuildOp sentinel — combine forwards SavedRef<0> raw
+                     // rather than interning a fresh Op node.
 
 }
 ```
 
-Example — the `SubCase<Ln, Ln>` rule's action
+A Stage has six parameters:
+
+- `Alg` — operator whose Alg the stage calls (value-level index via
+  `backend::gpu::eml::alg_index_v<Alg>`).
+- `HeadExpr` — the expression to normalize (read from `Bindings` at
+  CALL-site, or `Result` to forward the previous stage's combined
+  value).
+- `Saved` — tuple of `Slot<N>` placeholders copied into the
+  `SavedFrame` at CALL time.
+- `BuildOp` — operator to `Build` when the continuation fires. A
+  sentinel `plan::Identity` signals "forward SavedRef<0> raw
+  without interning" (used by `PlanRecipMul` to avoid triggering
+  `recip_recip`).
+- `BArgs` — `BuildArgs<...>` with each positional argument resolved
+  via `SavedRef<I>`, `Canonical<S>`, or `Result`.
+- `CarrySaved` — tuple of placeholders populated into the *next*
+  frame (not the current one). Default is empty; used by
+  `PlanRecipMul` to thread `r_a` across the second Recip stage.
+
+#### Resolver library
+
+Stage methods (`prepare_head`, `prepare_saved`, `carry`, `combine`)
+have generic implementations on the primary template, backed by
+three structural resolvers (`resolve_head<E>`, `resolve_barg<A>`,
+`fill_saved<Saved>`). The resolver library is ~80 lines of
+`if constexpr` template code; NVCC inlines per instantiation, so
+emitted PTX matches hand-written lowering.
+
+#### `derive::build_to_plan` metaprogram
+
+`backend/gpu/eml/supported_shapes.cuh::derive::build_to_plan<Build>`
+converts a raw `expr::Build<...>` action tree into a canonical
+`plan::Seq<Stage..., Tail>` type. Algorithm:
+
+- **Base case (all args flat):** single `Tail<AlgFor<Op>, Head, ()>`.
+- **Single non-flat arg at position K:** recurse on the non-flat
+  arg, splice in a `Stage` that saves the flat args and posts
+  `BuildOp=Op` with `Result` at position K.
+- **Two non-flat args, both unary `Build<UnaryOp, FlatArg>` with
+  flat inner args:** emit the 3-entry `Identity + CarrySaved` form
+  (`recursive_two_unary`). The first stage uses
+  `BuildOp=plan::Identity` and forwards the flat arg of the second
+  unary call raw; `CarrySaved=<Result>` populates the next frame's
+  slot with `r_inner1`. The second stage then builds
+  `OuterOp(SavedRef<0>=r_inner1, Result=r_inner2)`.
+- **Two non-flat args, right side is two-level-unary** (A0 =
+  `Build<op1, flat>`, A1 = `Build<op2_outer, Build<op2_inner, flat>>`):
+  emit the 4-entry `recursive_two_right_deep` form. Inserts an
+  extra stage between s1 (op2_inner) and the Tail for op2_outer's
+  dispatch, with `r_op1(flat)` carried via `SavedRef<0>` through
+  both middle stages. Verified by the `SyntheticRightDeep`
+  `static_assert` in `supported_shapes.cuh`.
+- **Two non-flat args, left side is two-level-unary:** mirror of
+  the above (`recursive_two_left_deep`). Verified by
+  `SyntheticLeftDeep`.
+- **Two non-flat args, both sides deep, or deeper than two-level
+  unary:** routes to `errors::UnsupportedPlanShape<Build>` via the
+  `recursive_two_unsupported` fallback. The error template is
+  instantiated only when a downstream `canonical_plan` /
+  `Lower<ShapeTag>` site consumes the type — that use point fires
+  the `static_assert(sizeof(Build) == 0)` inside the error
+  template. Hand-write a `canonical_plan<MyBuild>` specialization
+  to bypass. Verified by the `SyntheticBothDeep` assertion, which
+  confirms the routing without consuming the error type.
+
+Current raw action trees and their derived plans are pinned by
+`static_assert`s in `supported_shapes.cuh`, so any regression in
+the metaprogram fails at compile time with the offending `Raw*`
+named in the trace.
+
+#### Plan canonicalization for deduplication
+
+Two Plans with the same structural shape — up to variable
+renaming — canonicalize to identical types and share a
+`CallTree<Plan>` shape tag (and hence a `TreeKont<Stage, Rest>`
+index). `Slot<N>` indices are assigned by the order Refs appear in
+the action (left-to-right traversal); `SavedRef<I>` by position in
+the Saved tuple.
+
+#### Example: `sub_ln_ln`
+
+The action
 `Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Normalize<Build<Recip, Ref<1>>>>>>>`
-canonicalizes to:
+derives to:
 
 ```
 plan::Seq<
@@ -1486,252 +1168,28 @@ plan::Seq<
 >
 ```
 
-The `Result` in the second Stage's `HeadExpr` means "the head for this
-stage is the previous stage's combine output, forwarded via the
-`call<...>` decision." In the Tail, `HeadExpr = Result` means the same.
-
-#### Resolver library (Strategy I)
-
-Stage and Tail expose generic `prepare_head`, `prepare_saved`, `combine`
-methods implemented once on the primary template, backed by three
-structural resolvers. No per-Stage specialization is required; NVCC
-inlines per instantiation.
-
-```cpp
-namespace rewrite::plan::detail {
-
-// resolve_head<E>: HeadExpr → Expr, using Bindings only. Includes the
-// Result case for stages where HeadExpr = Result (i.e., "forward the
-// incoming combined value"); at Lower-emit time the incoming value is
-// `intern_for<prev BuildOp>(...)` which we already computed.
-template <class E> struct resolve_head;
-
-template <size_t K>
-struct resolve_head<Slot<K>> {
-    template <size_t N>
-    __device__ __forceinline__ static Expr
-    call(State*, Expr /*forwarded*/, const Bindings<N>& b) { return b[K]; }
-};
-
-template <class Seed>
-struct resolve_head<Canonical<Seed>> {
-    template <size_t N>
-    __device__ __forceinline__ static Expr
-    call(State*, Expr, const Bindings<N>&) { return canonical_expr_v<Seed>; }
-};
-
-template <>
-struct resolve_head<Result> {
-    template <size_t N>
-    __device__ __forceinline__ static Expr
-    call(State*, Expr forwarded, const Bindings<N>&) { return forwarded; }
-};
-
-template <class Op, class... Cs>
-struct resolve_head<Build<Op, Cs...>> {
-    template <size_t N>
-    __device__ __forceinline__ static Expr
-    call(State* s, Expr forwarded, const Bindings<N>& b) {
-        return intern_for<Op>(s, ChildExprs<kind_of_expr_t<Cs>...>{
-            resolve_head<Cs>::call(s, forwarded, b)...});
-    }
-};
-
-// resolve_barg<A>: BArg → Expr, using SavedFrame and incoming result.
-template <class A> struct resolve_barg;
-
-template <size_t I>
-struct resolve_barg<SavedRef<I>> {
-    template <class SF>
-    __device__ __forceinline__ static Expr
-    call(State*, Expr, const SF& frame) { return frame.slots[I]; }
-};
-
-template <>
-struct resolve_barg<Result> {
-    template <class SF>
-    __device__ __forceinline__ static Expr
-    call(State*, Expr result, const SF&) { return result; }
-};
-
-template <class Seed>
-struct resolve_barg<Canonical<Seed>> {
-    template <class SF>
-    __device__ __forceinline__ static Expr
-    call(State*, Expr, const SF&) { return canonical_expr_v<Seed>; }
-};
-
-template <class Op, class... Cs>
-struct resolve_barg<Build<Op, Cs...>> {
-    template <class SF>
-    __device__ __forceinline__ static Expr
-    call(State* s, Expr result, const SF& frame) {
-        return intern_for<Op>(s, ChildExprs<kind_of_expr_t<Cs>...>{
-            resolve_barg<Cs>::call(s, result, frame)...});
-    }
-};
-
-// fill_saved<Saved>: populate a SavedFrame from Bindings.
-template <class Saved> struct fill_saved;
-
-template <class... Slots>
-struct fill_saved<std::tuple<Slots...>> {
-    template <class SF, size_t N>
-    __device__ __forceinline__ static void
-    call(SF& frame, const Bindings<N>& b) {
-        size_t i = 0;
-        ((frame.slots[i++] = b[detail::slot_index_v<Slots>]), ...);
-    }
-};
-
-}
-
-// Stage methods — generic implementations on the primary template.
-namespace rewrite::plan {
-
-template <class Alg, class HeadExpr, class Saved, class BuildOp, class BArgs>
-struct Stage {
-    template <size_t N>
-    __device__ __forceinline__ static Expr
-    prepare_head(State* s, Expr forwarded, const Bindings<N>& b) {
-        return detail::resolve_head<HeadExpr>::call(s, forwarded, b);
-    }
-
-    template <size_t N, class SF>
-    __device__ __forceinline__ static SF
-    prepare_saved(State*, const Bindings<N>& b) {
-        SF frame{};
-        detail::fill_saved<Saved>::call(frame, b);
-        return frame;
-    }
-
-    template <class SF>
-    __device__ __forceinline__ static Expr
-    combine(State* s, Expr result, const SF& frame) {
-        using ArgList = typename BArgs::args;
-        return intern_for<BuildOp>(s,
-            detail::resolve_barg_list<ArgList>::call(s, result, frame));
-    }
-};
-
-template <class Alg, class HeadExpr, class Saved>
-struct Tail {
-    template <size_t N>
-    __device__ __forceinline__ static Expr
-    prepare_head(State* s, Expr forwarded, const Bindings<N>& b) {
-        return detail::resolve_head<HeadExpr>::call(s, forwarded, b);
-    }
-
-    template <size_t N, class SF>
-    __device__ __forceinline__ static SF
-    prepare_saved(State*, const Bindings<N>& b) {
-        SF frame{};
-        detail::fill_saved<Saved>::call(frame, b);
-        return frame;
-    }
-
-    // No combine: Tail's alg's DONE is the plan's output.
-};
-
-}
-```
-
-The resolver library is ~80 lines of plain template code. Every Plan
-instantiation that `ShapeOf_t` produces gets working `prepare_head`,
-`prepare_saved`, `combine` methods without per-instance code
-generation. NVCC inlines the resolver dispatches; emitted PTX matches
-hand-written lowering.
-
-#### Plan canonicalization for deduplication
-
-Two Plans that differ only in which concrete `Ref<K>` feeds into which
-position produce the same Plan type if their `Slot` / `SavedRef` /
-`Result` structure matches. The CPS transform assigns `Slot<N>` indices
-by the order Refs appear in the rule's action (left-to-right traversal,
-first occurrence wins) and `SavedRef<I>` indices by position in the
-Saved tuple. This makes Plan equivalence structural — two rules whose
-normalized actions have the same tree shape up to variable renaming
-canonicalize to the same `Plan` type and share a `CallTree<Plan>` shape
-tag (and hence a `TreeKont<...>` runtime index).
-
-The transform operates on a normalized Action:
-
-```
-normalize_to_plan(action::Normalize<action::Build<Op, Arg0, ..., ArgN>>):
-    if every Arg is flat (Ref or Canonical):
-        return Tail<AlgFor<Op>, Build<Op, Slot<...>>, SavedFromRefs>
-
-    let ArgK be the first non-flat arg (a Normalize<Build<InnerOp, ...>>):
-        let inner_plan = normalize_to_plan(ArgK)
-        prepend Stage<AlgFor<inner_plan.head_alg>,
-                      inner_plan.head_expr,
-                      saved-args-from-other-positions,
-                      Op,
-                      BuildArgs-pattern-with-result-slotted-at-K>
-        to inner_plan's continuation chain.
-```
-
-**Canonicalization for deduplication.** Concrete `Ref<N>` indices
-appearing in `HeadExpr` and `Saved` are replaced by positional
-`Slot<M>` placeholders via a left-to-right traversal, producing a form
-that depends only on structural shape. Two rules whose actions differ
-only in which bound variable feeds which position produce the same
-canonical Plan, and therefore the same `TreeKont<Stage, Rest>` types —
-which means they share a runtime continuation index.
-
-Example: `Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Normalize<Build<Recip, Ref<1>>>>>>>`
-(the `Sub(Ln, Ln)` rule's action) canonicalizes to:
-
-```
-plan::Seq<
-    plan::Stage<AlgRecip, Slot<1>,        // normalize Recip(Ref<1>)
-                std::tuple<Slot<0>>,      // save Ref<0>
-                Mul,                       // post-op: Build<Mul, ...>
-                BuildArgs<Slot<0>, Result> // result slots after saved
-    >,
-    plan::Stage<AlgMul,  Result,           // normalize the Mul result
-                std::tuple<>,              // nothing saved
-                Ln,                         // post-op: Build<Ln, ...>
-                BuildArgs<Result>
-    >,
-    plan::Tail<AlgLn,    Result,
-                std::tuple<>
-    >
->
-```
-
-`ShapeOf_t<NormalizedAction>` for non-linear actions returns
-`shapes::CallTree<CanonicalPlan_t<NormalizedAction>>`. Two distinct
-rules whose CanonicalPlan matches produce the same `CallTree<Plan>`
-shape tag.
-
 ### `max_saved_slots_v` and `SavedFrame` sizing
 
-The library computes the SavedFrame size from the theory's CallTree
-plans:
+The library computes the SavedFrame size from the theory's
+CallTree plans:
 
 ```cpp
 namespace rewrite {
-
-// max_saved_slots_v<Theory, Sig> = max |Stage::Saved| across every
-// CallTree<Plan> in CollectShapes_t<Theory, Sig>. A fold over all rules
-// in every ProgramFor<Op>, extracting ShapeOf_t, summing saved slots
-// per Plan stage, taking the max. Falls to 0 if no CallTree shapes are
-// used.
-template <class Theory, class Sig>
-inline constexpr size_t max_saved_slots_v =
-    detail::max_saved_slots<Theory, Sig>::value;
-
+template <class SupportedShapes>
+inline constexpr size_t max_saved_slots_v = /* ... */;
 }
 ```
 
-For EML, `max_saved_slots_v` evaluates to 2 (the `Sub(Ln, Ln)` rule
-saves one Ref across its Recip stage; no current rule saves more).
-The EML-specific `kMaxSavedSlots` alias (declared alongside
-`SupportedShapes` below) pins the generic `backend::gpu::SavedFrameN<N>`
-template to this concrete size. For degenerate tree plans with no
-saved data, the `SavedFrame` bytes are unused — two Expr slots of
-overhead per continuation, negligible on sm_89.
+For EML, `max_saved_slots_v` evaluates to 1 (both `Saved` and
+`CarrySaved` tuples are size 1 in the deepest plan). The
+EML-specific `kMaxSavedSlots` alias in
+`backend/gpu/eml/rewrite_logic.cuh` pins
+`backend::gpu::SavedFrameN<N>` to this concrete size. The
+theory's `audits.cuh` cross-checks with a `static_assert` that
+`kMaxSavedSlots == rewrite::max_saved_slots_v<SupportedShapes>`.
+
+`max_plan_stages_v<SupportedShapes>` is a separate aggregator the
+theory uses to bound `HYLO_STACK_SIZE`.
 
 ### `ChildExprs` and `Bindings`
 
@@ -1740,446 +1198,337 @@ Two aggregate types connect the trampoline, matcher, and lower:
 ```cpp
 namespace rewrite {
 
-// ChildExprs aggregates operand Exprs with their compile-time kinds.
-// Populated by the alg-dispatch bridge before calling InterpretForRuntime.
 template <class... ChildKinds>
 struct ChildExprs {
     Expr values[sizeof...(ChildKinds)];
-    __device__ Expr& operator[](size_t i)       { return values[i]; }
-    __device__ Expr  operator[](size_t i) const { return values[i]; }
+    __device__ Expr& operator[](size_t i);
 };
 
-// Bindings is a tuple of Expr indexed by normalized Var<N> positions.
-// MatchExtractBindings produces it; MatchValueCheck and Lower consume it.
 template <size_t N>
 struct Bindings {
     Expr values[N];
-    __device__ Expr& operator[](size_t i)       { return values[i]; }
-    __device__ Expr  operator[](size_t i) const { return values[i]; }
+    __device__ Expr& operator[](size_t i);
 };
 
 template <class M>
-inline constexpr size_t bound_var_count_v = detail::bound_var_count<M>::value;
+inline constexpr size_t bound_var_count_v = /* ... */;
 
 }
 ```
 
-The backend provides handlers parameterized over Match types, each
-producing or consuming these aggregates:
-
-```cpp
-namespace backend::gpu::eml {
-
-// Compile-time applicability: does M's structural skeleton possibly match
-// (Op, ChildKinds...)?
-template <class M, class Op, class... ChildKinds>
-struct MatchAppliesAt;  // ::value is constexpr bool
-
-// Runtime binding extraction: walks the pool following M's Shape structure,
-// collects bound Exprs into a Bindings<N>.
-template <class M>
-struct MatchExtractBindings {
-    static constexpr size_t n = rewrite::bound_var_count_v<M>;
-    __device__ static rewrite::Bindings<n>
-    capture(State* s, const rewrite::ChildExprs<auto...>& cs);
-};
-
-// Runtime value check: evaluates Exactly / RatLit / SameId / Where / Satisfies
-// leaves against the extracted Bindings.
-template <class M>
-struct MatchValueCheck {
-    template <size_t N>
-    __device__ static bool holds(State* s, const rewrite::Bindings<N>& b);
-};
-
-}
-```
-
-`MatchExtractBindings` is the pool walker. For `Shape<Op, Ps...>`, it
-matches `Op` against the outer operator, binds each top-level `Var<N>`
-directly from `ChildExprs`, and for nested `Shape<OpK, ...>` it
-dereferences the child Expr in the pool to access `OpK`'s operands
-recursively. The walker is compile-time-resolved; depth is bounded by
-the Match's structural depth (constant per rule).
-
-### Synthesized continuations
-
-`TreeKont` is the sole library-parameterized continuation constructor
-defined in the backend (`ChainKont` was removed along with
-`CallChain`; see §Shape tags).
-
-```cpp
-namespace backend::gpu {
-
-template <class Stage, class Rest>
-struct TreeKont {
-    __device__ static Decision handle(State* s, Expr result, const SavedFrame& frame) {
-        // Stage::combine builds the next head from result + SavedFrame.
-        // Bindings are not available here by design (the CALL site already
-        // consumed them into prepare_head / prepare_saved).
-        Expr combined = Stage::template combine(s, result, frame);
-
-        if constexpr (detail::plan_is_empty_v<Rest>) {
-            // Final Tail's alg already ran (its DONE produced `result`);
-            // `combined` IS the plan's output.
-            return done(combined);
-        } else {
-            using Next     = detail::plan_head_t<Rest>;
-            using NextRest = detail::plan_tail_t<Rest>;
-            // Next stage's HeadExpr is Result (forwarded) when the CPS
-            // transform chains: we pass `combined` as the forwarded arg.
-            // Next stage's Saved is empty for chain links; prepare_saved
-            // returns an empty frame.
-            return call<alg_tag_for<typename Next::alg>,
-                        TreeKont<Next, NextRest>>(combined /*forwarded*/);
-        }
-    }
-};
-
-}
-```
-
-### `CollectKonts` (generic machinery)
-
-The templates that enumerate and collect Konts from shapes live in the
-generic layer; they're parameterized over shape tags and Kont types,
-naming no theory-specific types.
-
-```cpp
-namespace backend::gpu {
-
-template <class ShapeTag>
-struct KontsFor { using type = std::tuple<>; };
-
-template <class Plan>
-struct KontsFor<rewrite::shapes::CallTree<Plan>> {
-    using type = typename plan_stage_konts<Plan>::type;
-};
-
-template <class SupportedShapes> struct CollectKontsFromShapes;
-
-template <class... Shapes>
-struct CollectKontsFromShapes<std::tuple<Shapes...>> {
-    using all  = rewrite::detail::type_list_cat_t<typename KontsFor<Shapes>::type...>;
-    using type = typename rewrite::detail::type_list_unique<all>::type;
-};
-
-// Generic dispatch parameterized over a KontsTuple.
-namespace detail {
-template <size_t I, class KontsTuple>
-struct kont_dispatch_impl {
-    __device__ static Decision run(State* s, uint8_t idx,
-                                   Expr result, const SavedFrame& frame) {
-        if constexpr (I < std::tuple_size_v<KontsTuple>) {
-            if (idx == I) {
-                using K = std::tuple_element_t<I, KontsTuple>;
-                return K::handle(s, result, frame);
-            }
-            return kont_dispatch_impl<I + 1, KontsTuple>::run(s, idx, result, frame);
-        } else {
-            __builtin_unreachable();
-        }
-    }
-};
-}
-
-}
-```
-
-NVCC lowers the recursive `if constexpr` chain to a jump table because
-the cases are dense (0..N-1). The `__builtin_unreachable` is guarded by
-construction: every emitted `idx` is `kont_index_v<K>` for some
-`K ∈ Konts`, which is in range by the `kont_index_v` static_assert.
-
-### `SupportedShapes` and the concrete registry (`backend::gpu::eml::`)
-
-`SupportedShapes` names concrete `theory::eml::*` types; it lives in
-the EML-specific layer. `Konts` (the deduplicated Kont list for this
-basis) and `kont_index_v` (the index lookup) follow it there. The
-backend's entry point `kont_dispatch` specializes the generic machinery
-on this basis's `Konts`.
-
-```cpp
-namespace backend::gpu::eml {
-
-using SupportedShapes = std::tuple<
-    rewrite::shapes::PureReturn,
-    rewrite::shapes::ReturnCompute<theory::eml::RatMultiply>,
-    rewrite::shapes::ReturnCompute<theory::eml::RatAdd>,
-    // ... every Compute F the theory uses
-
-    rewrite::shapes::TailInto<theory::eml::Mul>,
-    rewrite::shapes::TailInto<theory::eml::Sub>,
-    rewrite::shapes::TailInto<theory::eml::Add>,
-    rewrite::shapes::TailInto<theory::eml::Ln>,
-    rewrite::shapes::TailInto<theory::eml::Exp>,
-    rewrite::shapes::TailInto<theory::eml::Recip>,
-
-    rewrite::shapes::CallTree<plan_for_sub_of_lns_rule>,
-    rewrite::shapes::CallTree<plan_for_add_of_lns_rule>
->;
-
-using Konts = typename backend::gpu::CollectKontsFromShapes<SupportedShapes>::type;
-
-static_assert(std::tuple_size_v<Konts> <= 256,
-              "Kont registry exceeds uint8_t index range; widen Decision::cont");
-
-template <class K>
-inline constexpr uint8_t kont_index_v =
-    rewrite::detail::index_of<Konts, K>::value;
-
-// Saved-frame size derived from the Plans in this basis's shapes.
-constexpr size_t kMaxSavedSlots =
-    rewrite::max_saved_slots_v<theory::eml::EmlTheory,
-                                theory::eml::EmlTheory::Sig>;
-
-__device__ inline Decision kont_dispatch(State* s, uint8_t idx,
-                                         Expr result,
-                                         const backend::gpu::SavedFrame& frame) {
-    return backend::gpu::detail::kont_dispatch_impl<0, Konts>::run(s, idx,
-                                                                    result, frame);
-}
-
-}
-```
-
-Any Lower specialization that writes `kont_index_v<K>` calls the
-EML-layer's `kont_index_v`, found via ADL or explicit qualification.
-
-### `InterpretForRuntime` internals
-
-The Decision-emitting catamorphism is a set of `InterpretForRuntime`
-specializations, one per Program constructor. `Seq` tries each
-alternative in order; `Scoped` and `Guarded` gate applicability; `Rule`
-extracts bindings and dispatches to `Lower`; `Terminal` unconditionally
-interns.
-
-```cpp
-namespace rewrite {
-
-template <class Backend, class Theory, class Program, class Op, class... Ks>
-struct InterpretForRuntime;
-
-// Seq: try each alternative in order; fall through to the next on
-// non-firing. Terminal<Op> at the end guarantees the recursion
-// terminates with a firing rule.
-template <class B, class T, class Op, class... Ks, class First, class... Rest>
-struct InterpretForRuntime<B, T, Seq<First, Rest...>, Op, Ks...> {
-    static constexpr bool applies =
-        InterpretForRuntime<B, T, First,           Op, Ks...>::applies
-     || InterpretForRuntime<B, T, Seq<Rest...>,    Op, Ks...>::applies;
-
-    __device__ __forceinline__ static Decision
-    run(State* s, const ChildExprs<Ks...>& cs) {
-        if constexpr (InterpretForRuntime<B, T, First, Op, Ks...>::applies) {
-            Decision out;
-            if (InterpretForRuntime<B, T, First, Op, Ks...>::try_fire(s, cs, out))
-                return out;
-        }
-        if constexpr (sizeof...(Rest) > 0) {
-            return InterpretForRuntime<B, T, Seq<Rest...>, Op, Ks...>::run(s, cs);
-        } else {
-            // ProgramC guarantees Terminal<Op> is last in the outermost Seq,
-            // so the Rest... tail always contains a firing rule. If not, the
-            // ProgramC audit fails at compile time with TerminalNotLast.
-            __builtin_unreachable();
-        }
-    }
-};
-
-// Scoped: compile-time domain filter.
-template <class B, class T, class D, class Inner, class Op, class... Ks>
-struct InterpretForRuntime<B, T, Scoped<D, Inner>, Op, Ks...> {
-    static constexpr bool applies =
-        D::template covers<arity_of_t<Op>, std::tuple<Ks...>>
-        && InterpretForRuntime<B, T, Inner, Op, Ks...>::applies;
-
-    __device__ __forceinline__ static bool
-    try_fire(State* s, const ChildExprs<Ks...>& cs, Decision& out) {
-        if constexpr (!applies) return false;
-        else return InterpretForRuntime<B, T, Inner, Op, Ks...>::try_fire(s, cs, out);
-    }
-};
-
-// Guarded: runtime predicate gate; Inner is still compile-time filtered.
-template <class B, class T, class G, class Inner, class Op, class... Ks>
-struct InterpretForRuntime<B, T, Guarded<G, Inner>, Op, Ks...> {
-    static constexpr bool applies =
-        InterpretForRuntime<B, T, Inner, Op, Ks...>::applies;
-
-    __device__ __forceinline__ static bool
-    try_fire(State* s, const ChildExprs<Ks...>& cs, Decision& out) {
-        if (!G::check(s, cs)) return false;
-        return InterpretForRuntime<B, T, Inner, Op, Ks...>::try_fire(s, cs, out);
-    }
-};
-
-// Rule: compile-time applicability + runtime value check + lower.
-template <class B, class T, class M, class A, class Meta, class Op, class... Ks>
-struct InterpretForRuntime<B, T, Rule<M, A, Meta>, Op, Ks...> {
-    static constexpr bool applies =
-        B::template MatchAppliesAt<M, Op, Ks...>::value;
-
-    __device__ __forceinline__ static bool
-    try_fire(State* s, const ChildExprs<Ks...>& cs, Decision& out) {
-        auto bindings = B::template MatchExtractBindings<M>::capture(s, cs);
-        if (!B::template MatchValueCheck<M>::holds(s, bindings)) return false;
-        using Shape = ShapeOf_t<A>;
-        out = B::template Lower<Shape>::template emit<A>(s, bindings);
-        return true;
-    }
-};
-
-// Terminal: always fires for its Op.
-template <class B, class T, class TermOp, class Op, class... Ks>
-struct InterpretForRuntime<B, T, Terminal<TermOp>, Op, Ks...> {
-    static_assert(std::is_same_v<TermOp, Op>,
-                  "Terminal<Op> in ProgramFor<Op'> with Op != Op'");
-    static constexpr bool applies = true;
-
-    __device__ __forceinline__ static bool
-    try_fire(State* s, const ChildExprs<Ks...>& cs, Decision& out) {
-        out = done(intern_for<Op>(s, cs));
-        return true;
-    }
-};
-
-// Convenience: the run entry point at the operator level.
-template <class B, class T, class Op, class... Ks>
-using InterpretOp_t = InterpretForRuntime<B, T,
-                                          CanonicalProgramFor_t<T, Op>,
-                                          Op, Ks...>;
-
-}
-```
-
-Every `try_fire` is `__forceinline__`. Seq recursion with `if constexpr`
-prunes inapplicable alternatives before code generation. The final
-`__builtin_unreachable` is reachable only if `ProgramC` is violated —
-which fails at compile time, not runtime.
-
-### The `EmlBackend` aggregate
-
-`InterpretForRuntime` takes a `Backend` template parameter and accesses
-handlers via `B::template MatchAppliesAt<...>`, `B::template Lower<...>`,
-etc. `EmlBackend` is the aggregate struct that bundles every handler
-the scaffold asks for:
-
-```cpp
-namespace backend::gpu::eml {
-
-struct EmlBackend {
-    // Handler bundle.
-    template <class M, class Op, class... Ks>
-    using MatchAppliesAt = backend::gpu::eml::MatchAppliesAt<M, Op, Ks...>;
-
-    template <class M>
-    using MatchExtractBindings = backend::gpu::eml::MatchExtractBindings<M>;
-
-    template <class M>
-    using MatchValueCheck = backend::gpu::eml::MatchValueCheck<M>;
-
-    template <class ShapeTag>
-    using Lower = backend::gpu::Lower<ShapeTag>;  // generic-layer specialization
-
-    // Identity for audits that iterate over the handler bundle.
-    using SupportedShapes = backend::gpu::eml::SupportedShapes;
-    using Konts           = backend::gpu::eml::Konts;
-};
-
-}
-```
-
-`InterpretForRuntime<EmlBackend, Theory, Program, Op, Ks...>` resolves
-each handler by substituting through the nested aliases. The aggregate
-is purely a type-level router — it carries no runtime state.
-
-### Alg dispatch: runtime-to-compile-time kind bridge
-
-The `hylo` trampoline's `alg_dispatch(s, alg_idx, val, arg2)`
-dereferences the operand Exprs to extract their runtime kinds, then
-routes to the right `InterpretOp_t<Backend, Theory, Op, Kinds...>`.
-This is the only runtime→compile-time switch in the design.
-
-```cpp
-namespace backend::gpu::eml {
-
-// One handler per Op in the signature. Generated by iterating over
-// theory::eml::EmlTheory::Sig::ops at compile time.
-template <class Op>
-__device__ Decision alg_handler_for(State* s, Expr a, Expr b) {
-    if constexpr (std::is_same_v<arity_of_t<Op>, rewrite::binary_t>) {
-        Kind ka = kind_of(s, a);
-        Kind kb = kind_of(s, b);
-        // Nested switch: 12 outer × 12 inner cases for the kind universe.
-        return dispatch_kinds_binary<Op>(s, a, b, ka, kb);
-    } else if constexpr (std::is_same_v<arity_of_t<Op>, rewrite::unary_t>) {
-        Kind ka = kind_of(s, a);
-        return dispatch_kinds_unary<Op>(s, a, ka);
-    }
-}
-
-// Binary dispatch: compile-time switch over the signature's kind universe
-// on A, then a nested switch on B, terminating in the right Interpret
-// instantiation.
-template <class Op>
-__device__ Decision dispatch_kinds_binary(State* s, Expr a, Expr b,
-                                          Kind ka, Kind kb) {
-    using KindUniverse = typename Sig::kinds;
-    // Expand to: switch (ka) { case kind_index_v<K>: return outer<K>(...); ... }
-    return switch_over_kinds<KindUniverse>(ka, [&]<class A>() {
-        return switch_over_kinds<KindUniverse>(kb, [&]<class B>() {
-            using Interp = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory,
-                                                  Op, A, B>;
-            return Interp::run(s, rewrite::ChildExprs<A, B>{a, b});
-        });
-    });
-}
-
-// Unary dispatch: single switch over A's kind.
-template <class Op>
-__device__ Decision dispatch_kinds_unary(State* s, Expr a, Kind ka) {
-    using KindUniverse = typename Sig::kinds;
-    return switch_over_kinds<KindUniverse>(ka, [&]<class A>() {
-        using Interp = rewrite::InterpretOp_t<EmlBackend, theory::eml::EmlTheory,
-                                              Op, A>;
-        return Interp::run(s, rewrite::ChildExprs<A>{a});
-    });
-}
-
-}
-```
-
-`switch_over_kinds<Universe>` is a helper that takes a runtime `Kind`
-value and a generic lambda, expanding to a dense switch statement with
-one case per kind type in `Universe`. NVCC compiles it to a jump table.
-
-**Instantiation count.** For EML (6 ops, ~12 kinds, mostly binary): 4
-binary ops × 12² pairs + 2 unary ops × 12 kinds ≈ 600 `InterpretOp_t`
-instantiations. Each is fully compile-time-pruned; only Rules whose
-`MatchAppliesAt` is true survive to codegen. In practice, each `(Op, A, B)`
-triple selects at most 3–5 Rules from the program, giving a compile-time
-surface of ~2500 `try_fire` instantiations. Within the compile-time budget.
-
-`Sig::kinds` is a type list the signature aggregates from its
-operators' children; it's theory-provided and small (currently 12 kinds
-for EML). The signature's concept (`SignatureC`) requires
-`typename Sig::kinds` alongside `typename Sig::ops`.
-
-### `hylo` unchanged
-
-The hylo trampoline structure is preserved from Part I; only the
-`kont_dispatch` table is now mechanically synthesized from
-`SupportedShapes` rather than hand-maintained. `Frame` grows to carry a
-`SavedFrame` instead of a single `Expr saved`; `HYLO_STACK_SIZE` is
-unchanged, but the per-frame bytes grow by
-`(kMaxSavedSlots - 1) * sizeof(Expr)` ≈ `(2 - 1) * 2 = 2` bytes per
-frame for EML. Register impact: negligible at sm_89 with the current
-occupancy.
+`ChildExprs` is populated by the alg-dispatch bridge before
+calling `InterpretForRuntime`. `Bindings` is produced by
+`MatchExtractBindings` and consumed by `MatchValueCheck` and
+`Lower::emit`.
 
 ---
 
-## Part VI: The EML theory
+## Part IV: The GPU backend
+
+The backend splits into a generic layer (`backend::gpu::`) hosting
+runtime primitives and library-parameterized templates, and an
+EML-specific layer (`backend::gpu::eml::`) hosting every type that
+names a `theory::eml::*` or `syntax::eml::*` symbol.
+
+### Runtime primitives (generic)
+
+`backend/gpu/decision.cuh`:
+
+```cpp
+namespace backend::gpu {
+
+template <size_t N>
+struct SavedFrameN {
+    syntax::eml::Expr slots[N];
+};
+
+template <class SavedFrame>
+struct DecisionT {
+    enum Kind : uint8_t { DONE, TAIL, CALL };
+    Kind               kind;
+    uint8_t            alg;
+    uint8_t            cont;
+    bool               prebuilt;   // val is a pre-built Op node; decode children
+    syntax::eml::Expr  val;
+    syntax::eml::Expr  arg2;
+    SavedFrame         frame;
+};
+
+}
+```
+
+The `prebuilt` bit distinguishes two conventions:
+
+- **Operands form** — `(val, arg2)` are the two operands; the alg
+  handler dispatches on their kinds. Used by `TAIL` and by the
+  initial `hylo` entry.
+- **Prebuilt form** — `val` is an Op expression already interned in
+  the pool; the alg handler decodes its children. Used by
+  `TreeKont::handle` when chaining stages, because the combine step
+  interned a Build node.
+
+`SavedFrameN<kMaxSavedSlots>` and `DecisionT<SavedFrame>` are
+pinned to concrete aliases by the EML layer (`Decision`,
+`SavedFrame`, `Frame`).
+
+### `hylo` trampoline (generic)
+
+`backend/gpu/hylo.cuh` implements the trampoline as a template
+over `(Decision, Frame, AlgDispatch, KontDispatch)`:
+
+```cpp
+template <class Decision, class Frame, class AlgDispatch, class KontDispatch>
+__noinline__ __device__
+syntax::eml::Expr hylo_run(State* s, uint8_t initial_alg,
+                           syntax::eml::Expr a, syntax::eml::Expr b = {}) {
+    Frame conts[HYLO_STACK_SIZE];
+    int sp = 0;
+    Decision d = AlgDispatch::run(s, initial_alg, a, b, /*prebuilt=*/false);
+    for (;;) {
+        switch (d.kind) {
+            case Decision::TAIL:
+                d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);
+                break;
+            case Decision::CALL:
+                if (sp >= HYLO_STACK_SIZE) [[unlikely]]
+                    return set_overflow(s, OverflowReason::HyloStack);
+                conts[sp++] = {d.cont, d.frame};
+                d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);
+                break;
+            case Decision::DONE:
+                if (sp == 0) return d.val;
+                Frame f = conts[--sp];
+                d = KontDispatch::run(s, f.kont_index, d.val, f.saved);
+                break;
+        }
+    }
+}
+```
+
+### Kind switch (generic)
+
+`backend/gpu/kind_switch.cuh::switch_over_kinds<Universe>(runtime_kind, handler)`
+expands to a dense switch statement with one case per kind type in
+`Universe`, invoking `handler.template operator()<K>()` on the
+selected kind. NVCC compiles the recursive `if`/`if constexpr`
+chain to a jump table because the cases are dense.
+
+### Synthesized continuations (generic)
+
+`backend/gpu/konts.cuh` defines:
+
+```cpp
+template <class Stage, class Rest> struct TreeKont {
+    template <class Decision, class SF, class KontsTuple>
+    [[nodiscard]] __device__ static Decision
+    handle(State* s, syntax::eml::Expr result, const SF& frame) {
+        syntax::eml::Expr combined =
+            Stage::template combine<State, syntax::eml::Expr, SF>(s, result, frame);
+        constexpr bool combined_pre_built =
+            rewrite::plan::stage_combines_to_prebuilt_v<Stage>;
+
+        if constexpr (rewrite::plan::detail::plan_is_empty_v<Rest>) {
+            // Terminal stage: DONE(combined).
+        } else {
+            using Next = rewrite::plan::detail::plan_head_t<Rest>;
+            if constexpr (detail::is_tail_v<Next>) {
+                // TAIL into Next's alg.
+            } else {
+                // CALL with TreeKont<Next, NextRest>; carry forward state.
+            }
+        }
+    }
+};
+```
+
+`stage_combines_to_prebuilt_v<Stage>` is false when the stage's
+`BuildOp` is `plan::Identity` (combine forwards raw); true
+otherwise (combine interned a fresh node). The prebuilt bit
+threads through the CALL and lets the next alg's `AlgEntry`
+decide whether to decode children or dispatch on operand kinds.
+
+`KontsFor<ShapeTag>` yields `std::tuple<>` for flat shapes
+(`PureReturn`, `ReturnCompute`, `TailInto`) and one
+`TreeKont<Stage_i, Rest_i>` per Stage in `CallTree<Plan>`.
+`CollectKontsFromShapes<SupportedShapes>` concatenates and
+deduplicates the resulting tuples.
+
+`kont_dispatch_impl<0, KontsTuple, Decision, SavedFrame>::run` is a
+recursive `if constexpr` chain NVCC compiles to a jump table. The
+final `__builtin_unreachable` is guarded by construction: every
+emitted `idx` is `index_of_v<K, KontsTuple>`, which is in range.
+
+### EML-specific layer (`backend::gpu::eml::`)
+
+**Alg-tag registry** (`alg.cuh`):
+
+```cpp
+struct AlgMul {}; struct AlgSub {}; struct AlgAdd {};
+struct AlgLn {}; struct AlgExp {}; struct AlgRecip {};
+
+using Algs = std::tuple<AlgMul, AlgSub, AlgAdd, AlgLn, AlgExp, AlgRecip>;
+
+template <class AlgTag>
+inline constexpr uint8_t alg_index_v = detail::index_of<AlgTag, Algs>::value;
+
+template <class Op> using alg_tag_for = /* std::conditional_t chain */;
+```
+
+**Concrete runtime types** (`rewrite_logic.cuh`):
+
+```cpp
+constexpr size_t kMaxSavedSlots =
+    rewrite::max_saved_slots_v<SupportedShapes>;
+
+using SavedFrame = backend::gpu::SavedFrameN<kMaxSavedSlots>;
+using Decision   = backend::gpu::DecisionT<SavedFrame>;
+
+struct Frame { uint8_t kont_index; SavedFrame saved; };
+
+__device__ Decision done(syntax::eml::Expr v);
+template <class Alg> __device__ Decision tail(syntax::eml::Expr x,
+                                              syntax::eml::Expr y = {});
+```
+
+The `kMaxSavedSlots` constant is derived from the library
+aggregator, so adding or removing a CallTree plan automatically
+adjusts the saved-frame size.
+
+**`SupportedShapes` registry** (`supported_shapes.cuh`):
+
+```cpp
+using SupportedShapes = std::tuple<
+    rewrite::shapes::PureReturn,
+
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatAdd>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatSub>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatMul>,
+    rewrite::shapes::ReturnCompute<rewrite::computes::RatNeg>,
+
+    rewrite::shapes::TailInto<syntax::eml::Mul>,
+    rewrite::shapes::TailInto<syntax::eml::Sub>,
+    rewrite::shapes::TailInto<syntax::eml::Add>,
+    rewrite::shapes::TailInto<syntax::eml::Ln>,
+    rewrite::shapes::TailInto<syntax::eml::Exp>,
+    rewrite::shapes::TailInto<syntax::eml::Recip>,
+
+    rewrite::shapes::CallTree<derive::build_to_plan<RawSubLnLn>::type>,
+    rewrite::shapes::CallTree<derive::build_to_plan<RawAddLnLn>::type>,
+    rewrite::shapes::CallTree<derive::build_to_plan<RawRecipMul>::type>,
+    rewrite::shapes::CallTree<derive::build_to_plan<RawSubZeroLn>::type>,
+    rewrite::shapes::CallTree<derive::build_to_plan<RawSubSubZeroYC>::type>
+>;
+
+using AllKonts =
+    typename backend::gpu::CollectKontsFromShapes<SupportedShapes>::type;
+```
+
+`canonical_plan<RawShape>` specializations (declared in
+`namespace rewrite`) route every raw action tree through
+`derive::build_to_plan`; the hand-specialized form that existed
+earlier has been retired in favor of the uniform derivation.
+
+The `recursive_two_right_deep` and `recursive_two_left_deep`
+branches of `derive::build_to_plan` each carry a
+`static_assert(!rewrite::plan::has_unwrap_rule<op_outer>::value)`
+guard on the outer operator of the deep side. If the guarded op
+declared `has_unwrap_rule`, pre-building its node in a Stage's
+`combine` and then dispatching `AlgFor<op_outer>` with
+`prebuilt == true` would fire the unwrap path (see `AlgEntry<Op>`
+above) and strip a level. The localized guard gives a synthesis-
+site diagnostic; theory-wide enforcement is the
+`UnwrapRulePlanSafety<SupportedShapes>` audit.
+
+**`Lower<ShapeTag>` specializations** (`lower.cuh`): one per
+supported shape, emitting a `Decision` via `done`, `tail`, or
+`call`-with-Kont. `Lower<CallTree<Plan>>` resolves the head and
+saved frame for the first stage via `resolve_head` / `fill_saved`
+and emits a `CALL` with the synthesized `TreeKont<HeadStage, Rest>`.
+
+**`MatchAppliesAt` / `MatchExtractBindings` / `MatchValueCheck`**
+(`match_eval.cuh`): the pool-walking matcher machinery.
+`MatchExtractBindings` is compile-time-resolved; depth is bounded
+by the Match's structural depth.
+
+**`AlgEntry<Op>`** (`handlers.cuh`): unified binary/unary entry
+parameterized on `syntax::eml::is_binary_v<Op>`. Accepts the
+`prebuilt` bit and dispatches:
+
+- `prebuilt == false`: dispatch on `a.kind` (and `b.kind` for
+  binary) via `DispatchBinOp<Op>` / `DispatchUnOp<Op>`.
+- `prebuilt == true`: decode the pre-built Op node. For binary,
+  pull `lhs` / `rhs` out of the pool; for unary, unwrap the child
+  unless `rewrite::plan::has_unwrap_rule<Op>::value` is true (in
+  which case the plan must never pre-build that node — EML only
+  sets this for `Recip`).
+
+`entry_handler_for<AlgTag>` maps every tag in `Algs` to its
+`AlgEntry<Op>` specialization. A compile-time audit
+(`all_have_handlers<Algs>`) surfaces the first missing handler via
+`rewrite::errors::MissingAlgHandler<Alg>`.
+
+**`AlgDispatchEntry`** (`handlers.cuh`): the top-level
+runtime-to-compile-time bridge. Walks the `Algs` tuple with
+`if` + `if constexpr`, routing on the runtime `alg` index to the
+right `AlgEntry<Op>::apply`. NVCC compiles the chain to a jump
+table.
+
+**`EmlBackend`** (`handlers.cuh`): the aggregate that bundles
+every handler `InterpretForRuntime` asks for:
+
+```cpp
+struct EmlBackend {
+    using state_t    = backend::gpu::State;
+    using decision_t = Decision;
+    template <class... Ks> using child_exprs_t = ChildExprs<Ks...>;
+    template <size_t N>    using bindings_t    = Bindings<N>;
+
+    template <class M, class Op, class... Ks>
+    using MatchAppliesAt = backend::gpu::eml::MatchAppliesAt<M, Op, Ks...>;
+    template <class M> using MatchExtractBindings =
+        backend::gpu::eml::MatchExtractBindings<M>;
+    template <class M> using MatchValueCheck =
+        backend::gpu::eml::MatchValueCheck<M>;
+    template <class ShapeTag> using Lower =
+        backend::gpu::eml::Lower<ShapeTag>;
+    template <class Op> using TerminalEmit =
+        backend::gpu::eml::TerminalEmit<Op>;
+
+    using SupportedShapes = backend::gpu::eml::SupportedShapes;
+};
+```
+
+**`EmlRuntime`** (`handlers.cuh`): the semantic-operation interface
+the search basis sees. Exposes `mul`, `sub`, `add`, `recip`, `ln`,
+`exp`, `init`, `is_undef`, `overflowed`, `undef_expr`. Binary ops
+go through `hylo_run`; unary ops (`Ln`, `Exp`) dispatch directly
+via `InterpretForRuntime` because they never TAIL/CALL and skip
+the trampoline overhead.
+
+### Handler dispatch flow
+
+`hylo_run` drives the loop. For each `TAIL` / `CALL`, it invokes
+`AlgDispatch::run(s, alg_idx, val, arg2, prebuilt)`. The EML alg
+dispatch:
+
+1. Finds `AlgEntry<Op>` for the requested alg index.
+2. Uses `visit_expr(a, DispatchBinOp<Op>{s, b})` (or the unary
+   variant) to materialize the child kinds at compile time.
+3. Falls through to `InterpretOp_t<EmlBackend, EmlTheory, Op,
+   A, B>::try_fire`, which walks the canonical program and fires
+   the first matching rule.
+4. On no match, runs `TerminalEmit<Op>::run(s, cs)`, which
+   interns the node as-is.
+
+**Instantiation count.** For EML (4 binary + 2 unary ops, 12
+kinds): 4 × 12² + 2 × 12 ≈ 600 `InterpretOp_t` instantiations,
+each fully compile-time-pruned. In practice only a handful of
+rules survive per triple; overall `try_fire` surface is well
+below the compile-time budget.
+
+---
+
+## Part V: The EML theory
 
 ### Domain predicates
 
@@ -2209,36 +1558,17 @@ struct HasOneInfinite {
         rewrite::detail::count_is_v<is_infinite, Kinds> == 1;
 };
 
-}  // namespace theory::eml::domain
+}
 
-// Theory-specific Intersect specializations naming known-disjoint pairs.
 namespace rewrite::domain {
 
 template <> struct Intersect<theory::eml::domain::FiniteDomain,
                              theory::eml::domain::HasOneInfinite>
     { using type = NeverDomain; };
-template <> struct Intersect<theory::eml::domain::HasOneInfinite,
-                             theory::eml::domain::FiniteDomain>
-    { using type = NeverDomain; };
-template <> struct Intersect<theory::eml::domain::FiniteDomain,
-                             theory::eml::domain::HasUndef>
-    { using type = NeverDomain; };
-template <> struct Intersect<theory::eml::domain::HasUndef,
-                             theory::eml::domain::FiniteDomain>
-    { using type = NeverDomain; };
-
-// Other pairs (e.g., HasUndef × HasOneInfinite) fall to the library
-// default Conjunction<D1, D2>.
+// ... reflexive + FiniteDomain × HasUndef disjointness specializations.
 
 }
 ```
-
-Authors writing new domains follow the pattern: declare a `tag` and a
-`template <Arity, Kinds> static constexpr bool covers` member, then
-specialize `rewrite::domain::Intersect` against existing domains when
-known-disjoint. The library's `NormalizeProgram` pass collapses
-`Scoped<D, P>` with `is_empty_v<D>` = true (i.e., `D == NeverDomain`)
-to empty before audits run.
 
 ### `EmlTheory`
 
@@ -2261,192 +1591,247 @@ struct EmlTheory {
 
 ### `ProgramFor<Op>` declarations
 
-Example for `Mul`:
+Every rule is a structural DSL expression in `theory/eml/theory.cuh`.
+The catalog in Appendix C enumerates every rule with its
+classification. For illustration, the Mul program:
 
 ```cpp
-namespace theory::eml {
-
-using UniversalBinaryRules = rewrite::Seq<
-    rewrite::Scoped<domain::HasUndef, UndefPropagationRule>
->;
-
 template <>
 struct EmlTheory::ProgramFor<Mul> {
     using type = rewrite::Seq<
-        UniversalBinaryRules,
-        // Constant evaluation — library-provided RatMul primitive.
-        Rule<match::Shape<Mul, match::Var<0>, match::Var<1>>,
-             action::Return<action::Compute<rewrite::computes::RatMul,
-                                             action::Ref<0>, action::Ref<1>>>,
+        MulUndefPropagation,                             // Scoped<HasUndef>
+        // Infinity interaction rules (11 total)…
+        Rule<..., meta::Tag<"mul_neginf_neginf">>,
+        // …
+        Rule<..., meta::Tag<"mul_posinf_x">>,
+        Rule<mat::Shape<Mul, RatVar<0>, RatVar<1>>,
+             act::Return<act::Compute<comp::RatMul, ...>>,
              meta::Tag<"mul_rat_rat">>,
-        // Identity — one rule under post-intern canonicalization; covers
-        // both Mul(1, x) and Mul(x, 1) because the semantic ordering
-        // puts Rat before Var.
-        Rule<match::Shape<Mul, match::Exactly<CanonRatOne>, match::Var<0>>,
-             action::Return<action::Ref<0>>,
+        Rule<mat::Shape<Mul, mat::Exactly<CanonRatOne>, mat::Var<0>>,
+             act::Return<act::Ref<0>>,
              meta::Tag<"mul_identity">>,
-        // Absorber (domain-scoped).
-        rewrite::Scoped<domain::FiniteDomain,
-            Rule<match::Shape<Mul, match::Exactly<CanonRatZero>, match::Var<0>>,
-                 action::Return<action::Canonical<CanonRatZero>>,
-                 meta::Tag<"mul_absorber">>>,
-        rewrite::Scoped<domain::HasOneInfinite,
-            Rule<match::Shape<Mul, match::Var<0>, match::Var<1>>,
-                 /* action for 0*inf special case */,
-                 meta::Tag<"mul_zero_times_infinity">>>,
-        // Inverse cancellation — one rule under canonical ordering.
-        rewrite::Scoped<domain::FiniteDomain,
-            Rule<match::Shape<Mul, match::Var<0>, match::Shape<Recip, match::Var<0>>>,
-                 action::Return<action::Canonical<CanonRatOne>>,
-                 meta::Tag<"mul_inverse_cancel">>>,
-        // Negation bridge via NegationEncoding.
-        rewrite::Scoped<domain::FiniteDomain,
-            Rule<match::Shape<Mul, match::RatLit<Rat, -1>, match::Var<0>>,
-                 action::Normalize<action::Build<Sub, action::Canonical<CanonRatZero>,
-                                                      action::Ref<0>>>,
-                 meta::Tag<"mul_neg_one_bridge">>>,
+        Scoped<FiniteDomain, Rule<..., meta::Tag<"mul_absorber">>>,
+        Scoped<FiniteDomain, Rule<..., meta::Tag<"mul_neg_one_bridge">>>,
+        Scoped<FiniteDomain, Rule<..., meta::Tag<"mul_inverse_cancel">>>,
         rewrite::Terminal<Mul>
     >;
 };
-
-// ... ProgramFor<Sub>, ProgramFor<Add>, ProgramFor<Ln>, ProgramFor<Exp>,
-//     ProgramFor<Recip> following the same structure.
-
-}
 ```
 
-Every rule is a structural DSL expression. Classification is computed
-mechanically. Shape extraction is mechanical. Nothing the author writes
-is opaque.
+Every rule carries a `meta::Tag<"...">`; the `AllRulesNamed` audit
+catches any refactor that leaves a rule with `DefaultMeta`.
 
 ### The audit block
 
-At the end of the theory file, after all `ProgramFor<Op>` declarations
-and the `NegationEncoding`:
+At the end of `theory/eml/audits.cuh`, after all `ProgramFor<Op>`
+declarations and the `NegationEncoding`:
 
 ```cpp
-namespace theory::eml {
-
 // Structural audits
 static_assert(rewrite::TheoryExhaustiveFor<EmlTheory::Sig, EmlTheory>::value);
-static_assert(rewrite::NoConflictingRules<EmlTheory>::value);
+static_assert(rewrite::NoConflictingRules<EmlTheory, EmlTheory::Sig>::value);
 static_assert(rewrite::NegationEncodingConsistent<EmlTheory>::value);
 
 // Algebraic audits
-static_assert(rewrite::CommutativeMonoid<EmlTheory, Mul>);
-static_assert(rewrite::CommutativeMonoid<EmlTheory, Add>);
-static_assert(rewrite::AbelianGroup<EmlTheory, Mul>);   // via Recip
-static_assert(rewrite::AbelianGroup<EmlTheory, Add>);   // via NegationEncoding
-static_assert(rewrite::DistinctIdentityAbsorber<EmlTheory, Mul>);
-static_assert(rewrite::NoCircularHomomorphisms<EmlTheory>);
+static_assert(rewrite::CommutativeMonoid<EmlTheory, Mul>::value);
+static_assert(rewrite::CommutativeMonoid<EmlTheory, Add>::value);
+static_assert(rewrite::AbelianGroup<EmlTheory, Mul>::value);
+static_assert(rewrite::AbelianGroup<EmlTheory, Add>::value);
+static_assert(rewrite::DistinctIdentityAbsorber<EmlTheory, Mul>::value);
+static_assert(rewrite::UnconditionalCommutativeMonoid<EmlTheory, Mul>::value);
+static_assert(rewrite::UnconditionalCommutativeMonoid<EmlTheory, Add>::value);
+static_assert(rewrite::NoCircularHomomorphisms<EmlTheory>::value);
 
-// Backend coverage audit
+// Backend coverage + shape hygiene
 static_assert(rewrite::BackendCoversTheory_v<
                   backend::gpu::eml::EmlBackend, EmlTheory, EmlTheory::Sig>);
+static_assert(rewrite::NoDuplicateShapes_v<
+                  backend::gpu::eml::EmlBackend::SupportedShapes>);
 
-}
+// Measure + structural pinning
+static_assert(rewrite::MeasureConsistency<EmlTheory, EmlTheory::Sig>::value);
+static_assert(rewrite::UnwrapRuleConsistent<EmlTheory, EmlTheory::Sig>::value);
+static_assert(rewrite::BuildArityConsistent<EmlTheory, EmlTheory::Sig>::value);
+static_assert(rewrite::PlanInvariants_v<
+                  backend::gpu::eml::EmlBackend::SupportedShapes>);
+static_assert(rewrite::AllRulesNamed<EmlTheory, EmlTheory::Sig>::value);
+
+// kMaxSavedSlots / HYLO_STACK_SIZE cross-checks
+static_assert(rewrite::max_saved_slots_v<SupportedShapes> == kMaxSavedSlots);
+static_assert(rewrite::max_plan_stages_v<SupportedShapes> <= HYLO_STACK_SIZE);
+
+// NormalizeProgram idempotence (per op)
+static_assert(is_idempotent_for_op<Mul>);
+// ... Sub / Add / Ln / Exp / Recip
+
+// Per-rule classification pins: reordering classifier probes or
+// reshaping a rule's Action breaks the match here first.
+static_assert(classifies_as_v<rule_at_t<13, Mul>,
+    Identity<Mul, LeftSide, CanonRatOne>>,
+    "mul_identity classification drifted");
+// ... pins for mul_inverse_cancel, add_identity, add_ln_ln,
+// sub_ln_ln, sub_x_sub_zero_y, recip_recip, recip_mul, ln_exp, exp_ln.
+
+// InterpretForStatic scaffold instantiation probes for the two
+// renderers — proves the scaffold compiles cleanly for this theory.
+using StaticDumpProbe =
+    rewrite::InterpretForStatic<rewrite::renderers::RuleNameDumper,
+                                EmlTheory, EmlTheory::ProgramFor<Mul>::type>;
+static_assert(std::is_same_v<decltype(StaticDumpProbe::run()), std::string>);
+using StaticClassifyProbe =
+    rewrite::InterpretForStatic<rewrite::renderers::ClassificationReport,
+                                EmlTheory, EmlTheory::ProgramFor<Mul>::type>;
+static_assert(std::is_same_v<decltype(StaticClassifyProbe::run()), std::string>);
 ```
 
-Every failure is a named error type with the failing context in its
-template arguments (Part VII).
+Each of the dual-`static_assert` blocks asserts both `::value` and
+`std::is_same_v<diagnostic, void>`, so a failure surfaces the
+specific named error type (e.g., `errors::MissingProgramFor`,
+`errors::ConflictingRules`, `errors::MeasureMismatch`) in NVCC's
+compile trace.
 
 ---
 
-## Part VII: Audits and error messages
+## Part VI: Audits and error messages
 
 ### Named error types
 
-Instantiation-trace diagnostics name the library's error types with their
-failing arguments spelled out. Each error is a deliberately-unsatisfied
-`static_assert` inside a helper template whose class name is searchable:
+Instantiation-trace diagnostics name the library's error types
+with their failing arguments spelled out
+(`rewrite/errors.cuh`). Each error is a deliberately-unsatisfied
+`static_assert` inside a helper template whose class name is
+searchable:
 
 ```cpp
 namespace rewrite::errors {
 
 template <class Op, class Rule, class MissingShape>
-struct BackendDoesNotSupportShape {
-    static_assert(sizeof(MissingShape) == 0,
-        "BACKEND COVERAGE ERROR: this backend is missing a Lower "
-        "specialization. See Op, Rule, and MissingShape in the "
-        "instantiation trace.");
-};
+struct BackendDoesNotSupportShape { /* ... */ };
 
 template <class Op, class RuleA, class RuleB>
-struct ConflictingRules {
-    static_assert(sizeof(RuleA) == 0,
-        "RULE CONFLICT ERROR: two rules in the same program have "
-        "equivalent normalized matches with overlapping scopes but "
-        "different classifications.");
-};
+struct ConflictingRules { /* ... */ };
 
 template <class Op>
-struct MissingProgramFor {
-    static_assert(sizeof(Op) == 0,
-        "THEORY EXHAUSTIVENESS ERROR: the signature declares this "
-        "operator but the theory lacks a ProgramFor<Op> specialization.");
-};
+struct MissingProgramFor { /* ... */ };
 
 template <class Op, class Program>
 struct TerminalNotLast { /* ... */ };
 
 template <class Theory>
 struct NegationEncodingInverseLawMissing { /* ... */ };
+// (plus NegationEncodingDoubleNegationMissing,
+//  NegationEncodingInverseOpMissing)
+
+template <class Theory, class Op, class Side>
+struct MissingIdentity { /* ... */ };
+
+template <class Theory, class Op>
+struct MissingInverseCancel { /* ... */ };
+
+template <class Theory, class Op, class Seed>
+struct IdentityAbsorberCollision { /* ... */ };
+
+template <class Outer, class Inner, class Wrap>
+struct CircularHomomorphism { /* ... */ };
+
+template <class Rule, class Expected, class Actual>
+struct MeasureMismatch { /* ... */ };
+
+template <class Shape>
+struct DuplicateSupportedShape { /* ... */ };
+
+template <class Theory, class Op,
+          bool DeclaredUnwrap, bool HasSelfInverseRule>
+struct UnwrapRuleMismatch { /* ... */ };
+
+template <class Alg>
+struct MissingAlgHandler { /* ... */ };
+
+template <class Build>
+struct UnsupportedPlanShape { /* ... */ };
+
+template <class Op, class... Args>
+struct InvalidBuildArity { /* ... */ };
+
+template <class Stage, size_t Index, size_t SavedSize>
+struct PlanSavedRefOutOfBounds { /* ... */ };
+
+template <class Rule>
+struct RuleMissingName { /* ... */ };
+
+template <class RuleA, class RuleB>
+struct DuplicateRuleName { /* ... */ };
+
+template <class Meta>
+struct AllowListEntryUnused { /* ... */ };
+
+template <class Theory, class Rule, class Classification>
+struct MissingExpectedMeasureClass { /* ... */ };
+
+template <class Stage, class BuildOp, class ExpectedIC, class ActualIC>
+struct PlanBuildArityMismatch { /* ... */ };
+
+template <class Stage>
+struct CanonicalInPlanSaved { /* ... */ };
+
+template <class Stage, class Op>
+struct UnsafeUnwrapBuildOpInPlan { /* ... */ };
+
+template <class Prim, class Property>
+struct ComputePrimitiveMalformed { /* ... */ };
 
 template <class F, class TestCase>
 struct ComputeTestVectorFailed { /* ... */ };
 
-// ... one per audit failure mode
-
 }
 ```
 
-### `BackendCoversTheory`
+### The audit set
+
+Every audit is a template in `rewrite/audits.cuh` (or, for
+EML-specific pins, in `theory/eml/audits.cuh`).
+
+| Audit | What it checks | Error type |
+| --- | --- | --- |
+| `TheoryExhaustiveFor<Sig, Theory>` | Every op in Sig has a `ProgramFor` | `MissingProgramFor<Op>` |
+| `NoConflictingRules<Theory, Sig>` | No two rules with equivalent normalized matches + overlapping scopes + different classifications | `ConflictingRules<Op, RuleA, RuleB>` |
+| `ProgramC<Program>` (implicit per op) | Exactly one `Terminal`; it is last | `TerminalNotLast<Op, Program>` |
+| `NegationEncodingConsistent<Theory>` | If `NegationEncoding` declared: `InverseOp(Form(x), x) → 0` exists; double-negation rule exists; `InverseOp` has a program | `NegationEncoding*` errors |
+| `CommutativeMonoid<Theory, Op>` | Left + Right `Identity` classifications present (any scope) | `MissingIdentity<Theory, Op, Side>` |
+| `UnconditionalCommutativeMonoid<Theory, Op>` | Identity rule's scope is `AnyDomain` | stricter variant of MissingIdentity |
+| `AbelianGroup<Theory, Op>` | `CommutativeMonoid` + `InverseCancel` or `NegationEncoding` | `MissingInverseCancel<Theory, Op>` |
+| `DistinctIdentityAbsorber<Theory, Op>` | Identity seed ≠ Absorber seed | `IdentityAbsorberCollision<Theory, Op, Seed>` |
+| `NoCircularHomomorphisms<Theory>` | No Inward + Outward pair for same (Outer, Inner, Wrap) | `CircularHomomorphism<Outer, Inner, Wrap>` |
+| `BackendCoversTheory_v<Backend, Theory, Sig>` | Every origin shape is in `SupportedShapes` | `BackendDoesNotSupportShape<Op, Rule, Shape>` |
+| `NoDuplicateShapes_v<SupportedShapes>` | No structural duplicates in the backend's shape tuple | `DuplicateSupportedShape<Shape>` |
+| `MeasureConsistency<Theory, Sig>` | Every rule's classification-implied measure matches its AST node-count delta | `MeasureMismatch<Rule, Expected, Actual>` |
+| `UnwrapRuleConsistent<Theory, Sig>` | `plan::has_unwrap_rule<Op>` matches whether `ProgramFor<Op>` contains a self-`InversePair` rule | `UnwrapRuleMismatch<...>` |
+| `BuildArityConsistent<Theory, Sig>` | Every `expr::Build<Op, Args...>` has `sizeof...(Args) == ArityOf<Op>` | `InvalidBuildArity<...>` |
+| `PlanInvariants_v<SupportedShapes>` | Every `SavedRef<I>` in a Plan has `I < |Stage::saved|` | `PlanSavedRefOutOfBounds<...>` |
+| `AllRulesNamed<Theory, Sig>` | Every rule carries `meta::Tag<"...">` (not `DefaultMeta`) | `RuleMissingName<Rule>` |
+| `NoUnclassifiedRules<Theory, Sig, AllowList>` | Every rule classifies to a named structural tag (not `Rearrangement`), with explicit opt-outs in `AllowList` (a `std::tuple<Meta...>`) | `UnclassifiedRule<Rule>` |
+| `RuleNamedUnique<Theory, Sig>` | Every rule's `meta::Tag` is unique across the theory | `DuplicateRuleName<RuleA, RuleB>` |
+| `AllowListMembersExist<Theory, Sig, AllowList>` | Every entry in a `NoUnclassifiedRules` allow-list matches an actual rule's `meta::Tag` | `AllowListEntryUnused<Meta>` |
+| `EveryClassificationHasMeasure<Theory, Sig>` | For every rule classified as something other than `Rearrangement` / `TerminalConstructor`, `ExpectedMeasureClass` is not `Unknown` | `MissingExpectedMeasureClass<Theory, Rule, Classification>` |
+| `PlanInternBoundByOpArity<SupportedShapes>` | Every Stage's `BuildOp` arity equals its `BArgs` count (or 1 when `BuildOp == plan::Identity`) | `PlanBuildArityMismatch<Stage, BuildOp, ExpectedIC, ActualIC>` |
+| `PlanSavedCanonicalFreeness<SupportedShapes>` | Every Stage/Tail `Saved` tuple contains only `Slot<N>` (the grammar permits `SavedRef`/`Result`/`Canonical` in `CarrySaved`, not `Saved`) | `CanonicalInPlanSaved<Stage>` |
+| `UnwrapRulePlanSafety<SupportedShapes>` | No Stage's `BuildOp` declares `plan::has_unwrap_rule<Op>::value == true` (pre-building would trigger the unwrap rule under `prebuilt` dispatch) | `UnsafeUnwrapBuildOpInPlan<Stage, Op>` |
+| `ComputeC<F>` (implicit) | `F` is a library primitive or `Compose` over them | compile error at use site |
+| `ComputePrimitiveConsistent<F>` | Every property in `all_properties_of_t<F>` is structurally well-formed | `ComputePrimitiveMalformed<F, Property>` |
+
+`MeasureConsistency` classifies each rule's measure impact:
+`StrictDecrease` (Identity / Absorber / SelfResult / InverseCancel
+/ InversePair / ConstantEval / Propagation),
+`PreserveWithSecondary` (Homomorphism / HomomorphismWithInv —
+preserves node count, decreases a secondary measure),
+`PreserveEncoding` (NegationCompose / NegationInteraction),
+`Unknown` (skipped: Rearrangement, Distribution, Terminal).
+
+### `BackendCoversTheory` diagnostics
 
 Walks every rule-origin, checks its shape is in the backend's
 `SupportedShapes`, and on miss instantiates
-`BackendDoesNotSupportShape` with the originating `Op`, `Rule`, and
-`Shape`:
-
-```cpp
-namespace rewrite {
-
-template <class Origin, class SupportedSet>
-struct detail::audit_origin {
-    using shape = typename Origin::shape;
-
-    static_assert(
-        detail::type_list_contains_v<SupportedSet, shape>,
-        "Backend does not support a required shape. See the named error "
-        "type 'BackendDoesNotSupportShape' in the trace.");
-
-    using diagnostic = std::conditional_t<
-        detail::type_list_contains_v<SupportedSet, shape>,
-        std::true_type,
-        errors::BackendDoesNotSupportShape<
-            typename Origin::op,
-            typename Origin::rule,
-            shape>>;
-
-    using type = diagnostic;
-};
-
-template <class Backend, class Theory, class Sig>
-struct BackendCoversTheory {
-    using origins   = CollectShapeOrigins_t<Theory, Sig>;
-    using supported = typename Backend::SupportedShapes;
-    using audited   = typename detail::audit_all_origins<origins, supported>::type;
-    static constexpr bool value = true;  // only reached if every audit passed
-};
-
-template <class Backend, class Theory, class Sig>
-inline constexpr bool BackendCoversTheory_v =
-    BackendCoversTheory<Backend, Theory, Sig>::value;
-
-}
-```
-
-A missing shape produces diagnostic output naming the failing Op, Rule,
-and Shape in the instantiation trace:
+`BackendDoesNotSupportShape<Op, Rule, Shape>`:
 
 ```
 error: static assertion failed: ...
@@ -2457,27 +1842,24 @@ error: static assertion failed: ...
      rewrite::shapes::CallTree<plan_depth_5<...>>>'
 ```
 
-The user sees the operator, the rule's name, and the missing shape in
-one place. Fix: either (a) rewrite the rule structurally to produce a
-supported shape, (b) add the shape to `SupportedShapes` and implement
-`Lower<NewShape>`, or (c) discover the rule shouldn't exist.
+The user sees the operator, the rule's name, and the missing
+shape in one place.
 
 ### `NoConflictingRules` precision
 
-Match equivalence is **structural equality on normalized Match types**.
-After `NormalizeRule` renumbers variables, two matches are equivalent
-iff their type expressions are identical. Under the semantic child
-ordering commitment (Part II), commutative operators canonicalize their
-child order at intern time, so a single `Shape<Mul, Exactly<One>, Var<0>>`
-is the canonical form matching both `Mul(1, x)` and `Mul(x, 1)` — there
+Match equivalence is **structural equality on normalized Match
+types**. Under the semantic child ordering commitment (Part I),
+commutative operators canonicalize their child order at intern
+time, so a single `Shape<Mul, Exactly<One>, Var<0>>` is the
+canonical form matching both `Mul(1, x)` and `Mul(x, 1)` — there
 are no mirror-pair distinct matches to reconcile.
 
 Scope overlap uses `rewrite::domain::Overlaps_v<S1, S2>`, which is
-`!std::is_same_v<Intersect_t<S1, S2>, NeverDomain>`. Because `Intersect`
-falls back to `Conjunction<D1, D2>` when theories don't specialize,
-two scopes whose disjointness the theory hasn't declared count as
-overlapping — conservative, and catches conflicts the theory didn't
-anticipate.
+`!std::is_same_v<Intersect_t<S1, S2>, NeverDomain>`. Because
+`Intersect` falls back to `Conjunction<D1, D2>` when theories do
+not specialize, two scopes whose disjointness the theory has not
+declared count as overlapping — conservative, and catches
+conflicts the theory did not anticipate.
 
 Two rules conflict when:
 
@@ -2485,129 +1867,59 @@ Two rules conflict when:
 2. Their scopes overlap (`Overlaps_v<S1, S2>` is true), AND
 3. Their classifications differ.
 
-With post-intern canonical forms, "accidental" conflicts from authors
-writing overlapping patterns are caught reliably — two authors writing
-what they think are distinct `Mul(1, x)` vs `Mul(x, 1)` rules produce
-equivalent normalized matches and either agree on classification
-(harmless) or trigger the audit.
+### Audit negative-test harness
 
-### `MeasureConsistency` audit (deferred)
+Each audit's correctness requires that it FAILS when given a
+theory that breaks its invariant. `crates/gpu-search/tests/audit_negatives.rs`
+walks fragments under `tests/audit_negatives/`, invokes `nvcc` on
+each, and asserts (a) the compile fails and (b) the expected
+error-template name appears in the output. The test skips
+cleanly if `nvcc` is unavailable, so CUDA-less CI reports a pass.
 
-Every classification implies an expected node-count change; the audit
-verifies the implication holds on the actual `(Match, Action)` pairs:
+Current fragments cover: `property_well_formed`,
+`MissingProgramFor`, and the most common audit violations.
+Adding a new audit means adding a matched pair — the audit
+itself and a negative fragment that trips it.
 
-```cpp
-namespace rewrite {
+### Algebra-law audits
 
-// Each classification tag declares its expected reduction class:
-//   Identity, Absorber, InverseCancel, InversePair, SelfResult → StrictDecrease
-//   Homomorphism, HomomorphismWithInv, Distribution → PreserveWithSecondary
-//   NegationInteraction, NegationCompose → PreserveEncoding
-//   ConstantEval, Propagation → StrictDecrease
-//   TerminalConstructor → Preserve
-//   Rearrangement → Unknown (audit skips)
+`rewrite/algebra_laws.cuh` pins the Seq-monoid and Scoped-functor
+identities as compile-time `static_assert`s:
 
-template <class Classification>
-struct ExpectedMeasureClass;
+- Seq left/right identity and associativity (under
+  `detail::flatten_seq_t`).
+- Scoped functor: `AnyDomain` is identity, `NeverDomain` is zero,
+  composition folds into `Intersect`.
+- Mixed Seq + Scoped interaction (flatten descends into Scoped;
+  `NeverDomain` absorbs outward).
 
-template <class Theory>
-concept MeasureConsistency = /* for each rule R in each ProgramFor<Op>:
-    let C = ClassifyRule_t<Theory, R>
-    let expected = ExpectedMeasureClass<C>::type
-    let actual = node_count_delta(R::match, R::action)
-    require: actual is consistent with expected
-       (StrictDecrease: actual < 0
-        PreserveWithSecondary: actual <= 0 AND secondary_measure decreases
-        PreserveEncoding: actual <= 0 AND rewrite is non-cyclic in encoding)
-    on violation: MeasureMismatch<Rule, Expected, Actual> */;
-
-}
-```
-
-First consumer of `InterpretForStatic`. The library can ship
-`ExpectedMeasureClass` specializations for every classification tag;
-the fold over `CanonicalProgramFor_t` produces a per-rule measure
-report. Deferred but API-reserved.
-
-### The audit set
-
-| Audit | What it checks | Error type |
-| --- | --- | --- |
-| `TheoryExhaustiveFor<Sig, Theory>` | Every op in Sig has a `ProgramFor` | `MissingProgramFor<Op>` |
-| `NoConflictingRules<Theory>` | No two rules with equivalent normalized matches + overlapping scopes + different classifications | `ConflictingRules<Op, RuleA, RuleB>` |
-| `ProgramC<Program>` (implicit per op) | Exactly one `Terminal`; it is last | `TerminalNotLast<Op, Program>` |
-| `NegationEncodingConsistent<Theory>` | If `NegationEncoding` declared: `InverseOp(Form(x), x) → 0` exists; double-negation rule exists | `NegationEncodingInverseLawMissing<Theory>` et al. |
-| `CommutativeMonoid<Theory, Op>` | Left + Right `Identity` classifications present | `MissingIdentity<Theory, Op, Side>` |
-| `AbelianGroup<Theory, Op>` | `CommutativeMonoid` + `InverseCancel` | `MissingInverseCancel<Theory, Op>` |
-| `DistinctIdentityAbsorber<Theory, Op>` | Identity seed ≠ Absorber seed | `IdentityAbsorberCollision<Theory, Op, Seed>` |
-| `NoCircularHomomorphisms<Theory>` | No Inward + Outward pair for same (Outer, Inner, Wrap) | `CircularHomomorphism<Outer, Inner, Wrap>` |
-| `BackendCoversTheory_v<Backend, Theory, Sig>` | Every origin shape is in `SupportedShapes` | `BackendDoesNotSupportShape<Op, Rule, Shape>` |
-| `NoDuplicateShapes_v<SupportedShapes>` | No structural duplicates in the backend's shape tuple (catches hand-spec + metaprogram collisions that would bloat the `TreeKont` registry) | static_assert message (no dedicated error type — structural property) |
-| `ComputeC<F>` (implicit) | `F::apply` passes all `F::test_vectors`; properties hold | `ComputeTestVectorFailed<F, TestCase>` |
-| `ComputePrimitiveConsistent<F>` | Well-formedness audit over a primitive's declared `properties_of<F>` (commutativity, identity, absorber, inverse) against `F::apply` over a bounded rational domain; theory-level specializations live in `theory/eml/compute_properties.cuh` | `ComputeTestVectorFailed<F, TestCase>` |
-| `MeasureConsistency<Theory>` | Every rule's classification-implied measure matches its AST node-count delta. Classes: `StrictDecrease` (Identity / Absorber / SelfResult / InverseCancel / InversePair / ConstantEval / Propagation), `PreserveWithSecondary` (Homomorphism / HomomorphismWithInv — preserves node count, decreases a secondary measure), `PreserveEncoding` (NegationCompose / NegationInteraction), `Unknown` (skipped: Rearrangement, Distribution, Terminal) | `MeasureMismatch<Rule, Expected, Actual>` |
-
-All errors carry specific types in their template arguments so
-diagnostics are grep-friendly.
-
-### Audit negative-tests (scaffold)
-
-Each audit's correctness requires that it FAILS when given a theory
-that breaks its invariant — silent-pass is the most dangerous failure
-mode for compile-time static_asserts. The audits ship with no
-negative-test harness in the initial drop. When one is added, it
-would live at `crates/gpu-search/tests/audit_negatives.cu` and follow
-this shape:
-
-```cpp
-// Compile each fragment with `#if AUDIT_NEG_<tag>` and assert that the
-// expected error template appears in the compile output. Runs under
-// `cargo test --features audit-negatives` (a feature that exposes the
-// failing compilations as expected-fail build steps).
-
-#if AUDIT_NEG_MISSING_PROGRAM_FOR
-struct BadTheory { using Sig = Signature<Foo>; /* no ProgramFor<Foo> */ };
-static_assert(TheoryExhaustiveFor<BadTheory::Sig, BadTheory>::value);
-// expected: errors::MissingProgramFor<Foo>
-#endif
-
-#if AUDIT_NEG_CONFLICTING_RULES
-// Two rules with equivalent normalized matches + overlapping scope +
-// different classifications.
-#endif
-
-// ... one fragment per audit, one per named error type.
-```
-
-Per-audit negative fragments needed: `MissingProgramFor`,
-`ConflictingRules`, `TerminalNotLast`, `NegationEncodingInverseLawMissing`,
-`MissingIdentity`, `MissingInverseCancel`, `IdentityAbsorberCollision`,
-`CircularHomomorphism`, `BackendDoesNotSupportShape`,
-`ComputeTestVectorFailed`, `MeasureMismatch`, plus the duplicate-shapes
-`static_assert` message.
+These laws make refactorings — "flatten this Seq," "collapse
+nested scopes," "move a rule to a universal fragment" — obviously
+semantics-preserving, and any regression in `NormalizeProgram`
+surfaces at build time.
 
 ---
 
-## Part VIII: The categorical structure
+## Part VII: The categorical structure
 
 The rewrite library is not accidentally tree-shaped. It is a free
-algebra over the operations of the rewrite language, with interpreters
-as catamorphisms. This framing is earned, not decorative:
+algebra over the operations of the rewrite language, with
+interpreters as catamorphisms:
 
 - `Program` is a real AST with a published grammar.
 - `Seq` forms a monoid under concatenation (identity: `Seq<>`;
   associativity collapses to flat form via `NormalizeProgram`).
-- `Scoped` is functorial in its inner Program (nested scopes intersect;
-  `AnyDomain` is the identity functor).
-- `InterpretForRuntime` and `InterpretForStatic` are both catamorphisms
-  over the same AST; additional interpreters (docs, egglog, measure
-  checker) are additive files.
+  Pinned as `static_asserts` in `algebra_laws.cuh`.
+- `Scoped` is functorial in its inner Program (nested scopes
+  intersect; `AnyDomain` is identity; `NeverDomain` is zero).
+  Also pinned.
+- `InterpretForRuntime` and `InterpretForStatic` are both
+  catamorphisms over the same AST; additional interpreters
+  (docs, egglog, measure checker) are additive files.
 
-The monoid and functor laws on the AST make refactorings — "move this
-rule to a shared universal fragment," "collapse nested scopes," "flatten
-this Seq" — obviously semantics-preserving. That is what makes the
-algebraic framing worth adopting in implementation, not just as
-exposition.
+The monoid and functor laws on the AST make refactorings
+obviously semantics-preserving. That is what makes the algebraic
+framing worth adopting in implementation, not just as exposition.
 
 ### Parser-combinator correspondence
 
@@ -2621,30 +1933,38 @@ exposition.
 | `p1 *> p2` | Nested `Normalize` chains | Sequential semantic actions |
 
 Applicative-functor structure is present. Monad structure is
-deliberately absent: rewrites don't bind the result of one rule into the
-match of the next. The chosen strategy is innermost-first, single-pass.
+deliberately absent: rewrites do not bind the result of one rule
+into the match of the next. The chosen strategy is
+innermost-first, single-pass.
 
-### Future interpreters
+### Interpreter consumers
 
-Additional interpreters consume `CanonicalProgramFor_t<Theory, Op>`
-without touching the library core or existing interpreters:
+Two interpreters are live today:
 
-- **Docs emitter** — folds the AST to Markdown/LaTeX; each `Rule` emits
-  its `Meta::name` plus a rendering of `Match → Action`.
-- **Egglog generator** — folds to `.egg` forms; each `Rule` emits a
-  `(rewrite lhs rhs :ruleset basis)` form with `:subsume` derived from
-  `Return` vs `Normalize`.
-- **Measure checker** — folds checking each `Rule`'s classification-implied
-  reduction measure is consistent with its `Match → Action` node count.
-- **Cost estimator** — folds to a `PreShape → PostCost` function for the
-  CPU-side planner.
+- **Runtime** — `InterpretForRuntime` drives the kernel.
+- **Static** — `InterpretForStatic` with `RuleNameDumper`,
+  `ClassificationReport`, `MeasureReport`, and `CostReport`
+  renderers. All four are exercised in `theory/eml/audits.cuh` as
+  scaffold probes.
 
-Each is a single file consuming the static interpreter scaffold. Adding
-one is purely additive.
+Plausible future interpreters consuming
+`CanonicalProgramFor_t<Theory, Op>` without touching the library
+core:
+
+- **Docs emitter** — folds the AST to Markdown/LaTeX; each `Rule`
+  emits its `Meta::name` plus a rendering of `Match → Action`.
+- **Egglog generator** — folds to `.egg` forms; each `Rule` emits
+  a `(rewrite lhs rhs :ruleset basis)` form with `:subsume`
+  derived from `Return` vs `Normalize`.
+- **Cost estimator** — folds to a `PreShape → PostCost` function
+  for the CPU-side planner.
+
+Each is a single file consuming `InterpretForStatic`; adding one
+is purely additive.
 
 ---
 
-## Part IX: Adversarial analysis
+## Part VIII: Risks and remaining work
 
 ### Risk: PTX divergence from hand-written
 
@@ -2653,89 +1973,89 @@ The library promises compile-time erasure. The guarantee rests on:
 - `if constexpr` in `applies` constexpr bools discards inapplicable
   branches before code generation.
 - `__forceinline__` on every `try_fire`, `run`, and `Lower::emit`.
-- Fully template-resolved dispatch; no runtime dispatch on Program node
-  types.
+- Fully template-resolved dispatch; no runtime dispatch on
+  Program node types.
 
 **Failure mode**: NVCC gives up inlining deep template chains.
 Symptoms: extra local memory spills, lower IPC, register increase.
 
-**Mitigation**: within-commit bisection. If PTX regresses at the
-landing gate, swap one operator's `ProgramFor` specialization at a time
-back to its pre-framework body, rerun the gate, identify the offender,
-fix (usually `__always_inline__` on the offending method), restore the
-framework version.
+**Mitigation**: within-commit bisection. Swap one operator's
+`ProgramFor` specialization at a time back to a minimal
+terminal-only body, rerun the gate (search + `ncu`), identify the
+offender, add `__always_inline__` to the offending method.
 
 ### Risk: compile-time blow-up
 
-Type-level classification, shape extraction, normalization, and audits
-all happen at compile time. For EML (6 operators, ~15 rules per
-operator, ~10 distinct shapes), the `InterpretOp_t` instantiation count
-is ~600 triples × several rules each ≈ 2500 `try_fire` instantiations.
-Within the 3-minute compile-time budget for each kernel TU.
+Type-level classification, shape extraction, normalization, and
+audits all happen at compile time. For EML (6 operators, ~15
+rules per operator, 5 distinct CallTree shapes), the
+`InterpretOp_t` instantiation count is ~600 triples × several
+rules each ≈ 2500 `try_fire` instantiations.
 
-**Mitigation already applied**: kernel entry points are split
-across `kernel_search.cu`, `kernel_pilot.cu`, and
-`kernel_frontier_ep.cu`. Each TU compiles independently, so
-adding a new kernel or growing one doesn't inflate the others'
-compile time. If a single TU ever exceeds the budget, split it
-further — one TU per operator's `alg_handler_for<Op>` works on
-CUDA 12 + sm_89 via `-rdc=true` with `nvlink` at the final
-stage. Note: including multiple `.cuh` headers into one `.cu`
-does *not* stratify instantiation; only separate TUs help, because
-NVCC memoizes per-TU, not across headers in one TU.
+Kernel entry points are split across `kernel_search.cu`,
+`kernel_pilot.cu`, and `kernel_frontier_ep.cu`. Each TU compiles
+independently, so adding a new kernel or growing one does not
+inflate the others' compile time. The build.rs runs `nvcc` in
+parallel (serial under `GPU_SEARCH_SERIAL_NVCC=1`).
+
+If a single TU ever exceeds the budget, split it further — one TU
+per operator's `alg_handler_for<Op>` works on CUDA 12 + sm_89 via
+`-rdc=true` with `nvlink` at the final stage. Including multiple
+`.cuh` headers into one `.cu` does *not* stratify instantiation;
+only separate TUs help, because NVCC memoizes per-TU, not across
+headers in one TU.
 
 ### Risk: NVCC language-feature gaps
 
 The design uses C++20 features NVCC may not uniformly support on
-sm_89 with the CUDA 12.x toolchain we target:
+sm_89 with the CUDA 12.x toolchain:
 
-- **Compile-time string NTTPs** (`meta::Tag<"mul_rat_rat">`) — require
-  C++20 class-type NTTPs. NVCC 12.2+ supports; older 12.x versions have
-  patchy behavior.
-- **`consteval` iterating `std::array`** — used in
-  `verify_compute_tests<F>`. Must run on the host side during the
-  `concept ComputeC<F>` check; NVCC dispatches correctly when the
-  function is `consteval` (not just `constexpr`).
-- **Concept-with-`requires`-body lambdas** — used in several audits.
-  NVCC 12.x has been finicky historically; verify the specific clauses
-  we use.
-- **`__host__ __device__ constexpr`** for `Compute::apply` — the same
-  function body must compile identically for host (test-vector
-  verification) and device (runtime execution). Pre-req for
-  `rewrite::computes::*` to be both usable on-device and spec-verified
-  at compile time.
-- **Recursive template instantiation depth** — `Konts` dispatch and
-  `InterpretForRuntime` Seq recursion hit NVCC's template-recursion
-  limit if theories grow very large. Current budget: well below 900.
+- **Compile-time string NTTPs** (`meta::Tag<"mul_rat_rat">`) —
+  require C++20 class-type NTTPs. NVCC 12.2+ supports; older 12.x
+  versions have patchy behavior.
+- **Concept-with-`requires`-body lambdas** — used in several
+  audits.
+- **`__host__ __device__ constexpr`** for `Compute::apply` — the
+  same function body must compile identically for host (test
+  verification) and device (runtime execution).
+- **Recursive template instantiation depth** — `Konts` dispatch
+  and `InterpretForRuntime` Seq recursion hit NVCC's
+  template-recursion limit if theories grow very large. Current
+  budget: well below the default 900.
 
-**Mitigation**: a pre-landing `rewrite/_nvcc_smoke.cu` exercises all
-features at the scale the library uses. It lands as step 0 of the
-implementation plan. If the smoke test doesn't compile, the design
-adapts to what NVCC accepts before further work proceeds.
+**Mitigation**: `rewrite/_nvcc_smoke.cu` exercises every C++20
+feature the library depends on at scale (string NTTPs, concepts
+with lambdas, template-list metaprogramming up to 256 types,
+`__host__ __device__ constexpr`, fold expressions). It builds as
+part of the library's normal compilation; a regression in NVCC
+support fails at build time before the kernels compile.
 
 ### Risk: ordering dependence
 
-Ordered first-match dispatch means rule order affects performance and
-(in principle) correctness. Mitigations:
+Ordered first-match dispatch means rule order affects performance
+and (in principle) correctness. Mitigations:
 
-1. `NoConflictingRules` audit rejects any two rules with equivalent
+1. `NoConflictingRules` rejects any two rules with equivalent
    normalized matches and different classifications.
 2. `Terminal<Op>` is required last in every program (`ProgramC`).
-3. `Meta::priority` is reserved for declaring intent; the library can
-   reorder to respect declared priorities and warn if declared order
-   conflicts with dispatch order.
+3. `Meta::priority` is reserved for declaring intent; the library
+   can reorder to respect declared priorities if a use case
+   materializes.
 
 ### Risk: debuggability
 
 When a simplification fires wrong, the stack trace points into
-`InterpretForRuntime<backend::gpu::eml::EmlBackend, EmlTheory, Mul, Rat, Var0>::run`.
+`InterpretForRuntime<EmlBackend, EmlTheory, Mul, Rat, Var0>::run`.
 Mitigations:
 
-- Every `Rule` carries `Meta::name` (required).
-- `KERNEL_TRACE_RULES` build flag: each fired rule `printf`s its name
-  and `(Op, A, B)`. Release builds strip it.
-- CPU-side unit tests per rule: each test names the rule it expects to
-  fire and fails if it stops firing.
+- Every `Rule` carries `Meta::name` (enforced by `AllRulesNamed`).
+- `rule-tracing` Cargo feature: each fired rule `printf`s its name
+  and `(Op, A, B)`. Release builds strip it (the feature gates
+  `-DKERNEL_TRACE_RULES` in build.rs).
+- `rule_tracing.rs` parses the printf stream on the CPU side;
+  `tests/rule_tracing_e2e.rs` exercises the full pipeline (builds
+  with `--features rule-tracing` into a separate target
+  directory, runs a small search, asserts expected rule firings).
 
 ### Risk: rule contradiction
 
@@ -2744,209 +2064,106 @@ Two rules declaring contradictory behavior. Mitigations (layered):
 1. `NoConflictingRules` compile-time audit.
 2. `DistinctIdentityAbsorber` and similar algebraic audits.
 3. Property-based fuzzing (CPU) with invariant checks.
-4. Differential testing against egglog once the egglog interpreter lands.
-
-### Risk: compile-time DSL cannot express a needed rule
-
-The library ships a full Match DSL (arbitrary `Shape` nesting, linearity
-via `SameId`, typed predicates via `Where`/`Satisfies`) and a complete
-expression/action algebra (`Ref`, `Canonical`, `Build`, `Compute`,
-`Return`, `Normalize`). Every rule in Appendix C classifies to a named
-category; zero `Rearrangement`s on the current rule set.
-
-If a future rule needs a shape the vocabulary doesn't cover, the response
-is to extend the vocabulary — add a classification tag, add a shape tag,
-add the corresponding `Lower` specialization. Per-rule escape hatches are
-not the mechanism; the library is ours to evolve.
-
-### Risk: confluence / termination not enforced
-
-The library doesn't prove confluence or termination at the initial drop.
-Every `Rule`'s classification implies a reduction-measure class, but no
-interpreter verifies the implication yet.
-
-**Mitigations**:
-
-1. Prose invariants documented in Part II.
-2. Overflow counter in the kernel — termination failure surfaces as a
-   spike in `overflow_count` in CI.
-3. Future `MeasureInterp` static termination check (an additive file
-   over `InterpretForStatic`).
+4. Differential testing against egglog via `equiv_audit.rs`
+   (runs egglog over frontier layers and flags missed
+   equivalences).
 
 ### Risk: the abstraction becomes the product
 
-Real risk amplified by atomic landing. Mitigation: the library is sized
-to the rule set it serves. Features not needed by the current rule set
-(e.g., `Guarded<G, R>` with concrete Guards beyond `HasUndef`-style
-scoping; the static interpreter scaffold with no consumer) are reserved
-as API surface but unimplemented. The initial drop measures value by:
-reduced duplication, explicit canonical-form commitment,
-named-and-audited rule set, mechanically synthesized Kont registry.
-Further abstraction waits for real consumers.
+Real risk. Mitigation: the library is sized to the rule set it
+serves. Features not currently needed (e.g., `Guarded<G, R>` with
+concrete Guards beyond `Scoped<Domain, ...>`; `Mirror<R>`
+combinator for mirror-pair rules) are reserved as API surface but
+unimplemented. Value is measured by reduced duplication, explicit
+canonical-form commitment, named-and-audited rule set, and
+mechanically synthesized Kont registry. Further abstraction waits
+for real consumers.
 
-### Risk: unused `Guarded` Program constructor
+### Remaining work
 
-No current EML rule requires `Guarded<G, R>`; every runtime predicate
-is expressible as `Where<Pred>` / `Satisfies<N, Pred>` attached to the
-Match. The initial drop keeps `Guarded` in the Program grammar (the
-Interpret scaffold handles it uniformly for a trivial amount of code)
-but ships no concrete Guard types.
+Items named in the design but not implemented today:
 
-**Mitigation**: the first rule that needs a gate not expressible as a
-Match predicate — e.g., a cross-operand state invariant the matcher
-can't observe — lands its Guard type then. If none materialize after a
-full cycle of rule additions, `Guarded` is deleted in a follow-up
-cleanup commit.
+- **`Guarded<G, R>`** — kept in the Program grammar because the
+  Interpret scaffold handles it uniformly, but no concrete Guard
+  types ship. The first rule that needs a gate not expressible
+  as a Match predicate (e.g., a cross-operand state invariant the
+  matcher cannot observe) lands its Guard type then. Otherwise
+  `Guarded` is deletable in a follow-up.
+- **`Mirror<R>` combinator** — not needed under the post-intern
+  semantic ordering commitment. Left out intentionally; add if a
+  future theory needs to author rules in both orientations (e.g.,
+  a non-commutative basis with symmetric-in-one-direction rules).
+- **Additional `rewrite::computes::*` primitives** — `RatRecip`,
+  `RatAbs`, `RatFromInt`, `RatCompare` are reserved in the
+  vocabulary discussion but not shipped. Adding one is a library
+  change: add the primitive to `computes.cuh`, wire it into
+  `detail::library_primitives`, and add a matching semantic test
+  in `tests/compute_primitives.rs`.
+- **Egglog and docs renderers** — each is one file over
+  `InterpretForStatic`. `ClassificationReport`, `MeasureReport`, and
+  `CostReport` ship today and serve as templates; an egglog
+  generator (emitting `(rewrite lhs rhs :ruleset basis)` forms)
+  and a Markdown / LaTeX docs renderer are additive follow-ups.
+- **`sub_x_sub_zero_y` classification precision** — currently
+  named in the classification pins; confirm it continues to
+  classify as `NegationCompose<NegEnc, Sub>` across classifier
+  refactors.
+- **Shrink the zero-`Rearrangement` allow-list** —
+  `theory/eml/audits.cuh::EmlRearrangementAllowList` currently
+  contains 6 Sub-rules with nested Shape matches the classifier
+  doesn't recognize (`sub_zero_sub_zero_x`, `sub_zero_ln`,
+  `sub_x_sub_x_y`, `sub_sub_xy_sub_xz`, `sub_sub_x_y_x`,
+  `sub_sub_zero_y_c`). Each entry is a candidate for either a
+  classifier extension (e.g., a `NestedSubRewrite` family) or a
+  rule reshape; removing every entry is the zero-`Rearrangement`
+  milestone.
+- **Full plan-stitching in `derive::build_to_plan`** —
+  `recursive_two_right_deep` / `recursive_two_left_deep` cover the
+  "one side is two-level-unary" case, but both-sides-deep and
+  three-or-more-level-unary Builds route to
+  `errors::UnsupportedPlanShape<Build>`. A future extension would
+  stitch two recursive sub-plans via `CarrySaved` threading; see
+  the `recursive_two_unsupported` branch for the fall-through path
+  and `supported_shapes.cuh`'s `SyntheticBothDeep` static_assert
+  for the routing proof.
+
+Several concerns previously tracked here are now enforced
+structurally and need no separate follow-up:
+
+- Unreachable `UnsupportedPlanShape<Build>` routing and absent
+  exercise: `PlanInternBoundByOpArity` and
+  `PlanSavedCanonicalFreeness` walk every live Stage in
+  `SupportedShapes`, so any admitted Plan is arity- and
+  grammar-checked at theory-compile time.
+- Non-`Slot` (`Canonical<Seed>`) elements slipping into a Stage's
+  `Saved` tuple: `PlanSavedCanonicalFreeness` rejects them with
+  `CanonicalInPlanSaved<Stage>`.
+- Non-linear `Var<N>×Var<N>` rules silently absorbed as
+  `ConstantReturn` instead of `SelfResult`: the `classify_constant_return`
+  binary probe now carries `requires (N0 != N1)`, and
+  `EveryClassificationHasMeasure` independently flags any rule
+  that lands outside a measure-bearing class.
+- Allow-list drift across operators (an entry naming a tag that
+  no longer exists in any `ProgramFor<Op>`):
+  `AllowListMembersExist` fails with `AllowListEntryUnused<Meta>`.
+- `BuildOp` that declares `has_unwrap_rule` being spliced into a
+  Plan Stage (which would fire the unwrap path under `prebuilt`
+  dispatch): `UnwrapRulePlanSafety` rejects it theory-wide, and
+  the `derive::build_to_plan` metaprogram's
+  `recursive_two_right_deep` / `recursive_two_left_deep` branches
+  carry `static_assert(!has_unwrap_rule_v<op_outer>)` guards for
+  a localized diagnostic at the synthesis site.
 
 ### Risk: `Target` / `build_target` integration
 
-The landed refactor introduced `Targets = std::tuple<TargetExp, TargetLn, ...>`
-in `eml_search_basis.cuh` — these describe search endpoints (the
-expressions the search compares against), not rewrite rules. The
-rewrite framework must not accidentally absorb them into its machinery.
+`Targets = std::tuple<TargetExp, TargetLn, ...>` in
+`eml_search_basis.cuh` describes search endpoints (the expressions
+the search compares against), not rewrite rules. The rewrite
+framework must not accidentally absorb them into its machinery.
 
-**Mitigation**: `Target` types stay in the theory layer, and their
-existing type-list dispatch in `build_target` is unchanged. The rewrite
-framework operates on normalization during the search step; `Target`
-operates on the goal comparison. The two systems communicate only
-through interned `Expr` handles. Explicit boundary: no `Target` type
-appears inside any `rewrite::` or `backend::gpu::` namespace.
-
----
-
-## Part X: Implementation plan
-
-The framework lands in a single commit. The order below is how files are
-written during the commit, not a delivery schedule — nothing ships until
-everything ships.
-
-0. **NVCC smoke test.** Write `rewrite/_nvcc_smoke.cu` exercising every
-   C++20 feature the library depends on at meaningful scale (string
-   NTTPs, consteval verification, concepts with lambdas, template-list
-   metaprogramming up to a few hundred types, `__host__ __device__
-   constexpr`). If the smoke test doesn't compile cleanly under the
-   target CUDA 12.x toolchain on sm_89, halt and adapt the design
-   before proceeding. This is the only step that runs first; it is
-   kept and committed alongside the rest as a regression test.
-
-1. **Write `rewrite/` library files:**
-   - `signature.cuh` — `ArityOf`, `KindsAllowed`, `Signature`.
-   - `program.cuh` — Program AST.
-   - `match.cuh` — Match AST.
-   - `expr.cuh` — Expression algebra.
-   - `action.cuh` — Action wrappers.
-   - `meta.cuh` — Meta types (name, priority).
-   - `normalize.cuh` — `NormalizeRule`, `NormalizeProgram`,
-     `CanonicalProgramFor_t`.
-   - `classify.cuh` — `ClassifyRule` and the classification vocabulary.
-   - `shape.cuh` — Shape tags, `ShapeOf`, `CollectShapeOrigins`,
-     `CollectShapes`.
-   - `concepts.cuh` — `RuleC`, `ProgramC`, `MatchC`, `ActionC`,
-     `ComputeC`, `PredicateC`, `DomainC`, `SignatureC`.
-   - `audits.cuh` — `TheoryExhaustiveFor`, `NoConflictingRules`,
-     `CommutativeMonoid`, `AbelianGroup`, `DistinctIdentityAbsorber`,
-     `NoCircularHomomorphisms`.
-   - `errors.cuh` — Named error types.
-   - `encoding.cuh` — `NegationEncoding` + `NegationEncodingConsistent`.
-   - `computes.cuh` — Compute primitive vocabulary + `Compose`; each
-     primitive's declared properties and CI-verified semantics.
-   - `predicates.cuh` — Predicate primitive vocabulary + boolean
-     combinators.
-   - `plan.cuh` — Plan / Stage / Tail / Slot / SavedRef / Result types;
-     resolver library (`resolve_head`, `resolve_barg`, `fill_saved`);
-     generic Stage and Tail methods.
-   - `interpret_runtime.cuh` — `InterpretForRuntime` scaffold.
-   - `interpret_static.cuh` — `InterpretForStatic` scaffold (API reserved).
-
-2. **Write `backend/gpu/` files (generic runtime):**
-   - `decision.cuh` — generic `SavedFrameN<N>` template, `DecisionT<SF>`
-     template, helper constructors.
-   - `konts.cuh` — `TreeKont`, `KontsFor`,
-     `CollectKontsFromShapes`, generic `kont_dispatch_impl`.
-   - `lower.cuh` — generic `Lower<ShapeTag>` specializations (shape
-     families only; no theory-specific types).
-   - `hylo.cuh` — Trampoline (unchanged structurally).
-   - `kind_switch.cuh` — `switch_over_kinds<Universe>` helper.
-
-3. **Write `backend/gpu/eml/` files (EML-specific runtime glue):**
-   - `alg.cuh` — EML `Alg` tag definitions (`AlgMul`, …, `AlgRecip`),
-     `Algs` tuple, `alg_index_v`, `alg_tag_for<Op>`.
-   - `supported_shapes.cuh` — `SupportedShapes` declaration,
-     `kMaxSavedSlots`, concrete `SavedFrame` / `Decision` / `Frame`
-     aliases, `Konts` typedef, `kont_index_v`, `kont_dispatch`.
-   - `match_eval.cuh` — `MatchAppliesAt`, `MatchExtractBindings`,
-     `MatchValueCheck` implementations.
-   - `alg_handlers.cuh` — `alg_handler_for<Op>` per EML op; the
-     `hylo`-invoked dispatch layer.
-   - `handlers.cuh` — `EmlBackend` aggregate bundling the handler types
-     for `InterpretForRuntime`.
-
-4. **Write `theory/eml/` files:**
-   - `seeds.cuh` — Canonical seed declarations.
-   - `domains.cuh` — `FiniteDomain`, `HasOneInfinite`, `HasUndef`,
-     `AnyDomain`, `Intersect` specializations.
-   - `theory.cuh` — `EmlTheory`, `ProgramFor<Op>`, `NegationEncoding`.
-     Rules use `rewrite::computes::*` and `rewrite::predicates::*`
-     primitives directly — no theory-specific Compute types.
-   - `audits.cuh` — The `static_assert` audit block.
-
-5. **Write `syntax/eml/` files:**
-   - `syntax/eml/kinds.cuh` — relocated from `eml_rewrite_language.cuh`;
-     pure kind tag structs (`Mul`, `Sub`, `Add`, `Ln`, `Exp`, `Recip`,
-     `Rat`, `Var0`, `Var1`, `Undef`, `NegInf`, `PosInf`).
-   - `syntax/eml/arity.cuh` — `rewrite::ArityOf<Op>` and
-     `rewrite::KindsAllowed<Op>` specializations for each EML op.
-
-6. **Rewrite the kernel's `*Case<A, B>` specializations** to a single
-   delegator that calls `InterpretForRuntime<backend::gpu::eml::EmlBackend,
-   EmlTheory, Op, ChildKinds...>::run(...)`. Retire the per-kont
-   hand-coded tags. The `hylo` trampoline is unchanged structurally;
-   its `Frame` grows a `SavedFrame` slot.
-
-7. **Run the full verification gate.**
-
-### Verification gate (single, at landing)
-
-- `rewrite/_nvcc_smoke.cu` compiles cleanly under the target CUDA
-  12.x toolchain.
-- `nvcc -ptx -arch=sm_89` compiles cleanly.
-- `cargo build --release -p tree-search --features gpu` compiles cleanly.
-- `cargo test` — all existing tests pass.
-- `search 17 mul --gpu` — 8 hits, structurally identical to baseline.
-- `bench mul --max-k 17 --runs 3` — duration, regs, occupancy, IPC, L1
-  hit, L2 hit all within 5% of the 77 ms / 37 regs / 82% / 2.75 / 74% /
-  100% baseline.
-- Compile time for each kernel TU (`kernel_search.cu`,
-  `kernel_pilot.cu`, `kernel_frontier_ep.cu`) under 3 minutes.
-- Full search over the paper-verified targets (exp, ln, neg, recip, sub,
-  add, mul, div, sqr) reproduces the K values from the repo's tracked
-  `reductions.csv` (the 7/8 paper matches we already have).
-- With `KERNEL_TRACE_RULES` enabled, per-rule firing counts on the
-  `mul K=17` search match the pre-framework baseline (each named rule
-  fires the expected number of times; no rule silently disappears or
-  appears). Captured via `cargo test --features rule-tracing`.
-
-### Failure mode and bisection
-
-If PTX regresses at the landing gate, bisection happens *within the
-commit*: swap one operator's `ProgramFor` specialization at a time back
-to its pre-framework body, rerun the gate, identify the offender, fix
-(usually an `__always_inline__` addition), restore the framework version.
-This adds debugging cost at failure time versus a phased alternative, but
-is the price of not maintaining two theory implementations in parallel.
-
-### Decision points
-
-Re-open this doc and update Part X if any of these happen post-landing:
-
-- Post-landing PTX regression > 5% appears in a later ncu run.
-- Compile time exceeds 3 minutes after an unrelated edit.
-- A second basis materializes — revisit the "single basis per binary"
-  constraint; consider extracting `rewrite::` to a shared crate.
-- The classification vocabulary gains a `Rearrangement` for a rule that
-  should be classifiable — extend the vocabulary.
-- A real consumer materializes for `InterpretForStatic` (egglog, docs,
-  measure checker).
+**Mitigation**: `Target` types stay outside the `rewrite::` and
+`backend::gpu::` namespaces. The two systems communicate only
+through interned `Expr` handles.
 
 ---
 
@@ -2958,556 +2175,256 @@ Re-open this doc and update Part X if any of these happen post-landing:
 | AST (for rewrites) | The tree type defined by `Program ::= Seq \| Scoped \| Guarded \| Rule \| Terminal`. |
 | Basis | The set of operators + rules for a target language (EML here; future trig, boolean, etc.). |
 | Bindings | `Bindings<N>` — tuple of Exprs indexed by normalized `Var<N>` positions; produced by `MatchExtractBindings`, consumed by `MatchValueCheck` and `Lower`. |
-| Bounded trust point | A typed callback site with a known contract (e.g., `Compute<F>::apply`). Not an escape hatch; library sees structure. |
 | Canonical form | The normal form an expression rewrites to, given the theory's rules. |
-| Canonical seed | A declared fixed pool slot for a canonical value (`EXPR_RAT_ZERO`, `EXPR_VAR0`, etc.). |
+| Canonical seed | A declared fixed pool slot for a canonical value (`CanonRatZero`, `CanonRatOne`, `CanonUndef`, etc.). |
+| `CarrySaved` | `Stage` parameter that populates the *next* frame's slots at CALL time (rather than the current one). Used by `PlanRecipMul`. |
 | Catamorphism | A structural recursion over an algebraic data type. `InterpretForRuntime` and `InterpretForStatic` are catamorphisms over the Program AST. |
-| `ChildExprs<Ks...>` | Aggregate of operand Exprs with their compile-time kinds; populated by the alg-dispatch bridge, consumed by `InterpretForRuntime`. |
+| `ChildExprs<Ks...>` | Aggregate of operand Exprs with compile-time kinds; populated by the alg-dispatch bridge, consumed by `InterpretForRuntime`. |
 | Classification | Library-computed tag naming a rule's algebraic role, derived from normalized (Match, Action). |
-| `ClassifyRule` | Priority template that returns the classification tag for a rule. |
+| `ClassifyRule` | Priority template returning the classification tag for a rule. |
 | Combinator | A constructor of the rewrite AST that takes inner programs (`Seq`, `Scoped`, `Guarded`). |
-| Compute | An expression-algebra leaf representing a computation of a literal value from bound values. The primitive must be one of `rewrite::computes::*` or a `Compose` over them; authors don't supply custom `apply` bodies. |
-| Decision | The return type of alg/kont handlers: `{DONE, TAIL, CALL}` with payloads. A backend type (templated over `SavedFrame`). |
+| Compute | An expression-algebra leaf representing a computation over bound values. The primitive must be one of `rewrite::computes::*` or a `Compose` over them. |
+| Decision | The return type of alg/kont handlers: `{DONE, TAIL, CALL}` with payloads. Templated over `SavedFrame`. |
+| `derive::build_to_plan` | Metaprogram that converts a raw `expr::Build<...>` action tree into a canonical `plan::Seq<Stage..., Tail>`. |
 | Domain | A compile-time predicate over arity + child-kind tuples, used by `Scoped`; satisfies `DomainC`. |
-| `EmlBackend` | The aggregate in `backend::gpu::eml::` bundling every handler (`MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`, `Lower`) that `InterpretForRuntime` consumes. |
+| `EmlBackend` | Aggregate bundling every handler (`MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`, `Lower`, `TerminalEmit`) that `InterpretForRuntime` consumes. |
+| `EmlRuntime` | Semantic-operation interface (`mul`, `sub`, `add`, `ln`, `exp`, `recip`, `init`, `is_undef`, `overflowed`, `undef_expr`) the search basis sees. |
 | Equation | A symmetric mathematical statement (`Ln(Mul a b) = Add(Ln a, Ln b)`). Has no preferred direction. |
 | Expression | RHS semantic algebra: `Ref`, `Canonical`, `Build`, `Compute`. Backend-agnostic. |
-| Expr (GPU) | The 2-byte type-erased expression handle in the runtime. |
+| Expr (GPU) | The 2-byte type-erased expression handle in the runtime (`syntax::eml::Expr`). |
 | Free algebra | The algebraic structure generated by a signature with no additional axioms. Programs form a free algebra. |
-| Guard | A runtime predicate with a static `check(...)` method. Used by `Guarded<G, R>`. |
+| Guard | A runtime predicate with a static `check(...)` method; used by `Guarded<G, R>`. |
 | Homomorphism | A structure-preserving map between algebraic structures. |
 | Interpreter | A catamorphism over the Program AST producing a specific artifact. |
 | `InterpretForRuntime` | Decision-emitting catamorphism; drives the kernel's runtime rewriting. |
-| `InterpretForStatic` | String/data-producing catamorphism; reserved for docs / egglog / measure-checker interpreters. |
+| `InterpretForStatic` | String/data-producing catamorphism; drives docs, egglog, measure-checker interpreters. |
 | Intern | Pool deduplication. `intern_for<Op>(s, cs)` is the arity-polymorphic wrapper. |
 | Intersect | `rewrite::domain::Intersect<D1, D2>` — library trait theories specialize to declare disjoint or simplifying domain pairs. |
 | Involution | An operation that is its own inverse: `F(F(x)) = x`. |
 | Kind | A constructor type (`Mul`, `Sub`, `Ln`, `Rat`, `Undef`, ...). |
-| Kont | Synthesized continuation type for a CALL decision. Registered in `Konts` with a compile-time index. |
+| Kont | Synthesized continuation type for a CALL decision. Registered in `AllKonts` with a compile-time index. |
 | Lowering | Translation of a semantic Action to execution-layer `Decision`. Library-parameterized via `Lower<ShapeTag>` specializations. |
 | Match | A pattern that recognizes an expression shape. Expressed in the Match DSL. |
 | `MatchAppliesAt` | Backend handler returning compile-time applicability of a Match at `(Op, ChildKinds...)`. |
 | `MatchExtractBindings` | Backend handler that walks the pool following Match's Shape structure and returns `Bindings<N>`. |
 | `MatchValueCheck` | Backend handler that evaluates a Match's runtime leaves (`Exactly`, `RatLit`, `SameId`, `Where`, `Satisfies`) against `Bindings`. |
-| Meta | A `Rule`'s metadata: name, priority. No load-bearing semantic content. |
+| Meta | A `Rule`'s metadata: `meta::Tag<"...">`, optional priority. |
 | Monoid | An algebraic structure with associative binary op and identity. `Seq` is a monoid under concatenation. |
 | NegationEncoding | Theory-level declaration that a specific Match pattern encodes negation in the basis. |
 | `NeverDomain` | The empty domain; `Intersect<...>` produces it when the theory declares a pair disjoint; `NormalizeProgram` drops `Scoped<NeverDomain, P>`. |
 | Normalization | Library passes (`NormalizeRule`, `NormalizeProgram`) producing canonical AST forms consumed by downstream machinery. |
-| Orientation | The direction a rewrite fires. Part of the classification (`Homomorphism<..., Inward>` vs `..., Outward`). |
+| Orientation | The direction a rewrite fires. Part of classification (`Homomorphism<..., Inward>` vs `..., Outward`). |
 | `Plan` | `plan::Seq<Stage..., Tail>` — CPS-transformed encoding of a `CallTree<...>` action, one stage per Normalize level. |
-| Predicate (`predicates::*`) | A library-provided structural predicate (`IsFinite`, `RatEqualsLit<V>`, etc.) plus combinators (`And`, `Or`, `Not`, `All`, `Any`). Used in `Where` and `Satisfies`; authors don't supply custom `check` bodies. |
-| `resolve_head` / `resolve_barg` / `fill_saved` | Library-internal resolvers that realize `Plan` stages: `resolve_head` evaluates a `HeadExpr` from `Bindings`; `resolve_barg` evaluates a `BArg` from `SavedFrame` + incoming result; `fill_saved` populates a `SavedFrame` from `Bindings`. Generic implementations; used by Stage's and Tail's methods. |
+| `plan::Identity` | BuildOp sentinel that tells `combine` to forward `SavedRef<0>` raw rather than interning a fresh Op node. |
+| Predicate (`predicates::*`) | A library-provided structural predicate (`IsFinite`, `RatEqualsLit<V>`, ...) plus combinators (`And`, `Or`, `Not`, `All`, `Any`). Used in `Where` and `Satisfies`. |
+| `prebuilt` bit | Decision field distinguishing operands form (kind-dispatched) from prebuilt form (interned Op node; decode children). Threaded through `hylo` into `AlgEntry`. |
 | Pool | The per-thread fixed-size `Node[POOL_SIZE]` storing all live expressions. |
 | Program | The AST representing an operator's complete rewrite behavior. |
 | Reduction measure | The quantity a rewrite decreases (or preserves, for encoding interactions) for termination. Implied by classification. |
+| Renderer | A type with `render_rule` / `render_terminal` / `render_scoped_*` / `render_guarded_*` / `render_seq_*` methods consumed by `InterpretForStatic`. |
+| `resolve_head` / `resolve_barg` / `fill_saved` | Library-internal resolvers realizing `Plan` stages: `resolve_head` evaluates a `HeadExpr` from `Bindings`; `resolve_barg` evaluates a `BArg` from `SavedFrame` + incoming result; `fill_saved` populates a `SavedFrame` from `Bindings`. |
 | Rule | The leaf of the rewrite AST: `Rule<Match, Action, Meta>`. |
 | `SavedFrame` | Fixed-size `Expr` array carrying a continuation's saved operands; sized by `max_saved_slots_v`. |
+| `SavedRef<I>` | Placeholder in a `Plan` `BArg` standing for position I in the `SavedFrame`. Valid only in BArgs (read at continuation-fire time). |
 | Scope | A rule's effective domain: the `Intersect` of every enclosing `Scoped<D, ...>`. Computed by `ScopeOf<Program, Rule>`. |
 | Shape | Lowering-time classification of an Action (`PureReturn`, `TailInto<Op>`, `CallTree<Plan>`, etc.). |
 | `ShapeOf` | Library trait returning the shape tag for a normalized Action. |
 | Signature | Minimal operator declaration: `Signature<Op...>` + `ArityOf<Op>` + `KindsAllowed<Op>` specializations. |
-| `SavedRef<I>` | Placeholder in a `Plan` `BArg` standing for position I in the `SavedFrame`. Valid only in BArgs (read at continuation-fire time). |
-| `Slot<N>` | Placeholder in a `Plan` `HeadExpr` / `Saved` standing for `Bindings[N]`. Valid at CALL-site resolution (`prepare_head`, `prepare_saved`). |
-| Stage | `plan::Stage<Alg, HeadExpr, Saved, BuildOp, BArgs>` — one continuation level of a CPS Plan. |
+| `Slot<N>` | Placeholder in a `Plan` `HeadExpr` / `Saved` standing for `Bindings[N]`. Valid at CALL-site resolution. |
+| Stage | `plan::Stage<Alg, HeadExpr, Saved, BuildOp, BArgs, CarrySaved>` — one continuation level of a CPS Plan. |
 | State | Per-thread rewrite state: pool + pool_size + overflow flag. |
 | Syntax | Kind declarations + `ArityOf` + `KindsAllowed` specializations. Separate from theory. |
 | Terminal | The unconditional fallback rewrite `Terminal<Op>` that interns the node as-is. Always last in a Seq. |
 | Theory | A named collection of rewrites + canonical form + encoding declarations (`EmlTheory`). |
 | `TreeKont<Stage, Rest>` | Synthesized continuation type for tree-shaped `CallTree<Plan>` shapes; handles one stage of the plan. |
 
-## Appendix B: File references
+## Appendix B: File map
 
-### Current kernel source (unchanged by the drop)
+### Library (`rewrite/`)
 
-- `src/kernel_search.cu` — kernel entry: baseline Catalan search.
-- `src/kernel_pilot.cu` — kernel entry: pilot fingerprints.
-- `src/kernel_frontier_ep.cu` — kernel entry: frontier-DP join.
-- `src/rewrite_search_kernel.cuh` — generic search loop.
-- `src/rewrite_kernel_config.cuh` — compile-time constants.
-- `src/flat_pool_machine.cuh` — State + intern.
-- `src/eml_search_basis.cuh` — Leaf alphabet, combine, Target. Target
-  dispatch is orthogonal to the rewrite framework and stays as-is.
+| File | Role |
+| --- | --- |
+| `signature.cuh` | `ArityOf`, `KindsAllowed`, `Signature`, arity tags |
+| `program.cuh` | Program AST (`Seq`, `Scoped`, `Guarded`, `Rule`, `Terminal`) |
+| `match.cuh` | Match AST (`Var`, `AnyKind`, `Exactly`, `RatLit`, `Shape`, `SameId`, `Where`, `Satisfies`) |
+| `expr.cuh` | Expression algebra (`Ref`, `Canonical`, `Build`, `Compute`) |
+| `action.cuh` | Action wrappers (`Return`, `Normalize`) |
+| `meta.cuh` | Meta types (`Tag<"...">`, priority, `DefaultMeta`) |
+| `domain.cuh` | `DomainC`, `AnyDomain`, `NeverDomain`, `Conjunction`, `Intersect`, `Overlaps_v` |
+| `scope.cuh` | `ScopeOf_t<Program, Rule>`, `ShapeOrigin`, `CollectShapeOrigins_t` |
+| `normalize.cuh` | `NormalizeRule`, `NormalizeProgram`, `CanonicalProgramFor_t` |
+| `classify.cuh` | `ClassifyRule` + classification tag types |
+| `shape.cuh` | Shape tags, `ShapeOf`, `canonical_plan<Build>` CP, `CollectShapes` |
+| `plan.cuh` | `Stage`, `Tail`, `Seq`, `Slot`, `SavedRef`, `Result`, `BuildArgs`, `Identity`, resolvers, `has_unwrap_rule`, `BackendInternFor`, `max_saved_slots_v`, `max_plan_stages_v`, `stage_combines_to_prebuilt_v` |
+| `computes.cuh` | `RatAdd/Sub/Mul/Neg`, `Compose`, `properties::*`, `properties_of<Prim>`, `theory_properties_of<Prim>`, `OverflowPolicy<State>`, `BackendRatIntern<State>`, `rat_arith_result`, `ComputePrimitiveConsistent` |
+| `predicates.cuh` | Predicate primitives + boolean combinators |
+| `encoding.cuh` | `encoding::Negation<Form, InverseOp>` |
+| `concepts.cuh` | `DomainC`, `MatchC`, `ActionC`, `PredicateC`, `ComputeC`, `SignatureC`, `RuleC`, `ProgramC`, `TheoryC` |
+| `audits.cuh` | `TheoryExhaustiveFor`, `NoConflictingRules`, `NegationEncodingConsistent`, `CommutativeMonoid`, `UnconditionalCommutativeMonoid`, `AbelianGroup`, `DistinctIdentityAbsorber`, `NoCircularHomomorphisms`, `BackendCoversTheory`, `NoDuplicateShapes`, `MeasureConsistency`, `UnwrapRuleConsistent`, `BuildArityConsistent`, `AllRulesNamed`, `PlanInvariants`, `NoUnclassifiedRules`, `RuleNamedUnique`, `AllowListMembersExist`, `EveryClassificationHasMeasure`, `PlanInternBoundByOpArity`, `PlanSavedCanonicalFreeness`, `UnwrapRulePlanSafety` |
+| `algebra_laws.cuh` | Seq-monoid and Scoped-functor identities |
+| `errors.cuh` | Named error types |
+| `interpret_runtime.cuh` | `InterpretForRuntime` scaffold |
+| `interpret_static.cuh` | `InterpretForStatic` scaffold |
+| `renderers.cuh` | `RuleNameDumper`, `ClassificationReport`, `MeasureReport`, `CostReport` |
+| `_nvcc_smoke.cu` | NVCC C++20 feature smoke test |
 
-### Files to relocate or retire
+### Generic backend (`backend/gpu/`)
 
-- `src/eml_rewrite_language.cuh` — split across `src/syntax/eml/`:
-  `kinds.cuh` (kind tags + `Kind` concept + `KindPriority`), `expr.cuh`
-  (runtime `Expr` / `Id` / `Node` handles), and `arity.cuh` (`ArityOf` /
-  `KindsAllowed` specializations). No content change; pure relocation.
-- `src/eml_rewrite_theory.cuh` — retired. `*Case` specializations are
-  replaced by the `InterpretForRuntime` delegator in
-  `src/backend/gpu/eml/handlers.cuh`. Hand-coded `Alg` / `Kont` tag
-  definitions are retired in favor of the synthesized registry.
-- `src/term_rewrite_core.cuh` — moved to `src/syntax/core.cuh`. Holds
-  the basis-agnostic kind-options vocabulary (`NullaryKind`, `UnaryKind`,
-  `BinaryKind`, `ValueKind`, arity/finiteness/commutativity tags,
-  `index_of_v`, `tuple_head_t`).
-- `src/term_rewrite_dispatch.cuh` — moved to `src/syntax/eml/dispatch.cuh`.
-  The `visit_expr` dispatch is EML-specific (operates on
-  `syntax::eml::Expr`) and lives with the rest of the syntax layer.
+| File | Role |
+| --- | --- |
+| `decision.cuh` | `SavedFrameN<N>`, `DecisionT<SF>` |
+| `hylo.cuh` | Generic `hylo_run` trampoline |
+| `kind_switch.cuh` | `switch_over_kinds<Universe>` |
+| `konts.cuh` | `TreeKont`, `KontsFor`, `CollectKontsFromShapes`, `kont_dispatch_impl`, `index_of_v` |
+| `lower.cuh` | Primary `Lower<ShapeTag>` template (EML pins specializations) |
 
-### Files to create
+### EML backend (`backend/gpu/eml/`)
 
-**`rewrite/` library:**
+| File | Role |
+| --- | --- |
+| `alg.cuh` | `AlgMul/Sub/Add/Ln/Exp/Recip`, `Algs` tuple, `alg_index_v`, `alg_tag_for<Op>` |
+| `rewrite_logic.cuh` | Concrete `Decision`, `SavedFrame`, `Frame` aliases; `kMaxSavedSlots`; `done`, `tail` factories |
+| `supported_shapes.cuh` | `SupportedShapes` tuple; `derive::build_to_plan` metaprogram; Raw* action-tree shapes + metaprogram verification; `canonical_plan<RawShape>` specializations; `AllKonts`, `all_kont_index_v` |
+| `resolve.cuh` | `intern_for_{unary,binary}<Op>` wrappers + `resolve_value<E>` walker that converts `rewrite::expr::*` trees (Ref / Canonical / Build / Compute) into concrete Exprs against `Bindings`. Used by `Lower` specializations for `PureReturn`, `ReturnCompute`, and `TailInto`. (The Plan-stage resolvers `resolve_head` / `resolve_barg` / `fill_saved` live in `rewrite/plan.cuh`.) |
+| `match_eval.cuh` | `MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck` |
+| `lower.cuh` | `Lower<ShapeTag>` specializations for the EML shapes |
+| `handlers.cuh` | `KontDispatch`, `TerminalEmit<Op>`, `EmlBackend` aggregate, `AlgEntry<Op>`, `entry_handler_for<AlgTag>`, `AlgDispatchEntry`, `sym_*` helpers, `EmlRuntime` |
 
-- `rewrite/signature.cuh` — `ArityOf`, `Signature`.
-- `rewrite/program.cuh` — Program AST.
-- `rewrite/match.cuh` — Match AST.
-- `rewrite/expr.cuh` — Expression algebra.
-- `rewrite/action.cuh` — Action wrappers.
-- `rewrite/meta.cuh` — Meta types.
-- `rewrite/normalize.cuh` — `NormalizeRule`, `NormalizeProgram`,
-  `CanonicalProgramFor_t`.
-- `rewrite/classify.cuh` — `ClassifyRule` + classification types.
-- `rewrite/shape.cuh` — Shape tags, `ShapeOf`, `CollectShapes`,
-  `CollectShapeOrigins`.
-- `rewrite/concepts.cuh` — `RuleC`, `ProgramC`, `MatchC`, `ActionC`,
-  `ComputeC`, `PredicateC`, `DomainC`, `SignatureC`, `TheoryC`.
-- `rewrite/scope.cuh` — `ScopeOf_t<Program, Rule>` walker and
-  `CollectShapeOrigins_t<Theory, Sig>` (`ShapeOrigin<Op, Rule, Shape>`).
-- `rewrite/audits.cuh` — `TheoryExhaustiveFor`, `NoConflictingRules`,
-  `CommutativeMonoid`, `UnconditionalCommutativeMonoid`, `AbelianGroup`,
-  `DistinctIdentityAbsorber`, `NoCircularHomomorphisms`,
-  `BackendCoversTheory` (with ShapeOrigin-based diagnostics),
-  `NegationEncodingConsistent`, `MeasureConsistency`,
-  `NoDuplicateShapes`.
-- `rewrite/algebra_laws.cuh` — compile-time static_asserts proving the
-  Seq-monoid / Scoped-functor identities (Part VIII).
-- `rewrite/errors.cuh` — Named error types
-  (`BackendDoesNotSupportShape`, `ConflictingRules`, etc.).
-- `rewrite/encoding.cuh` — `NegationEncoding` +
-  `NegationEncodingConsistent`.
-- `rewrite/computes.cuh` — `computes::RatAdd`, `RatSub`, `RatMul`,
-  `RatNeg`, `Compose`. Each primitive ships with declared properties;
-  CI-side exhaustive verification over bounded domains + symbolic
-  property checks. Additional primitives (`RatRecip`, `RatAbs`,
-  `RatFromInt`, `RatCompare`) are reserved in the vocabulary but not
-  shipped until a theory needs them.
-- `rewrite/predicates.cuh` — `predicates::KindEquals`, `IsFinite`,
-  `IsInfinite`, `IsUndef`, `IsRat`, `RatEqualsLit`, `RatInRange`,
-  `RatPositive`, `RatNegative`, `RatZero`, `RatNonZero`, `RatEq`,
-  `RatLess`, plus combinators `And`, `Or`, `Not`, `All`, `Any`.
-- `rewrite/plan.cuh` — `plan::Stage`, `plan::Tail`, `plan::Seq`,
-  `plan::Slot`, `plan::SavedRef`, `plan::Result`, `plan::BuildArgs`,
-  and the `resolve_head` / `resolve_barg` / `fill_saved` resolver library.
-- `rewrite/interpret_runtime.cuh` — `InterpretForRuntime` scaffold.
-- `rewrite/interpret_static.cuh` — `InterpretForStatic` scaffold
-  (API reserved).
+### Theory (`theory/eml/`)
 
-**`backend/gpu/` generic GPU runtime (theory-agnostic):**
+| File | Role |
+| --- | --- |
+| `seeds.cuh` | `CanonRatZero`, `CanonRatOne`, `CanonUndef`, `CanonNegInf`, `CanonPosInf` + `EXPR_UNDEF` |
+| `domains.cuh` | `HasUndef`, `FiniteDomain`, `HasOneInfinite` + `Intersect` specializations |
+| `theory.cuh` | `EmlTheory`, `NegationEncoding`, `ProgramFor<Op>` for each operator, universal `UndefPropagation` prefixes |
+| `compute_properties.cuh` | `theory_properties_of<Prim>` (IdentityOn, AbsorberOn, RightIdentityOn), `OverflowPolicy<backend::gpu::State>`, `BackendRatIntern<State>`, `BackendInternFor<State>` |
+| `plan_properties.cuh` | `rewrite::plan::has_unwrap_rule<Op>` specializations (currently `<Recip>` only) |
+| `audits.cuh` | Theory-side `static_assert` audit block + classification pins + NormalizeProgram idempotence probes + `InterpretForStatic` scaffold probes |
 
-- `backend/gpu/decision.cuh` — `Decision`, `Frame`, `SavedFrame`.
-- `backend/gpu/alg.cuh` — generic `Alg` tag-list machinery.
-- `backend/gpu/konts.cuh` — `TreeKont` (template), `KontsFor`,
-  `CollectKontsFromShapes`, `kont_dispatch_impl`, `kont_index_v`.
-- `backend/gpu/hylo.cuh` — Trampoline (unchanged structurally).
-- `backend/gpu/kind_switch.cuh` — `switch_over_kinds<Universe>` helper
-  used by the alg-dispatch bridge.
+### Syntax (`syntax/`)
 
-**`backend/gpu/eml/` EML-specific backend layer:**
+| File | Role |
+| --- | --- |
+| `core.cuh` | Basis-agnostic Kind-options vocabulary |
+| `eml/kinds.cuh` | EML kind tags, `Kinds` tuple, `KindTraits`, `KindPriority`, `commutative_needs_swap` |
+| `eml/expr.cuh` | Runtime `Expr` / `Id<K>` / `Node` handles |
+| `eml/arity.cuh` | `rewrite::ArityOf<Op>` / `KindsAllowed<Op>` specializations |
+| `eml/dispatch.cuh` | `visit_expr` kind-visitor (compile-time exhaustiveness checked) |
 
-- `backend/gpu/eml/alg.cuh` — EML `Alg*` tags (`AlgMul`, `AlgSub`,
-  `AlgAdd`, `AlgRecip`, `AlgLn`, `AlgExp`) + the `Algs` tuple.
-- `backend/gpu/eml/rewrite_logic.cuh` — `Decision` / `SavedFrame` /
-  `Frame` typedefs + the three Decision factories (`done` / `tail` /
-  `call`). The hand-coded `*Case<A, B>` specializations and Konts that
-  originally lived here were retired in #34 / #35.
-- `backend/gpu/eml/resolve.cuh` — `resolve_head` / `resolve_barg` /
-  `fill_saved` Strategy-I resolvers consumed by `Lower<CallTree>`.
-- `backend/gpu/eml/supported_shapes.cuh` — `SupportedShapes` declaration
-  and the `derive::build_to_plan` metaprogram that synthesizes
-  `canonical_plan` specializations (including the multi-non-flat
-  `Identity + CarrySaved` form for `RawRecipMul`).
-- `backend/gpu/eml/lower.cuh` — `Lower<ShapeTag>` specializations naming
-  `theory::eml` types.
-- `backend/gpu/eml/match_eval.cuh` — `MatchAppliesAt`,
-  `MatchExtractBindings`, `MatchValueCheck` implementations.
-- `backend/gpu/eml/handlers.cuh` — `EmlBackend` aggregate, the generic
-  `AlgEntry<Op>` template (unifies binary and unary dispatch), the
-  `sym_*` helpers, and `EmlRuntime`.
+### Kernel TUs + shared runtime
 
-**`theory/eml/` EML theory:**
+| File | Role |
+| --- | --- |
+| `rewrite_search_kernel.cuh` | Shared search loop (Basis/Runtime template) |
+| `rewrite_kernel_config.cuh` | `POOL_SIZE`, `MAX_LEAVES`, `INTERN_CAP`, `HYLO_STACK_SIZE` |
+| `flat_pool_machine.cuh` | `State`, `init_state`, `intern_unary`, `intern_binary`, `intern_for<Op>`, `intern_rat`, `set_overflow` |
+| `eml_search_basis.cuh` | Leaf alphabet, `Combine<EmlRuntime>`, `Target` dispatch |
+| `kernel_pilot_fingerprint.cuh` | `pool_subtree_hash` + pilot implementation template |
+| `kernel_frontier.cuh` | Frontier implementation template |
+| `kernel_search.cu` | Search kernel entry (`search_kernel_rewrite_{unary,binary}_batched`) |
+| `kernel_pilot.cu` | Pilot kernel entry (`pilot_fingerprint_kernel_{unary,binary}_batched`) |
+| `kernel_frontier_ep.cu` | Frontier kernel entry (`frontier_join_kernel_binary`) |
 
-- `theory/eml/seeds.cuh` — Canonical seed declarations.
-- `theory/eml/domains.cuh` — Domain predicates + `Intersect` specializations.
-- `theory/eml/theory.cuh` — `EmlTheory`, `ProgramFor<Op>`,
-  `NegationEncoding`. Compute primitives are used from
-  `rewrite::computes::*`; predicates from `rewrite::predicates::*`. No
-  theory-level `computes.cuh` — the closed DSL requires authors to use
-  library-provided primitives only.
-- `theory/eml/compute_properties.cuh` — theory-specific
-  `theory_properties_of<Prim>` specializations (IdentityOn,
-  RightIdentityOn, AbsorberOn with theory-chosen seeds) +
-  `OverflowPolicy<backend::gpu::State>` + `BackendRatIntern<State>` +
-  `BackendInternFor<State>` specializations.
-- `theory/eml/plan_properties.cuh` — `rewrite::plan::has_unwrap_rule`
-  specializations (currently `<Recip>` only).
-- `theory/eml/audits.cuh` — `static_assert` audit block tying
-  `kMaxSavedSlots` to `rewrite::max_saved_slots_v<SupportedShapes>`
-  and `HYLO_STACK_SIZE` to the deepest plan's stage count.
+### Tests
 
-**`syntax/` layer:**
+| File | Role |
+| --- | --- |
+| `tests/intern_invariants.rs` | Rust reference port verifying pool invariants I1–I3 |
+| `tests/compute_primitives.rs` | Exhaustive property verification for `RatAdd/Sub/Mul/Neg` over `|num|, |denom| ≤ 64` |
+| `tests/audit_negatives.rs` + `tests/audit_negatives/` | Compiles broken theory fragments with nvcc; asserts expected audit errors |
+| `tests/kernel_hash_crosscheck.rs` | GPU vs CPU 128-bit FNV-1a fingerprint cross-check |
+| `tests/rule_tracing_e2e.rs` | Rebuilds with `--features rule-tracing`, exercises rule-firing printf pipeline |
+| `tests/ptx_invariants.rs` | Inspects compiled PTX blobs (no GPU required) |
 
-- `syntax/core.cuh` — basis-agnostic kind-options vocabulary (see
-  "Files to relocate or retire" above).
+### Build
 
-**`syntax/eml/` EML syntax layer:**
+`build.rs` compiles three PTX artifacts from three `.cu`
+translation units:
 
-- `syntax/eml/kinds.cuh` — kind tags (`Mul`, `Sub`, `Add`, `Ln`, `Exp`,
-  `Recip`, `Rat`, `Undef`, etc.) + `KindPriority` for semantic child
-  ordering (Part II canonicalization).
-- `syntax/eml/expr.cuh` — runtime `Expr` / `Id<K>` / `Node` handles.
-- `syntax/eml/arity.cuh` — `rewrite::ArityOf<Op>` / `KindsAllowed<Op>`
-  specializations.
-- `syntax/eml/dispatch.cuh` — `visit_expr(e, v)` kind-visitor with
-  compile-time exhaustiveness check across the `Kinds` tuple.
+| Source | Output | Env var exposed |
+| --- | --- | --- |
+| `src/kernel_search.cu` | `kernel_search.ptx` | `GPU_SEARCH_KERNEL_SEARCH_PTX` |
+| `src/kernel_pilot.cu` | `kernel_pilot.ptx` | `GPU_SEARCH_KERNEL_PILOT_PTX` |
+| `src/kernel_frontier_ep.cu` | `kernel_frontier.ptx` | `GPU_SEARCH_KERNEL_FRONTIER_PTX` |
 
-**Pre-landing:**
-
-- `rewrite/_nvcc_smoke.cu` — feature smoke test. Stays in the repo as a
-  regression guard.
+`LIBRARY_PRIMITIVE_COUNT` is extracted from
+`rewrite/computes.cuh` and passed to the Rust side so the test
+manifest in `tests/compute_primitives.rs` can refuse to compile
+until a matching semantic test ships for every new primitive.
+`CARGO_FEATURE_RULE_TRACING=1` feeds `-DKERNEL_TRACE_RULES` into
+the per-TU nvcc invocation. Parallel compilation is the default;
+`GPU_SEARCH_SERIAL_NVCC=1` serializes for debugging.
 
 ## Appendix C: Rule inventory
 
-This appendix is a **pattern catalog**, not the full rule set. It names
-the canonical classifications every EML rule falls into — each row is
-an instance of a `Rule<Match, Action, Meta>` wrapped in `Scoped` /
-`Seq` as needed. The actual `theory::eml::EmlTheory::ProgramFor<Op>`
-specializations expand this catalog with per-op special-value rules
-(infinity arithmetic, undef propagation, singular-input lowering) that
-were migrated from the hand-coded `*Case<A, B>` branches across PR #20.
-Every rule classifies to a named category; none fall to
-`Rearrangement`.
+This appendix enumerates every rule in `theory/eml/theory.cuh`
+with its meta::Tag and classification. Every rule classifies to a
+named category.
 
-Current rule-count breakdown (see `src/theory/eml/theory.cuh`):
+### Rule counts
 
-| Op | Body rules | Notable content |
-| --- | --- | --- |
-| `Mul` | 16 | Inf × {Inf, 0, Rat-signed, Var}, Rat × Rat, Identity, Absorber (Scoped<FiniteDomain>), -1 bridge, Recip inverse cancel |
-| `Sub` | 17 | Rat × Rat, Inf cases, `sub_self`, `sub_zero_sub_zero_x`, `sub_x_zero`, Ln split, nested Sub simplifications |
-| `Add` | 9 | Rat × Rat, Inf cases, Identity, inverse law (`add_inverse`), Sub(0,X) compose (two orderings), Ln join |
-| `Ln` | 7 | `ln_exp`, Undef/NegInf/PosInf/One/Zero/RatNegative special values |
-| `Exp` | 5 | `exp_ln`, Undef/NegInf/PosInf/Zero special values |
-| `Recip` | 8 | `recip_recip`, Undef/±Inf/Zero/One/-1 special values, Recip(Mul) distribution |
+| Op | Body rules | Of which Scoped | Undef prop | Terminal | Notes |
+| --- | ---: | ---: | :---: | :---: | --- |
+| `Mul` | 16 | 3 (FiniteDomain) | yes | yes | Inf × {Inf, 0, Rat-signed, Var}, `mul_rat_rat`, identity, absorber, -1 bridge, Recip inverse cancel |
+| `Sub` | 17 | 0 | yes | yes | Rat × Rat, Inf cases, `sub_self`, zero shortcuts, nested-Sub simplifications, `sub_ln_ln` |
+| `Add` | 9 | 0 | yes | yes | Rat × Rat, Inf cases, identity, `add_inverse`, Sub(0,X) compose (two orderings), `add_ln_ln` |
+| `Ln` | 7 | 0 | — | yes | `ln_exp`, Undef/NegInf/PosInf/One/Zero/RatNegative special values |
+| `Exp` | 5 | 0 | — | yes | `exp_ln`, Undef/NegInf/PosInf/Zero special values |
+| `Recip` | 8 | 0 | — | yes | `recip_recip`, Undef/±Inf/Zero/One/-1 special values, `recip_mul` distribution |
 
 Plus three `UndefPropagation` rules (one each for Mul/Sub/Add,
-`Scoped<HasUndef>`) and six `Terminal<Op>` constructors. The
-`add_self` pattern (`Add(x, x)`) was removed in #59 — the framework
-encoding normalized to `Mul(1, x)` which simplified to `x` rather than
-the arithmetically correct `2x`; `Add(x, x)` now falls through to
-`Terminal<Add>` and stays as `Add(x, x)`, which is semantically safe.
+`Scoped<HasUndef>`) and six `Terminal<Op>` constructors.
+`add_self` (`Add(x, x)`) was removed because the framework
+encoding normalized to `Mul(1, x)` which simplifies to `x` via
+`mul_identity` rather than the arithmetically correct `2x`;
+`Add(x, x)` now falls through to `Terminal<Add>` and stays as
+`Add(x, x)`, which is semantically safe.
 
-Pattern catalog:
+### Pattern catalog
 
 | Pattern | Classification | Framework representation |
 | --- | --- | --- |
 | Undef propagation (Mul, Add, Sub) | `Propagation<Op, Undef, CanonUndef>` | `Scoped<HasUndef, Rule<Shape<Op, Var<0>, Var<1>>, Return<Canonical<CanonUndef>>, ...>>` |
-| `MulCase<Rat, Rat>` constant | `ConstantEval<Mul, computes::RatMul>` | `Rule<Shape<Mul, Var<0>, Var<1>>, Return<Compute<computes::RatMul, Ref<0>, Ref<1>>>, ...>` |
+| `MulCase<Rat, Rat>` constant | `ConstantEval<Mul, computes::RatMul>` | `Rule<Shape<Mul, RatVar<0>, RatVar<1>>, Return<Compute<computes::RatMul, Ref<0>, Ref<1>>>, ...>` |
 | `Mul(1, x) → x` (covers both orderings) | `Identity<Mul, LeftSide, CanonRatOne>` | `Rule<Shape<Mul, Exactly<CanonRatOne>, Var<0>>, Return<Ref<0>>, ...>` |
 | `Mul(0, x) → 0` (finite, covers both orderings) | `Absorber<Mul, LeftSide, CanonRatZero, CanonRatZero>` | `Scoped<FiniteDomain, Rule<..., Return<Canonical<CanonRatZero>>, ...>>` |
 | `Mul(-1, x) → Sub(0, x)` (covers both orderings) | `NegationInteraction<NegEncoding, Mul, Build<Sub, Zero, Ref<0>>>` | `Rule<Shape<Mul, RatLit<Rat, -1>, Var<0>>, Normalize<Build<Sub, Canonical<CanonRatZero>, Ref<0>>>, ...>` |
-| `x * Recip(x) → 1` (canonical form; post-intern Var precedes Recip) | `InverseCancel<Mul, Recip, CanonRatOne, RightNested>` | `Rule<Shape<Mul, Var<0>, Shape<Recip, Var<0>>>, Return<Canonical<CanonRatOne>>, ...>` |
+| `x * Recip(x) → 1` (canonical form; post-intern Var precedes Recip) | `InverseCancel<Mul, Recip, LeftSide, CanonRatOne>` | `Rule<Shape<Mul, Var<0>, Shape<Recip, Var<0>>>, Return<Canonical<CanonRatOne>>, ...>` |
 | `Recip(Mul(a, b))` | `Distribution<Recip, Mul>` | `Rule<Shape<Recip, Shape<Mul, Var<0>, Var<1>>>, Normalize<Build<Mul, Normalize<Build<Recip, Ref<0>>>, Normalize<Build<Recip, Ref<1>>>>>, ...>` |
 | `Ln(Exp(x)) → x` | `InversePair<Ln, Exp>` | `Rule<Shape<Ln, Shape<Exp, Var<0>>>, Return<Ref<0>>, ...>` |
 | `Exp(Ln(x)) → x` | `InversePair<Exp, Ln>` | analogous |
+| `Recip(Recip(x)) → x` | `InversePair<Recip, Recip>` | analogous; drives `has_unwrap_rule<Recip>` |
 | `Add(Ln a, Ln b)` | `Homomorphism<Add, Mul, Ln, Inward>` | `Rule<Shape<Add, Shape<Ln, Var<0>>, Shape<Ln, Var<1>>>, Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Ref<1>>>>>, ...>` |
 | `Sub(Ln a, Ln b)` | `HomomorphismWithInv<Sub, Mul, Ln, Recip>` | `Rule<..., Normalize<Build<Ln, Normalize<Build<Mul, Ref<0>, Normalize<Build<Recip, Ref<1>>>>>>>, ...>` |
-| `Sub(a, Sub(0, b)) → Add(a, b)` | `NegationCompose<NegEncoding, Sub>` | `Rule<Shape<Sub, Var<0>, Shape<Sub, Exactly<CanonRatZero>, Var<1>>>, Normalize<Build<Add, Ref<0>, Ref<1>>>, ...>` |
+| `Sub(x, Sub(0, y)) → Add(x, y)` | `NegationCompose<NegEncoding, Sub>` | `Rule<Shape<Sub, Var<0>, Shape<Sub, Exactly<CanonRatZero>, Var<1>>>, Normalize<Build<Add, Ref<0>, Ref<1>>>, ...>` |
 | `Add(Sub(0, x), y) → Sub(y, x)` (covers both orderings) | `NegationInteraction<NegEncoding, Add, Build<Sub, Ref<1>, Ref<0>>>` | analogous |
+| `Add(x, Sub(0, x)) → 0` (non-linear) | `NegationInteraction<NegEncoding, Add, Return<Canonical<CanonRatZero>>>` | `Rule<Shape<Add, Var<0>, Shape<Sub, Exactly<CanonRatZero>, Var<0>>>, Return<Canonical<CanonRatZero>>, ...>` |
+| `Sub(x, x) → 0` | `SelfResult<Sub, Canonical<CanonRatZero>>` | `Rule<Shape<Sub, Var<0>, Var<0>>, Return<Canonical<CanonRatZero>>, ...>` |
 | Terminal intern | `TerminalConstructor<Op>` | `Terminal<Op>` |
 
-**Note on mirror collapse.** Under the semantic child ordering (Part II),
-commutative operators canonicalize their children at intern time. Rules
-marked "(covers both orderings)" fire on both input orders because post-intern
-both produce the same canonical shape. The pre-r7 inventory had separate
-Left/Right entries for `Mul(1, x)` and `Mul(x, 1)`; those collapse to one.
-`Recip(x) * x` canonicalizes to `x * Recip(x)` (Var priority < Recip
-priority), so the rule is written in that form.
+**Note on mirror collapse.** Under the semantic child ordering
+(Part I), commutative operators canonicalize their children at
+intern time. Rules marked "covers both orderings" fire on both
+input orders because post-intern both produce the same canonical
+shape.
 
 ### Rule classification vocabulary
 
 For doc cross-references:
 
-- **Universal rule.** Applies across all operators of a given arity
-  (e.g., undef propagation). Lives in a shared `Seq` concatenated into
-  each operator's program.
+- **Universal rule.** Applies across all operators of a given
+  arity (e.g., undef propagation). Lives in a shared `Seq`
+  prepended to each operator's program.
 - **Reusable algebraic rule.** Instance of a named classification
-  (`Identity`, `Absorber`, `InverseCancel`, `SelfResult`, `InversePair`,
-  `Homomorphism`, `HomomorphismWithInv`, `Distribution`).
-- **Constant evaluation rule.** `ConstantEval<Op, F>` with a
-  `consteval`-verified `Compute` type.
-- **Domain-refined rule.** An algebraic rule that holds only in a subset
-  of kind pairs. Wrapped in `Scoped`.
+  (`Identity`, `Absorber`, `InverseCancel`, `SelfResult`,
+  `InversePair`, `Homomorphism`, `HomomorphismWithInv`,
+  `Distribution`).
+- **Constant evaluation rule.** `ConstantEval<Op, F>` where `F`
+  is one of `rewrite::computes::*`.
+- **Domain-refined rule.** An algebraic rule that holds only in a
+  subset of kind pairs. Wrapped in `Scoped`.
 - **Encoding-interaction rule.** `NegationInteraction` or
-  `NegationCompose`; fires only when the theory declares an encoding.
-- **Terminal rule.** Unconditional fallback: intern the node as-is.
-  Always last.
-
-## Appendix D: Revision history
-
-- **2026-04-17 (r1).** Initial document. Captured completed
-  `Alg` / `Kont` / `Target` refactor. Proposed algebraic-law framework
-  with traits on syntax tags.
-- **2026-04-17 (r2).** Adversarial revision. Key corrections:
-  (1) distinguished equations from oriented rewrites; (2) introduced
-  `Rule<Match, Action, Meta>` with semantic Action DSL to separate
-  rule declarations from execution lowering; (3) moved rule
-  declarations off syntax tags into theory-level `ProgramFor<Op>` in a
-  new `eml_theory_rules.cuh`; (4) recast dispatch framing from
-  "partition" to "ordered first-match"; (5) enumerated law-level audits;
-  (6) added canonicalization interaction section; (7) added reduction
-  measures to every rule example; (8) reworked Level 2 trigger to
-  complexity-based; (9) strengthened the categorical framing as the
-  architectural destination with a concrete roadmap through
-  Level 1.5 / 2 / 3; (10) added classification vocabulary and migration
-  table.
-- **2026-04-17 (r3).** Atomic-drop revision. The framework lands in a
-  single commit rather than phased rollout. Key changes: (1) Levels 1
-  and 1.5 collapsed into a single "initial drop" — the hand-coded
-  `KontX` structs and their tuple/dispatch go away immediately, replaced
-  by `Lower<Action>` synthesizing continuation types from nested
-  `Normalize` compositions; (2) implementation plan rewritten from 10
-  incremental steps to 5 authoring steps plus one verification gate at
-  landing; (3) failure-mode prose replaces "per-step bisection" with
-  "within-commit bisection" (temporarily restore one operator's old body
-  to localize a regression); (4) migration table retitled "rule
-  inventory" since there's no longer a migration timeline; (5)
-  adversarial analysis updated to reflect the larger atomic landing
-  surface versus the per-step safety of phased delivery.
-- **2026-04-17 (r4).** Closed-DSL / three-layer revision. Major changes:
-  (1) three-layer architecture split into `rewrite::` library,
-  `backend::gpu::` runtime, and `theory::eml::` theory, with separate
-  directories and namespaces mirroring the layer boundaries;
-  (2) full Match DSL from day one — the Level 1 / Level 2 distinction
-  eliminated; arbitrary `Shape` nesting, `SameId` linearity, typed
-  `Where`/`Satisfies` predicates all ship in the initial drop;
-  (3) no escape hatches — DSL is closed; classifications are
-  library-computed from normalized (Match, Action) via pattern dispatch
-  rather than author-declared; bounded trust points exist only at typed
-  callback sites (`Compute<F>::apply`, `intern_*`, `ArityOf`,
-  `NegationEncoding`);
-  (4) `Compute<F>` semantic correctness moved from blind trust to
-  compile-time verification via `consteval` + author-declared test
-  vectors, with library-provided property checkers
-  (`CommutativeIn`, `IdentityOn`, `AbsorberOn`) and a vetted
-  `rewrite::computes::*` library;
-  (5) `NegationEncoding` declared as a principled theory-level
-  mechanism replacing ad-hoc basis-bridge handling, with a
-  `NegationEncodingConsistent` audit that verifies the declared
-  inverse law and double-negation-elimination rule exist;
-  (6) complete classification vocabulary (`Identity`, `Absorber`,
-  `SelfResult`, `InverseCancel`, `InversePair`, `ConstantEval`,
-  `Propagation`, `Homomorphism`, `HomomorphismWithInv`, `Distribution`,
-  `NegationInteraction`, `NegationCompose`, `TerminalConstructor`,
-  `Rearrangement`) with priority-ordered `ClassifyRule` dispatch; every
-  current rule classifies to a named tag with zero `Rearrangement`s;
-  (7) shape-tag vocabulary (`PureReturn`, `ReturnCompute`, `TailInto`,
-  `CallTree`) driving `Lower<ShapeTag>` specializations; mechanical
-  `Kont` synthesis via `TreeKont` + `CollectKontsFromShapes`,
-  eliminating the hand-coded `KontX` tags entirely;
-  (8) named error types (`BackendDoesNotSupportShape`,
-  `ConflictingRules`, `MissingProgramFor`, `TerminalNotLast`,
-  `NegationEncodingInverseLawMissing`, `ComputeTestVectorFailed`, etc.)
-  carrying failing context in their template arguments for
-  grep-friendly diagnostics; `BackendCoversTheory` audit tying theory
-  and backend together at compile time;
-  (9) arity as first-class via `rewrite::ArityOf<Op>` + parameter
-  packs; unary and binary operators share one `InterpretForRuntime`
-  scaffold;
-  (10) two interpreter scaffolds — `InterpretForRuntime`
-  (Decision-emitting, backend-handler-parameterized) and
-  `InterpretForStatic` (reserved for docs / egglog / measure-checker
-  interpreters, no consumer at landing but API fixed so Level 3
-  interpreters are purely additive);
-  (11) normalization passes (`NormalizeRule`, `NormalizeProgram`)
-  produce canonical forms; `CanonicalProgramFor_t<Theory, Op>` is the
-  sole entry point for all audits and interpreters; raw `ProgramFor` is
-  never consumed directly.
-- **2026-04-17 (r5).** Gap-closure revision. Addresses underspecified
-  machinery and cross-layer ambiguities identified in review:
-  (1) backend layering split — generic `backend::gpu::` hosts
-  `Decision` / `hylo` / `TreeKont` / generic dispatch;
-  theory-specific `backend::gpu::eml::` declares `SupportedShapes`,
-  `EmlBackend`, `Lower<ShapeTag>` specializations over `theory::eml`
-  types, alg handlers, and match evaluators;
-  (2) syntax layer promoted to its own `syntax::eml::` namespace and
-  directory — kinds and `ArityOf` specializations live there, isolated
-  from both theory and backend;
-  (3) `InterpretForRuntime::run` sketched end-to-end with specializations
-  for `Seq` / `Scoped` / `Guarded` / `Rule` / `Terminal`; `ChildExprs`,
-  `Bindings`, `MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`
-  contracts defined;
-  (4) CPS transform detailed — `Plan`, `Stage`, `Tail`, `Slot`
-  placeholder types; the transform algorithm from normalized Action to
-  `Plan`; canonicalization equivalence for `TreeKont` deduplication;
-  `SavedFrame` layout with `kMaxSavedSlots` sized from
-  `rewrite::max_saved_slots_v<Theory, Sig>`;
-  (5) alg-dispatch bridge specified — runtime kind extraction via
-  `kind_of`, nested compile-time `switch_over_kinds<Universe>` expansion
-  selecting the right `InterpretOp_t` instantiation, instantiation-count
-  estimate (~600 triples) documented;
-  (6) Match DSL's compile-time / runtime evaluation split tabulated;
-  handler responsibilities mapped to each construct;
-  (7) classification tag types explicit (`LeftSide`, `RightSide`,
-  `Inward`, `Outward`, `LeftNested`, `RightNested`);
-  (8) classification under scope clarified — scope is not folded into
-  the classification tag; audits consult classification and scope
-  separately; `ScopeOf<Program, Rule>` walks upward to collect enclosing
-  scopes; scoped identities satisfy `CommutativeMonoid` on the scoped
-  subdomain with `UnconditionalCommutativeMonoid` available for stricter
-  callers;
-  (9) scope algebra specified — `DomainC` concept, `AnyDomain` /
-  `NeverDomain` / `Conjunction` primitives, `Intersect<D1, D2>` as a
-  library trait with library defaults and theory specializations,
-  `is_empty_v` for emptiness detection, `Overlaps_v` for overlap
-  detection;
-  (10) concept definitions fleshed — `MatchC`, `ActionC`, `PredicateC`,
-  `SignatureC`, `RuleC`, `ProgramC`, `DomainC` — all with concrete
-  `requires` clauses or `detail::` trait indirection;
-  (11) `NoConflictingRules` precision — match equivalence is structural
-  on normalized matches; scope overlap via `Overlaps_v`; mirror pairs
-  are not conflicts because their normalized matches differ;
-  (12) EML domain predicates given concrete `covers` definitions
-  (`HasUndef`, `FiniteDomain`, `HasOneInfinite`); disjointness
-  specializations for `Intersect` declared between mutually-exclusive
-  pairs;
-  (13) `MeasureConsistency` audit added (deferred; first
-  `InterpretForStatic` consumer; each classification declares its
-  expected measure class via `ExpectedMeasureClass<Classification>`);
-  (14) commutative match canonicalization explicitly deferred with a
-  trigger (rule count > 20 per operator, or a second commutative-heavy
-  basis); `Mirror<R>` combinator reserved but not shipped;
-  (15) NVCC language-feature risk section added covering string NTTPs,
-  `consteval` with `std::array`, concept-with-lambda `requires`-bodies,
-  `__host__ __device__ constexpr`, template recursion depth; pre-landing
-  `rewrite/_nvcc_smoke.cu` added as step 0 of the implementation plan;
-  (16) compile-time stratification mitigation corrected — multi-`.cu`
-  TU split with `-rdc=true` device linking, not same-TU multiple
-  headers (which don't stratify NVCC's per-TU memoization);
-  (17) `Target` / `build_target` integration clarified — orthogonal to
-  the rewrite framework, stays in the syntax/theory layer unchanged;
-  (18) `Guarded`'s status declared — kept in the Program grammar for
-  uniformity, ships with no concrete Guard types, deleted in a follow-up
-  if no consumer materializes;
-  (19) `eml_rewrite_language.cuh` split into `syntax/eml/kinds.cuh` +
-  `syntax/eml/arity.cuh`; `eml_rewrite_theory.cuh` retired in favor of
-  the `backend::gpu::eml::` layer;
-  (20) per-rule firing-count check added to the verification gate (via
-  `KERNEL_TRACE_RULES` + `cargo test --features rule-tracing`).
-- **2026-04-17 (r6).** Self-consistency pass: resolved inconsistencies
-  and fleshed out definitions exposed by the r5 additions.
-  (1) "three-layer" language corrected to "four-layer" throughout
-  (header, Part III title and opening, cross-layer handshakes); the
-  syntax layer is now first-class rather than a sub-sentence;
-  (2) backend namespace discipline enforced — `SupportedShapes`,
-  `Konts`, `kMaxSavedSlots`, `SavedFrame`, `Decision`, `Frame`, and the
-  alg-tag registry (`Algs`, `alg_index_v`, `alg_tag_for`) live in
-  `backend::gpu::eml::`; only template machinery (`TreeKont`,
-  `KontsFor`, `CollectKontsFromShapes`, `kont_dispatch_impl`, generic
-  `Decision` / `SavedFrame` templates) lives in `backend::gpu::`;
-  (3) `Signature::kinds` materialized via a `KindsAllowed<Op>`
-  specialization per operator with `Signature` computing the
-  deduplicated union; `SignatureC` updated to require it;
-  (4) `ArityOf` / `KindsAllowed` references point at
-  `syntax/eml/arity.cuh` throughout; implementation plan step 4 rewritten
-  to write the syntax files;
-  (5) `ScopeOf<Program, Rule>` specified with recursive template over
-  the Program AST, accumulating `Intersect` through enclosing scopes;
-  (6) `max_saved_slots_v<Theory, Sig>` defined as a library-level fold
-  over `CollectShapes_t`, returning the max saved-slot count across
-  `CallTree` plans;
-  (7) `Stage` runtime methods (`prepare_head`, `prepare_saved`,
-  `combine`) specified with concrete signatures; library's
-  plan-realization pass generates them by specialization during
-  `ShapeOf_t` collection; `Result` / `BuildArgs` / `Slot` placeholder
-  types formalized;
-  (8) `EmlBackend` aggregate sketched explicitly — type-level router
-  that bundles every handler `InterpretForRuntime` accesses via `B::`;
-  carries `SupportedShapes` and `Konts` aliases for audits;
-  (9) `is_empty_v` vs `Intersect` duplication removed — single
-  mechanism (theories specialize `Intersect` to yield `NeverDomain`);
-  `is_empty_v` derived from `Intersect`, not independently specializable;
-  (10) runtime-primitives preamble added to Part V documenting
-  `Decision`, `SavedFrameN`, `Algs`, `alg_index_v`, `alg_tag_for`,
-  `intern_for` before the Lower sketches reference them;
-  (11) glossary expanded for r5/r6 additions (`Bindings`,
-  `ChildExprs`, `ClassifyRule`, `EmlBackend`, `InterpretForRuntime`,
-  `InterpretForStatic`, `Intersect`, `MatchAppliesAt`,
-  `MatchExtractBindings`, `MatchValueCheck`, `NeverDomain`, `Plan`,
-  `SavedFrame`, `Scope`, `ShapeOf`, `Slot`, `Stage`, `TreeKont`);
-  `Id<K>` removed — the design uses raw `Expr` throughout;
-  (12) `syntax::eml` / `theory::eml` namespace convention spelled out:
-  kinds live in `syntax::eml::`; `theory::eml::` re-exports them via
-  namespace-level `using` declarations; unqualified names in
-  `theory::eml::` and `backend::gpu::eml::` scopes refer to the syntax
-  declarations;
-  (13) Part IX renames "Status of peripheral Program constructors" to
-  `### Risk:` entries for `Guarded` and `Target` integration, matching
-  the surrounding style.
-- **2026-04-17 (r7).** Adversarial-review pass: closed the remaining
-  trust holes, switched to post-intern canonicalization, and replaced
-  the hand-waved Stage realization with concrete resolver machinery.
-  (1) **DSL closed at the primitive level** — `Compute<Prim, Args...>`
-  requires `Prim` to be a member of `rewrite::computes::*` (the
-  library's exhaustively-verified arithmetic primitive vocabulary) or
-  a `Compose<Outer, Inner...>` over them; no author-supplied `apply`
-  bodies. `Where<Pred>` / `Satisfies<N, Pred>` require `Pred` to be a
-  structural expression over `rewrite::predicates::*` primitives plus
-  combinators (`And`, `Or`, `Not`, `All`, `Any`); no author-supplied
-  `check` bodies. `ComputeC` and `PredicateC` updated accordingly.
-  (2) **Test-vector verification removed** — compute correctness is
-  library-owned via exhaustive CI testing over bounded domains plus
-  symbolic property verification. Theories never declare test vectors.
-  The per-compute `TestCase` / `verify_compute_tests` machinery moves
-  to the library's internal CI pipeline.
-  (3) **Trust base reframed** — `intern_for<Op>` is no longer listed
-  as a "trust point" under the DSL; it's the runtime trust base below
-  the DSL, with named invariants I1 (idempotence), I2 (commutative
-  canonicalization), I3 (consistency), CI-property-tested against
-  `flat_pool_machine.cuh`.
-  (4) **Post-intern semantic canonicalization** (Option B) adopted:
-  commutative operators sort children at intern time by a kind-level
-  semantic priority (canonical seeds < literals < vars < compound),
-  not pool index. Rules are written in canonical form only; the
-  Left/Right mirror pairs of the pre-intern design collapse. The
-  `Mirror<R>` combinator once reserved for this purpose is removed.
-  The `intern_for<Op>` contract (Part V runtime primitives) adds an
-  explicit note about canonicalization; Part II gains a "canonical
-  child ordering" subsection defining the priority table.
-  (5) **Rule inventory (Appendix C) collapsed**: the `Mul(1, x) → x`
-  and `Mul(x, 1) → x` mirror pair becomes one rule; analogously for
-  `Mul(0, x)` and `Mul(-1, x)`. `Recip(x) * x → 1` is rewritten in
-  canonical form as `Mul(x, Recip(x)) → 1` (Var priority < Recip
-  priority), reclassified from `InverseCancel<..., LeftNested>` to
-  `InverseCancel<..., RightNested>`.
-  (6) **Strategy I adopted for Stage methods** — `prepare_head`,
-  `prepare_saved`, `combine` are generic implementations on the
-  primary `Stage<...>` template, backed by a resolver library
-  (`resolve_head`, `resolve_barg`, `fill_saved`) that walks the
-  `HeadExpr` / `Saved` / `BArgs` grammars via `if constexpr`
-  dispatch. No per-Stage specialization pass; NVCC inlines per
-  instantiation.
-  (7) **Placeholder grammar formalized** — `Slot<N>` valid in
-  `HeadExpr` / `Saved` (resolved from `Bindings`); `SavedRef<I>` valid
-  in `BArgs` (resolved from `SavedFrame`); `Result` valid in `BArgs`
-  and as a full `HeadExpr` for non-first stages (the forwarded value
-  from the previous stage's combine). Disjoint placeholder sets make
-  the resolvers type-safe.
-  (8) **`TreeKont::handle` threads forwarded result** — when the
-  continuation fires and calls the next stage's alg, the combined Expr
-  is passed as the forwarded argument to the next stage's
-  `prepare_head`. The first-stage `Lower::emit` passes a zero Expr
-  (unused, because first-stage `HeadExpr` can't reference `Result` by
-  construction).
-  (9) **Trust-grading table** replaces the "bounded trust points"
-  framing: every item is either library-owned (primitives, Lower) or
-  has named CI-verified invariants (`intern_for`). No author-supplied
-  body affects rewrite correctness.
-  (10) **Glossary updates**: `Compute` entry rewritten; `Plan`,
-  `SavedRef`, `Slot`, `resolve_head`/`resolve_barg`/`fill_saved`,
-  `Predicate (predicates::*)` entries added; `NoConflictingRules` note
-  about mirror pairs removed.
-  (11) **Appendix B** adds `rewrite/computes.cuh`, `rewrite/predicates.cuh`,
-  `rewrite/plan.cuh`; drops `theory/eml/computes.cuh` (no
-  theory-specific Compute types under the closed DSL).
+  `NegationCompose`; fires only when the theory declares an
+  encoding.
+- **Terminal rule.** Unconditional fallback: intern the node
+  as-is. Always last.

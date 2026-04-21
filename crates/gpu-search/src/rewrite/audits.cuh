@@ -758,6 +758,23 @@ template <class Op, class TriggerKind, class ResultSeed>
 struct ExpectedMeasureClass<classification::Propagation<Op, TriggerKind, ResultSeed>> {
     using type = measure::StrictDecrease;
 };
+template <class Op, class ResultSeed>
+struct ExpectedMeasureClass<classification::ConstantReturn<Op, ResultSeed>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class LT, class RT, class RS>
+struct ExpectedMeasureClass<classification::BinaryPropagation<Op, LT, RT, RS>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class Pred, class ResultSeed>
+struct ExpectedMeasureClass<
+    classification::UnaryPredicateReturn<Op, Pred, ResultSeed>> {
+    using type = measure::StrictDecrease;
+};
+template <class Op, class Pred>
+struct ExpectedMeasureClass<classification::UnaryPredicateIdentity<Op, Pred>> {
+    using type = measure::StrictDecrease;
+};
 
 // Homomorphism / Distribution / NegationInteraction: PreserveWithSecondary.
 // The primary node-count may stay equal or decrease; a secondary
@@ -1617,5 +1634,668 @@ struct AllRulesNamed {
 template <class Theory, class Sig>
 inline constexpr bool AllRulesNamed_v =
     AllRulesNamed<Theory, Sig>::value;
+
+// ---------- NoUnclassifiedRules<Theory, Sig, AllowList = std::tuple<>> ----------
+//
+// DESIGN Part VIII: "Theory-side zero Rearrangement proof". Every rule
+// in every ProgramFor<Op> should classify to a named structural tag
+// (Identity / Absorber / InverseCancel / Homomorphism / …); Rearrangement
+// is the generic catch-all for rules the classifier does not know how
+// to name. Zero-Rearrangement is a useful lint: it catches drift where
+// a refactor drops a rule into the catch-all silently.
+//
+// `AllowList` is a `std::tuple<Meta...>` — each entry is a rule's
+// Meta type (typically `meta::Tag<"..">`). Rules whose Meta appears in
+// the list are excused from the audit even if they classify as
+// Rearrangement. This lets a theory opt specific exotic rules out of
+// the lint without requiring classifier extensions for every
+// idiosyncratic pattern. Shrinking the allow-list is the
+// zero-Rearrangement milestone: each removal requires either extending
+// the classifier or reshaping the rule.
+//
+// Diagnostic: `errors::UnclassifiedRule<Rule>` naming the first
+// unclassified rule found in any ProgramFor.
+
+namespace detail {
+
+template <class Meta_, class AllowList> struct meta_in_allow_list;
+template <class Meta_>
+struct meta_in_allow_list<Meta_, std::tuple<>> : std::false_type {};
+template <class Meta_, class Head, class... Rest>
+struct meta_in_allow_list<Meta_, std::tuple<Head, Rest...>>
+    : std::conditional_t<std::is_same_v<Meta_, Head>,
+                         std::true_type,
+                         meta_in_allow_list<Meta_, std::tuple<Rest...>>> {};
+
+template <class T> struct is_rearrangement : std::false_type {};
+template <class M, class A>
+struct is_rearrangement<classification::Rearrangement<M, A>>
+    : std::true_type {};
+
+template <class Theory, class P, class AllowList>
+struct first_unclassified_rule { using type = void; };
+
+template <class Theory, class M, class A, class Me, class AllowList>
+struct first_unclassified_rule<Theory, Rule<M, A, Me>, AllowList> {
+private:
+    using classif = ClassifyRule_t<Theory, Rule<M, A, Me>>;
+    static constexpr bool is_rear = is_rearrangement<classif>::value;
+    static constexpr bool excused =
+        meta_in_allow_list<Me, AllowList>::value;
+public:
+    using type = std::conditional_t<(is_rear && !excused),
+        errors::UnclassifiedRule<Rule<M, A, Me>>,
+        void>;
+};
+
+template <class Theory, class Op, class AllowList>
+struct first_unclassified_rule<Theory, Terminal<Op>, AllowList> {
+    using type = void;
+};
+
+template <class Theory, class D, class Inner, class AllowList>
+struct first_unclassified_rule<Theory, Scoped<D, Inner>, AllowList>
+    : first_unclassified_rule<Theory, Inner, AllowList> {};
+
+template <class Theory, class G, class Inner, class AllowList>
+struct first_unclassified_rule<Theory, Guarded<G, Inner>, AllowList>
+    : first_unclassified_rule<Theory, Inner, AllowList> {};
+
+template <class Theory, class AllowList>
+struct first_unclassified_rule<Theory, Seq<>, AllowList> {
+    using type = void;
+};
+
+template <class Theory, class First, class... Rest, class AllowList>
+struct first_unclassified_rule<Theory, Seq<First, Rest...>, AllowList> {
+private:
+    using head = typename first_unclassified_rule<Theory, First, AllowList>::type;
+    using tail = typename first_unclassified_rule<
+        Theory, Seq<Rest...>, AllowList>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+template <class Theory, class OpsTuple, class AllowList>
+struct unclassified_check_across_ops { using type = void; };
+
+template <class Theory, class Op, class... Rest, class AllowList>
+struct unclassified_check_across_ops<Theory, std::tuple<Op, Rest...>, AllowList> {
+private:
+    using head = typename first_unclassified_rule<
+        Theory, CanonicalProgramFor_t<Theory, Op>, AllowList>::type;
+    using tail = typename unclassified_check_across_ops<
+        Theory, std::tuple<Rest...>, AllowList>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig, class AllowList = std::tuple<>>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct NoUnclassifiedRules {
+    using diagnostic = typename detail::unclassified_check_across_ops<
+        Theory, typename Sig::ops, AllowList>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class Theory, class Sig, class AllowList = std::tuple<>>
+inline constexpr bool NoUnclassifiedRules_v =
+    NoUnclassifiedRules<Theory, Sig, AllowList>::value;
+
+// ---------- RuleNamedUnique<Theory, Sig> ----------
+//
+// Every rule's `Meta::name` should be unique across the theory. Tag
+// names are the only identity used by rule-tracing output and the
+// NoUnclassifiedRules allow-list, so duplicates make those mechanisms
+// ambiguous (a "fired: foo" line could refer to either rule, and an
+// allow-list entry matching one tag silently excuses both).
+//
+// Implementation: walks every (rule_in_op_a, rule_in_op_b) pair where
+// the rules' Meta types are the same; emits the first such collision
+// as `errors::DuplicateRuleName<RuleA, RuleB>`. Comparison key is the
+// Meta type itself — `meta::Tag<"foo">` and `meta::Tag<"foo">` are
+// the same type by NTTP value-identity.
+
+namespace detail {
+
+// Collect every rule (as Rule<M, A, Me>) reachable from a Program.
+template <class P> struct collect_rules { using type = std::tuple<>; };
+template <class M, class A, class Me>
+struct collect_rules<Rule<M, A, Me>> {
+    using type = std::tuple<Rule<M, A, Me>>;
+};
+template <class Op>
+struct collect_rules<Terminal<Op>> { using type = std::tuple<>; };
+template <class D, class Inner>
+struct collect_rules<Scoped<D, Inner>> : collect_rules<Inner> {};
+template <class G, class Inner>
+struct collect_rules<Guarded<G, Inner>> : collect_rules<Inner> {};
+template <>
+struct collect_rules<Seq<>> { using type = std::tuple<>; };
+template <class First, class... Rest>
+struct collect_rules<Seq<First, Rest...>> {
+    using type = decltype(std::tuple_cat(
+        std::declval<typename collect_rules<First>::type>(),
+        std::declval<typename collect_rules<Seq<Rest...>>::type>()));
+};
+
+template <class Theory, class OpsTuple> struct collect_all_rules;
+template <class Theory>
+struct collect_all_rules<Theory, std::tuple<>> { using type = std::tuple<>; };
+template <class Theory, class Op, class... Rest>
+struct collect_all_rules<Theory, std::tuple<Op, Rest...>> {
+    using type = decltype(std::tuple_cat(
+        std::declval<typename collect_rules<
+            CanonicalProgramFor_t<Theory, Op>>::type>(),
+        std::declval<typename collect_all_rules<
+            Theory, std::tuple<Rest...>>::type>()));
+};
+
+template <class R> struct meta_of;
+template <class M, class A, class Me>
+struct meta_of<Rule<M, A, Me>> { using type = Me; };
+
+// Find the first duplicate-Meta pair in a tuple of rules. Yields
+// errors::DuplicateRuleName<RuleA, RuleB> on the first collision; void
+// otherwise.
+template <class Rules> struct first_duplicate_name { using type = void; };
+template <>
+struct first_duplicate_name<std::tuple<>> { using type = void; };
+template <class R> struct first_duplicate_name<std::tuple<R>> { using type = void; };
+template <class Head, class Next, class... Rest>
+struct first_duplicate_name<std::tuple<Head, Next, Rest...>> {
+private:
+    template <class Probe, class... Cs> struct find_against {
+        using type = void;
+    };
+    template <class Probe, class C, class... Cs>
+    struct find_against<Probe, C, Cs...> {
+        using type = std::conditional_t<
+            std::is_same_v<typename meta_of<Probe>::type,
+                           typename meta_of<C>::type>,
+            errors::DuplicateRuleName<Probe, C>,
+            typename find_against<Probe, Cs...>::type>;
+    };
+    using head_match = typename find_against<Head, Next, Rest...>::type;
+    using tail_match = typename first_duplicate_name<
+        std::tuple<Next, Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head_match, void>,
+        tail_match, head_match>;
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct RuleNamedUnique {
+    using all_rules = typename detail::collect_all_rules<
+        Theory, typename Sig::ops>::type;
+    using diagnostic = typename detail::first_duplicate_name<all_rules>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class Theory, class Sig>
+inline constexpr bool RuleNamedUnique_v = RuleNamedUnique<Theory, Sig>::value;
+
+// ---------- AllowListMembersExist<Theory, Sig, AllowList> ----------
+//
+// Every Meta in `AllowList` must match at least one rule's Meta in some
+// ProgramFor<Op>. Catches stale allow-list entries left behind after a
+// rule was renamed or removed — those entries silently mask future
+// drift into Rearrangement (because the audit excuses them while no
+// rule actually exists).
+//
+// Diagnostic: `errors::AllowListEntryUnused<Meta>` naming the first
+// stale entry.
+
+namespace detail {
+
+template <class Probe, class Rules> struct any_rule_has_meta;
+template <class Probe>
+struct any_rule_has_meta<Probe, std::tuple<>> : std::false_type {};
+template <class Probe, class R, class... Rest>
+struct any_rule_has_meta<Probe, std::tuple<R, Rest...>>
+    : std::conditional_t<
+        std::is_same_v<Probe, typename meta_of<R>::type>,
+        std::true_type,
+        any_rule_has_meta<Probe, std::tuple<Rest...>>> {};
+
+template <class AllowList, class Rules> struct first_unused_entry {
+    using type = void;
+};
+template <class Rules>
+struct first_unused_entry<std::tuple<>, Rules> { using type = void; };
+template <class Head, class... Rest, class Rules>
+struct first_unused_entry<std::tuple<Head, Rest...>, Rules> {
+private:
+    using rest_diag = typename first_unused_entry<
+        std::tuple<Rest...>, Rules>::type;
+public:
+    using type = std::conditional_t<
+        any_rule_has_meta<Head, Rules>::value,
+        rest_diag,
+        errors::AllowListEntryUnused<Head>>;
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig, class AllowList>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct AllowListMembersExist {
+    using all_rules = typename detail::collect_all_rules<
+        Theory, typename Sig::ops>::type;
+    using diagnostic = typename detail::first_unused_entry<
+        AllowList, all_rules>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class Theory, class Sig, class AllowList>
+inline constexpr bool AllowListMembersExist_v =
+    AllowListMembersExist<Theory, Sig, AllowList>::value;
+
+// ---------- EveryClassificationHasMeasure<Theory, Sig> ----------
+//
+// For every rule classified as something other than Rearrangement /
+// TerminalConstructor, `ExpectedMeasureClass<classif>::type` must be
+// defined to a concrete `measure::*` tag (not the default
+// `measure::Unknown`). Catches new classifications that would silently
+// be skipped by `MeasureConsistency`.
+//
+// Rearrangement and TerminalConstructor are intentionally Unknown:
+// Rearrangement skips because it has no algebraic role; Terminal
+// just interns. Both are excused.
+
+namespace detail {
+
+template <class T> struct is_terminal_classification : std::false_type {};
+template <class Op>
+struct is_terminal_classification<classification::TerminalConstructor<Op>>
+    : std::true_type {};
+
+template <class Theory, class P> struct first_unmeasured_classification {
+    using type = void;
+};
+template <class Theory, class M, class A, class Me>
+struct first_unmeasured_classification<Theory, Rule<M, A, Me>> {
+private:
+    using classif = ClassifyRule_t<Theory, Rule<M, A, Me>>;
+    using expected = ExpectedMeasureClass_t<classif>;
+    static constexpr bool excused =
+        is_rearrangement<classif>::value
+        || is_terminal_classification<classif>::value;
+    static constexpr bool unmeasured =
+        std::is_same_v<expected, measure::Unknown>;
+public:
+    using type = std::conditional_t<(!excused && unmeasured),
+        errors::MissingExpectedMeasureClass<Theory, Rule<M, A, Me>, classif>,
+        void>;
+};
+template <class Theory, class Op>
+struct first_unmeasured_classification<Theory, Terminal<Op>> {
+    using type = void;
+};
+template <class Theory, class D, class Inner>
+struct first_unmeasured_classification<Theory, Scoped<D, Inner>>
+    : first_unmeasured_classification<Theory, Inner> {};
+template <class Theory, class G, class Inner>
+struct first_unmeasured_classification<Theory, Guarded<G, Inner>>
+    : first_unmeasured_classification<Theory, Inner> {};
+template <class Theory>
+struct first_unmeasured_classification<Theory, Seq<>> { using type = void; };
+template <class Theory, class First, class... Rest>
+struct first_unmeasured_classification<Theory, Seq<First, Rest...>> {
+private:
+    using head = typename first_unmeasured_classification<Theory, First>::type;
+    using tail = typename first_unmeasured_classification<
+        Theory, Seq<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+template <class Theory, class OpsTuple>
+struct unmeasured_check_across_ops { using type = void; };
+template <class Theory, class Op, class... Rest>
+struct unmeasured_check_across_ops<Theory, std::tuple<Op, Rest...>> {
+private:
+    using head = typename first_unmeasured_classification<
+        Theory, CanonicalProgramFor_t<Theory, Op>>::type;
+    using tail = typename unmeasured_check_across_ops<
+        Theory, std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+    requires SignatureC<Sig> && TheoryC<Theory>
+struct EveryClassificationHasMeasure {
+    using diagnostic = typename detail::unmeasured_check_across_ops<
+        Theory, typename Sig::ops>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+
+template <class Theory, class Sig>
+inline constexpr bool EveryClassificationHasMeasure_v =
+    EveryClassificationHasMeasure<Theory, Sig>::value;
+
+// ---------- PlanInternBoundByOpArity<SupportedShapes> ----------
+//
+// For every Stage in every CallTree<Plan>: when BuildOp != Identity,
+// |BArgs| must equal `ArityOf<BuildOp>`. (Identity BuildOps accept
+// exactly one arg, forwarded raw — that's checked separately by
+// `stage_combines_to_prebuilt_v` and the Stage::combine signature.)
+//
+// Catches plan authoring errors where a Stage tries to Build a unary
+// Op with two BArgs or a binary Op with one — the resolver would
+// runtime-crash on the wrong arity.
+//
+// Diagnostic: `errors::PlanBuildArityMismatch<Stage, BuildOp,
+// Expected, Actual>`.
+
+namespace detail {
+
+template <class T> struct is_identity_buildop : std::false_type {};
+template <>
+struct is_identity_buildop<rewrite::plan::Identity> : std::true_type {};
+
+template <class BArgs> struct bargs_size;
+template <class... Es>
+struct bargs_size<rewrite::plan::BuildArgs<Es...>>
+    : std::integral_constant<size_t, sizeof...(Es)> {};
+
+template <class Arity> struct arity_value;
+template <> struct arity_value<rewrite::nullary_t>
+    : std::integral_constant<size_t, 0> {};
+template <> struct arity_value<rewrite::unary_t>
+    : std::integral_constant<size_t, 1> {};
+template <> struct arity_value<rewrite::binary_t>
+    : std::integral_constant<size_t, 2> {};
+
+// Lazy expected-arity helper: dispatch on `IsIdentity` to a
+// specialization that returns 1 for Identity (without touching
+// ArityOf, which is undefined for the Identity sentinel) and to the
+// concrete ArityOf-derived value for real Ops.
+template <bool IsIdentity, class BO_> struct expected_arity_of;
+template <class BO_>
+struct expected_arity_of<true, BO_>
+    : std::integral_constant<size_t, 1> {};
+template <class BO_>
+struct expected_arity_of<false, BO_>
+    : arity_value<typename rewrite::ArityOf<BO_>::type> {};
+
+template <class Stage_> struct stage_arity_check { using type = void; };
+
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_>
+struct stage_arity_check<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>> {
+private:
+    static constexpr bool identity = is_identity_buildop<BO_>::value;
+    static constexpr size_t expected =
+        expected_arity_of<identity, BO_>::value;
+    static constexpr size_t actual = bargs_size<BA_>::value;
+public:
+    using type = std::conditional_t<expected == actual, void,
+        errors::PlanBuildArityMismatch<
+            rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>,
+            BO_, std::integral_constant<size_t, expected>,
+            std::integral_constant<size_t, actual>>>;
+};
+
+template <class P> struct plan_arity_walk { using type = void; };
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_,
+          class... Rest>
+struct plan_arity_walk<
+    rewrite::plan::Seq<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>,
+                       Rest...>> {
+private:
+    using head = typename stage_arity_check<
+        rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>>::type;
+    using tail = typename plan_arity_walk<
+        rewrite::plan::Seq<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <class Alg_, class H_, class S_, class... Rest>
+struct plan_arity_walk<
+    rewrite::plan::Seq<rewrite::plan::Tail<Alg_, H_, S_>, Rest...>>
+    : plan_arity_walk<rewrite::plan::Seq<Rest...>> {};
+template <>
+struct plan_arity_walk<rewrite::plan::Seq<>> { using type = void; };
+
+template <class Shapes> struct plan_arity_across { using type = void; };
+template <class H, class... Rest>
+struct plan_arity_across<std::tuple<H, Rest...>>
+    : plan_arity_across<std::tuple<Rest...>> {};
+template <class Plan, class... Rest>
+struct plan_arity_across<std::tuple<rewrite::shapes::CallTree<Plan>, Rest...>> {
+private:
+    using head = typename plan_arity_walk<Plan>::type;
+    using tail = typename plan_arity_across<std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <>
+struct plan_arity_across<std::tuple<>> { using type = void; };
+
+}  // namespace detail
+
+template <class SupportedShapes>
+struct PlanInternBoundByOpArity {
+    using diagnostic = typename detail::plan_arity_across<
+        SupportedShapes>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+template <class SupportedShapes>
+inline constexpr bool PlanInternBoundByOpArity_v =
+    PlanInternBoundByOpArity<SupportedShapes>::value;
+
+// ---------- PlanSavedCanonicalFreeness<SupportedShapes> ----------
+//
+// Every `Stage::Saved` and `Stage::CarrySaved` (and `Tail::Saved`)
+// tuple must contain only `Slot<N>` placeholders. The grammar
+// requires it (plan.cuh §"Placeholder grammar") because `fill_saved`
+// only specializes for `Slot<N>` — a non-Slot element silently
+// fills with whatever the resolver's primary template returns.
+//
+// Diagnostic: `errors::CanonicalInPlanSaved<Stage>` naming the
+// offending Stage.
+
+namespace detail {
+
+template <class T> struct is_slot : std::false_type {};
+template <size_t N>
+struct is_slot<rewrite::plan::Slot<N>> : std::true_type {};
+
+// Primary is undefined — only std::tuple<Ts...> satisfies the audit
+// (mirrors all_carrysaved_legal below). A non-tuple Saved field is a
+// refactor error caught as an incomplete type.
+template <class Tup> struct all_slots;
+template <class... Ts>
+struct all_slots<std::tuple<Ts...>>
+    : std::bool_constant<(is_slot<Ts>::value && ...)> {};
+
+// CarrySaved grammar (plan.cuh §"Placeholder grammar", lines 100-104):
+//   CarrySaved ::= std::tuple<(SavedRef<I> | Result | Canonical<Seed>)...>
+// Slot<N> is NOT permitted in CarrySaved — fill_carry uses
+// `resolve_barg`, which has no Slot specialization. A Slot<N> in
+// CarrySaved would SFINAE-fail at fill_carry instantiation; surfacing
+// it via this audit is earlier and more targeted.
+template <class T> struct is_carrysaved_legal : std::false_type {};
+template <size_t I>
+struct is_carrysaved_legal<rewrite::plan::SavedRef<I>> : std::true_type {};
+template <>
+struct is_carrysaved_legal<rewrite::plan::Result> : std::true_type {};
+template <class Seed>
+struct is_carrysaved_legal<rewrite::expr::Canonical<Seed>> : std::true_type {};
+
+// Primary is undefined — the only way to satisfy the audit is to
+// pass a std::tuple<Ts...>. A non-tuple Saved/CarrySaved field is a
+// structural refactor error and surfaces as a hard "incomplete type"
+// diagnostic on all_carrysaved_legal instantiation. (Earlier revisions
+// accepted non-tuples via a loose primary; tightened here per
+// review.)
+template <class Tup> struct all_carrysaved_legal;
+template <class... Ts>
+struct all_carrysaved_legal<std::tuple<Ts...>>
+    : std::bool_constant<(is_carrysaved_legal<Ts>::value && ...)> {};
+
+template <class Stage_> struct stage_saved_check { using type = void; };
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_>
+struct stage_saved_check<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>> {
+private:
+    // Saved must be slots-only (fill_saved restriction).
+    static constexpr bool saved_ok = all_slots<S_>::value;
+    // CarrySaved may include SavedRef / Result / Canonical (fill_carry uses
+    // resolve_barg, which handles these).
+    static constexpr bool carry_ok = all_carrysaved_legal<CS_>::value;
+public:
+    using type = std::conditional_t<saved_ok && carry_ok, void,
+        errors::CanonicalInPlanSaved<
+            rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>>>;
+};
+template <class Alg_, class H_, class S_>
+struct stage_saved_check<rewrite::plan::Tail<Alg_, H_, S_>> {
+    using type = std::conditional_t<all_slots<S_>::value, void,
+        errors::CanonicalInPlanSaved<rewrite::plan::Tail<Alg_, H_, S_>>>;
+};
+
+template <class P> struct plan_saved_walk { using type = void; };
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_,
+          class... Rest>
+struct plan_saved_walk<
+    rewrite::plan::Seq<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>,
+                       Rest...>> {
+private:
+    using head = typename stage_saved_check<
+        rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>>::type;
+    using tail = typename plan_saved_walk<
+        rewrite::plan::Seq<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <class Alg_, class H_, class S_, class... Rest>
+struct plan_saved_walk<
+    rewrite::plan::Seq<rewrite::plan::Tail<Alg_, H_, S_>, Rest...>> {
+private:
+    using head = typename stage_saved_check<
+        rewrite::plan::Tail<Alg_, H_, S_>>::type;
+    using tail = typename plan_saved_walk<
+        rewrite::plan::Seq<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <>
+struct plan_saved_walk<rewrite::plan::Seq<>> { using type = void; };
+
+template <class Shapes> struct plan_saved_across { using type = void; };
+template <class H, class... Rest>
+struct plan_saved_across<std::tuple<H, Rest...>>
+    : plan_saved_across<std::tuple<Rest...>> {};
+template <class Plan, class... Rest>
+struct plan_saved_across<std::tuple<rewrite::shapes::CallTree<Plan>, Rest...>> {
+private:
+    using head = typename plan_saved_walk<Plan>::type;
+    using tail = typename plan_saved_across<std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <>
+struct plan_saved_across<std::tuple<>> { using type = void; };
+
+}  // namespace detail
+
+template <class SupportedShapes>
+struct PlanSavedCanonicalFreeness {
+    using diagnostic = typename detail::plan_saved_across<
+        SupportedShapes>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+template <class SupportedShapes>
+inline constexpr bool PlanSavedCanonicalFreeness_v =
+    PlanSavedCanonicalFreeness<SupportedShapes>::value;
+
+// ---------- UnwrapRulePlanSafety<SupportedShapes> ----------
+//
+// Every `Stage::BuildOp` that declares
+// `rewrite::plan::has_unwrap_rule<BuildOp>::value == true` must be
+// `rewrite::plan::Identity` instead. Pre-building such a node would
+// trigger the InversePair unwrap rule on the next stage's alg
+// dispatch, stripping a level. PlanRecipMul's Identity + CarrySaved
+// pattern is the canonical workaround.
+//
+// Diagnostic: `errors::UnsafeUnwrapBuildOpInPlan<Stage, Op>`.
+
+namespace detail {
+
+template <class T> struct unwrap_check { using type = void; };
+
+// Probe a non-Identity BuildOp via plan::has_unwrap_rule. Identity is
+// excused (it's a sentinel, not an Op).
+template <class Stage_, class BuildOp,
+          bool IsIdentity = is_identity_buildop<BuildOp>::value>
+struct unwrap_buildop_check { using type = void; };
+
+template <class Stage_, class BuildOp>
+struct unwrap_buildop_check<Stage_, BuildOp, false> {
+    using type = std::conditional_t<
+        rewrite::plan::has_unwrap_rule<BuildOp>::value,
+        errors::UnsafeUnwrapBuildOpInPlan<Stage_, BuildOp>,
+        void>;
+};
+
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_>
+struct unwrap_check<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>>
+    : unwrap_buildop_check<
+          rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>, BO_> {};
+
+template <class P> struct unwrap_walk { using type = void; };
+template <class Alg_, class H_, class S_, class BO_, class BA_, class CS_,
+          class... Rest>
+struct unwrap_walk<
+    rewrite::plan::Seq<rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>,
+                       Rest...>> {
+private:
+    using head = typename unwrap_check<
+        rewrite::plan::Stage<Alg_, H_, S_, BO_, BA_, CS_>>::type;
+    using tail = typename unwrap_walk<
+        rewrite::plan::Seq<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <class Alg_, class H_, class S_, class... Rest>
+struct unwrap_walk<
+    rewrite::plan::Seq<rewrite::plan::Tail<Alg_, H_, S_>, Rest...>>
+    : unwrap_walk<rewrite::plan::Seq<Rest...>> {};
+template <>
+struct unwrap_walk<rewrite::plan::Seq<>> { using type = void; };
+
+template <class Shapes> struct unwrap_across { using type = void; };
+template <class H, class... Rest>
+struct unwrap_across<std::tuple<H, Rest...>>
+    : unwrap_across<std::tuple<Rest...>> {};
+template <class Plan, class... Rest>
+struct unwrap_across<std::tuple<rewrite::shapes::CallTree<Plan>, Rest...>> {
+private:
+    using head = typename unwrap_walk<Plan>::type;
+    using tail = typename unwrap_across<std::tuple<Rest...>>::type;
+public:
+    using type = std::conditional_t<std::is_same_v<head, void>, tail, head>;
+};
+template <>
+struct unwrap_across<std::tuple<>> { using type = void; };
+
+}  // namespace detail
+
+template <class SupportedShapes>
+struct UnwrapRulePlanSafety {
+    using diagnostic = typename detail::unwrap_across<SupportedShapes>::type;
+    static constexpr bool value = std::is_same_v<diagnostic, void>;
+};
+template <class SupportedShapes>
+inline constexpr bool UnwrapRulePlanSafety_v =
+    UnwrapRulePlanSafety<SupportedShapes>::value;
 
 }  // namespace rewrite

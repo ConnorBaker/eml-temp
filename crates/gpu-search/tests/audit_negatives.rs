@@ -54,6 +54,15 @@ fn negative_fragments_manifest_present() {
         "negation_encoding_double_negation_missing",
         "plan_saved_ref_out_of_bounds",
         "rule_missing_name",
+        "unclassified_rule",
+        "duplicate_rule_name",
+        "allow_list_entry_unused",
+        "missing_expected_measure_class",
+        "plan_build_arity_mismatch",
+        "canonical_in_plan_saved",
+        "unsafe_unwrap_buildop_in_plan",
+        "unsupported_plan_shape_at_lower",
+        "has_unwrap_rule_plan_safety",
     ];
     let src = std::fs::read_to_string("tests/audit_negatives/fragments.cuh")
         .or_else(|_| {
@@ -166,6 +175,49 @@ const FRAGMENTS: &[NegFragment] = &[
     NegFragment {
         tag: "rule_missing_name",
         expected_stderr: "RuleMissingName",
+    },
+    NegFragment {
+        tag: "unclassified_rule",
+        expected_stderr: "UnclassifiedRule",
+    },
+    NegFragment {
+        tag: "duplicate_rule_name",
+        expected_stderr: "DuplicateRuleName",
+    },
+    NegFragment {
+        tag: "allow_list_entry_unused",
+        expected_stderr: "AllowListEntryUnused",
+    },
+    NegFragment {
+        tag: "missing_expected_measure_class",
+        expected_stderr: "MissingExpectedMeasureClass",
+    },
+    NegFragment {
+        tag: "plan_build_arity_mismatch",
+        expected_stderr: "PlanBuildArityMismatch",
+    },
+    NegFragment {
+        tag: "canonical_in_plan_saved",
+        expected_stderr: "CanonicalInPlanSaved",
+    },
+    NegFragment {
+        tag: "unsafe_unwrap_buildop_in_plan",
+        expected_stderr: "UnsafeUnwrapBuildOpInPlan",
+    },
+    NegFragment {
+        tag: "unsupported_plan_shape_at_lower",
+        expected_stderr: "UnsupportedPlanShape",
+    },
+    NegFragment {
+        tag: "has_unwrap_rule_plan_safety",
+        // nvcc suppresses the library's inner static_assert when the
+        // fragment's outer one fires first (the ill-formed `_plan`
+        // propagates as an error before the inner body's static_asserts
+        // are reported). Instead, match on a unique phrase inside the
+        // fragment's own static_assert message — it's the one nvcc
+        // reports, and the phrase is specific enough that it can't
+        // appear in the bare struct name or any EML-side diagnostic.
+        expected_stderr: "trips the has_unwrap_rule gate",
     },
 ];
 

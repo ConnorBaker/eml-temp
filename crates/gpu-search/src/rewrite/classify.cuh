@@ -39,6 +39,27 @@ template <class Op, class Inv, class Side, class Seed>   struct InverseCancel   
 template <class F, class G>                              struct InversePair          {};
 template <class Op, class F>                             struct ConstantEval         {};
 template <class Op, class TriggerKind, class ResultSeed> struct Propagation          {};
+// ConstantReturn<Op, Seed> — unconditional return: the rule produces
+// Canonical<Seed> for ANY value of the bound Vars. Covers the scoped
+// undef-propagation rules (Shape<Op, Var<N>, Var<M>> -> Return<Canonical<Undef>>
+// inside a Scoped<HasUndef> wrapper).
+template <class Op, class ResultSeed>                    struct ConstantReturn       {};
+// BinaryPropagation<Op, LeftTrigger, RightTrigger, Seed> — both
+// operand positions constrain the match (Exactly<Seed> or
+// Satisfies<N, Pred>) AND the action is a Canonical return. Covers
+// the extended-real arithmetic rules (Inf × Inf → Inf/Undef,
+// Inf × Rat<sign> → Inf, Exactly × Exactly → Canonical, etc.).
+template <class Op, class LeftTrigger, class RightTrigger, class ResultSeed>
+                                                         struct BinaryPropagation    {};
+// UnaryPredicateReturn<Op, Pred, Seed> — unary op whose operand
+// satisfies a predicate, with a Canonical return. Covers e.g.
+// ln_rat_negative: Ln(Satisfies<0, RatNegative>) -> Canonical<Undef>.
+template <class Op, class Pred, class ResultSeed>        struct UnaryPredicateReturn {};
+// UnaryPredicateIdentity<Op, Pred> — unary op whose operand
+// satisfies a predicate, with the operand itself forwarded as the
+// result. Covers e.g. recip_neg_one: Recip(Satisfies<0, RatEqualsLit<-1>>)
+// -> Ref<0> (the -1 is its own reciprocal).
+template <class Op, class Pred>                          struct UnaryPredicateIdentity {};
 template <class Outer, class Inner, class Wrap, class Direction> struct Homomorphism {};
 template <class Outer, class Inner, class Wrap, class Inv>       struct HomomorphismWithInv {};
 template <class Outer, class Inner>                      struct Distribution         {};
@@ -131,6 +152,92 @@ struct classify_absorb_right<
         std::is_same_v<MatchSeed, ResultSeed>,
         classification::Absorber<Op, classification::RightSide, MatchSeed, ResultSeed>,
         classification::Propagation<Op, MatchSeed, ResultSeed>>;
+};
+
+// ConstantReturn: Shape<Op, Var<N>, ...> -> Return<Canonical<Seed>>
+// (unconditional return). Matches rules that emit a fixed canonical
+// result for ANY value of the bound Vars — typically scoped rules
+// like the undef-propagation set (Mul(x, y) -> Undef inside
+// Scoped<HasUndef>). Binary and unary variants.
+//
+// The binary variant is gated on N0 != N1 via a `requires` clause
+// to avoid preempting `classify_self_result` for the non-linear
+// `Shape<Op, Var<N>, Var<N>> -> Return<Canonical<Seed>>` form
+// (which is `SelfResult<Op, Canonical<Seed>>`). Without the gate,
+// a hypothetical refactor that lowers SelfResult below
+// ConstantReturn in the chain would silently misclassify.
+template <class M, class A> struct classify_constant_return { };
+template <class Op, class ResultSeed, int N0, int N1>
+    requires (N0 != N1)
+struct classify_constant_return<
+    mat::Shape<Op, mat::Var<N0>, mat::Var<N1>>,
+    act::Return<exp::Canonical<ResultSeed>>> {
+    using type = classification::ConstantReturn<Op, ResultSeed>;
+};
+template <class Op, class ResultSeed, int N>
+struct classify_constant_return<
+    mat::Shape<Op, mat::Var<N>>,
+    act::Return<exp::Canonical<ResultSeed>>> {
+    using type = classification::ConstantReturn<Op, ResultSeed>;
+};
+
+// BinaryPropagation — both operand positions constrained by
+// Exactly<Seed> or Satisfies<N, Pred>, action is Canonical<Seed>.
+// Covers the extended-real arithmetic patterns:
+//   Shape<Mul, Exactly<NegInf>, Exactly<PosInf>>  -> Canonical<NegInf>   (inf × inf)
+//   Shape<Mul, Exactly<NegInf>, Satisfies<1, RatNegative>>
+//                                                  -> Canonical<PosInf>  (inf × sign)
+//   Shape<Sub, Exactly<NegInf>, Exactly<NegInf>>  -> Canonical<Undef>    (∞ − ∞)
+// The left-trigger and right-trigger types land verbatim in the
+// classification tag so two rules differing only in which side has
+// the predicate (e.g., inf × ratneg vs. ratneg × inf) classify
+// distinctly.
+template <class M, class A> struct classify_binary_propagation { };
+// Exactly × Exactly
+template <class Op, class LeftSeed, class RightSeed, class ResultSeed>
+struct classify_binary_propagation<
+    mat::Shape<Op, mat::Exactly<LeftSeed>, mat::Exactly<RightSeed>>,
+    act::Return<exp::Canonical<ResultSeed>>> {
+    using type = classification::BinaryPropagation<Op,
+        mat::Exactly<LeftSeed>, mat::Exactly<RightSeed>, ResultSeed>;
+};
+// Exactly × Satisfies
+template <class Op, class LeftSeed, int RI, class RPred, class ResultSeed>
+struct classify_binary_propagation<
+    mat::Shape<Op, mat::Exactly<LeftSeed>, mat::Satisfies<RI, RPred>>,
+    act::Return<exp::Canonical<ResultSeed>>> {
+    using type = classification::BinaryPropagation<Op,
+        mat::Exactly<LeftSeed>, mat::Satisfies<RI, RPred>, ResultSeed>;
+};
+// Satisfies × Exactly (symmetric — not used by EML today, but
+// symmetric completeness prevents future surprise)
+template <class Op, int LI, class LPred, class RightSeed, class ResultSeed>
+struct classify_binary_propagation<
+    mat::Shape<Op, mat::Satisfies<LI, LPred>, mat::Exactly<RightSeed>>,
+    act::Return<exp::Canonical<ResultSeed>>> {
+    using type = classification::BinaryPropagation<Op,
+        mat::Satisfies<LI, LPred>, mat::Exactly<RightSeed>, ResultSeed>;
+};
+
+// UnaryPredicateReturn: Shape<Op, Satisfies<N, Pred>> -> Return<Canonical<Seed>>
+// (e.g., ln_rat_negative: Ln(Satisfies<0, RatNegative>) -> Canonical<Undef>).
+template <class M, class A> struct classify_unary_pred_return { };
+template <class Op, int N, class Pred, class ResultSeed>
+struct classify_unary_pred_return<
+    mat::Shape<Op, mat::Satisfies<N, Pred>>,
+    act::Return<exp::Canonical<ResultSeed>>> {
+    using type = classification::UnaryPredicateReturn<Op, Pred, ResultSeed>;
+};
+
+// UnaryPredicateIdentity: Shape<Op, Satisfies<N, Pred>> -> Return<Ref<N>>
+// (e.g., recip_neg_one: Recip(Satisfies<0, RatEqualsLit<-1>>) -> Ref<0> —
+// the rule `1/(-1) = -1`, where -1 is its own reciprocal).
+template <class M, class A> struct classify_unary_pred_identity { };
+template <class Op, int N, class Pred>
+struct classify_unary_pred_identity<
+    mat::Shape<Op, mat::Satisfies<N, Pred>>,
+    act::Return<exp::Ref<N>>> {
+    using type = classification::UnaryPredicateIdentity<Op, Pred>;
 };
 
 // Unary propagation: Shape<UnaryOp, Exactly<MatchSeed>> -> Return<Canonical<ResultSeed>>
@@ -457,9 +564,24 @@ struct structural_classify {
     // at `fallback_rearrangement`. Adding a category that overlaps an
     // existing probe requires slotting it at the correct position.
     using s0  = fallback_rearrangement<M, A>;
-    using s1  = first_with_type<classify_constant_eval<M, A>,              s0>;
-    using s2  = first_with_type<classify_unary_propagation<M, A>,          s1>;
-    using s3  = first_with_type<classify_absorb_right<M, A>,               s2>;
+    // Very generic "Canonical return with no interesting structure"
+    // probes sit at the BOTTOM so more specific probes preempt them.
+    // ConstantReturn matches pure-Var inputs (the Scoped<HasUndef>
+    // propagations); without it those rules fall to Rearrangement.
+    using s1a = first_with_type<classify_constant_return<M, A>,            s0>;
+    using s1  = first_with_type<classify_constant_eval<M, A>,              s1a>;
+    // UnaryPredicateReturn / UnaryPredicateIdentity: single-operand
+    // Satisfies probes. Bottom-of-chain so Identity<Op, _, _> on an
+    // Exactly match (classify_identity_*) preempts them.
+    using s1b = first_with_type<classify_unary_pred_identity<M, A>,        s1>;
+    using s1c = first_with_type<classify_unary_pred_return<M, A>,          s1b>;
+    using s2  = first_with_type<classify_unary_propagation<M, A>,          s1c>;
+    // BinaryPropagation (Exactly × Exactly, Exactly × Satisfies,
+    // Satisfies × Exactly). Sits below classify_absorb_* so the
+    // single-side Exactly-with-Var patterns keep classifying as
+    // Absorber / Propagation (the existing, more specific tags).
+    using s2a = first_with_type<classify_binary_propagation<M, A>,         s2>;
+    using s3  = first_with_type<classify_absorb_right<M, A>,               s2a>;
     using s4  = first_with_type<classify_absorb_left<M, A>,                s3>;
     using s5  = first_with_type<classify_homomorphism_outward<M, A>,       s4>;
     using s6  = first_with_type<classify_homomorphism_inward<M, A>,        s5>;

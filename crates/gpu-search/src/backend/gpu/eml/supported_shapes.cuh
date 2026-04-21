@@ -31,6 +31,7 @@
 #include "../../../rewrite/expr.cuh"
 #include "../../../rewrite/action.cuh"
 #include "../../../rewrite/plan.cuh"
+#include "../../../rewrite/errors.cuh"
 #include "../../../syntax/eml/kinds.cuh"
 #include "../../../theory/eml/seeds.cuh"
 #include "../konts.cuh"
@@ -95,6 +96,16 @@ struct flat_to_placeholder<exp::Ref<N>> { using type = pl::Slot<N>; };
 template <class S>
 struct flat_to_placeholder<exp::Canonical<S>> { using type = exp::Canonical<S>; };
 template <class E> using flat_to_placeholder_t = typename flat_to_placeholder<E>::type;
+
+// ---- is_slot_t: matches pl::Slot<N> only ----
+// Local copy of the slot-purity predicate (audits.cuh has its own
+// `rewrite::detail::is_slot` for the SupportedShapes-side audit;
+// the metaprogram doesn't include audits.cuh, so we re-declare
+// the predicate here as an early/local guard against Canonical
+// inners on the Saved-tuple side of the two-non-flat plans).
+template <class T> struct is_slot_t : std::false_type {};
+template <size_t N> struct is_slot_t<pl::Slot<N>> : std::true_type {};
+template <class T> inline constexpr bool is_slot_v = is_slot_t<T>::value;
 
 // ---- base_head_expr: HeadExpr for the all-flat base case ----
 // Unary: placeholder(arg). Binary: Build<Op, ph(A0), ph(A1)>.
@@ -328,41 +339,74 @@ private:
                 std::declval<std::tuple<new_stage, new_tail>>()))>::type;
     };
 
-    // Two non-flat args, both `Build<UnaryInner, FlatArg>`. Emits the
-    // Identity + CarrySaved form per DESIGN PlanRecipMul. The
-    // structure is:
-    //   s0: CALL AlgFor<InnerOp1>(ph(FlatArg1)). Save (ph(FlatArg2),).
-    //       combine forwards SavedRef<0>=ph(FlatArg2) raw (Identity).
-    //       CarrySaved=(Result,) — next frame.slots[0] = r_inner1.
-    //   s1: HeadExpr=Result. CALL AlgFor<InnerOp2>(raw ph(FlatArg2)).
-    //       combine builds OuterOp(SavedRef<0>=r_inner1, Result=r_inner2).
-    //   Tail: AlgFor<Op> on the combined OuterOp node.
+    // Two non-flat args. Both must decompose to unary Builds; the
+    // inner arg on each side may be either flat (Ref / Canonical) or
+    // a single-level-deeper unary Build whose inner is flat. Deeper
+    // nesting (Build<.., Build<.., Build<.., flat>>>) falls through
+    // to the UnsupportedPlanShape error at the end of this template.
     //
-    // Static asserts below gate: both A0, A1 must be unary Build with
-    // a Ref flat arg (saveable as Slot).
+    // Shape taxonomy:
+    //   both flat-inner:  A0 = Build<op1, flat1>, A1 = Build<op2, flat2>
+    //     → 3-entry plan: s0 (op1) · s1 (op2) · Tail (Op)
+    //     matches DESIGN PlanRecipMul exactly.
+    //
+    //   right one-deeper: A0 = Build<op1, flat1>,
+    //                     A1 = Build<op2_outer, Build<op2_inner, flat2_inner>>
+    //     → 4-entry plan: s0 (op1) · s1 (op2_inner) · s2 (op2_outer) · Tail (Op)
+    //     s0 forwards flat2_inner raw for s1 to dispatch op2_inner on.
+    //     s1 builds op2_outer(r_op2_inner) — s2 dispatches op2_outer
+    //     on the decoded child (one level down from the pre-built node).
+    //     s2's combine builds Op(r_op1(flat1), r_op2_outer).
+    //
+    //   left  one-deeper: symmetric with the sides swapped.
+    //
+    //   both deeper, or any Build inner with non-flat child: falls
+    //   through to UnsupportedPlanShape. Hand-write a canonical_plan
+    //   specialization for such a rule, or extend build_to_plan.
+    //
+    // In every case the outermost frame is the SavedFrame of the first
+    // stage; its size must be consistent with `max_saved_slots_v<SupportedShapes>`.
+
+    template <class B> struct decompose_unary_build_t;
+    template <class UOp, class UA>
+    struct decompose_unary_build_t<exp::Build<UOp, UA>> {
+        using op = UOp;
+        using arg = UA;
+    };
+    template <class B> struct is_unary_build : std::false_type {};
+    template <class UOp, class UA>
+    struct is_unary_build<exp::Build<UOp, UA>> : std::true_type {};
+    template <class B> inline static constexpr bool is_unary_build_v =
+        is_unary_build<B>::value;
+
+    // Both inner args flat (the "baseline" two-non-flat form).
     struct recursive_two_unary {
-        // Decompose A0 = Build<UnaryOp1, FA1>, A1 = Build<UnaryOp2, FA2>.
-        template <class B> struct decompose_unary_build;
-        template <class UOp, class UA>
-        struct decompose_unary_build<exp::Build<UOp, UA>> {
-            using op = UOp;
-            using arg = UA;
-        };
-
-        using d0 = decompose_unary_build<A0>;
-        using d1 = decompose_unary_build<A1>;
-
+        using d0 = decompose_unary_build_t<A0>;
+        using d1 = decompose_unary_build_t<A1>;
         using op1 = typename d0::op;
         using op2 = typename d1::op;
         using fa1 = typename d0::arg;
         using fa2 = typename d1::arg;
 
         static_assert(is_flat_v<fa1> && is_flat_v<fa2>,
-            "build_to_plan two-non-flat form requires both inner args "
-            "be flat (Ref<N> or Canonical<S>)");
+            "recursive_two_unary: both inner args must be flat.");
 
         using ph1 = flat_to_placeholder_t<fa1>;
         using ph2 = flat_to_placeholder_t<fa2>;
+
+        // The Saved tuple of s0 below is `std::tuple<ph2>`, and per
+        // plan.cuh's grammar Saved must contain only `Slot<N>`. If
+        // `fa2` is a `Canonical<Seed>`, `flat_to_placeholder_t` keeps
+        // it as a Canonical, which would silently violate the grammar.
+        // The PlanSavedCanonicalFreeness audit backstops this from the
+        // SupportedShapes side, but front-loading the diagnostic here
+        // gives a clearer trace pointing at `recursive_two_unary` as
+        // the offending derivation.
+        static_assert(is_slot_v<ph2>,
+            "recursive_two_unary: fa2 must be a Ref (lowering to "
+            "Slot). Canonical<Seed> inners are not yet supported in "
+            "Saved tuples — hand-write a canonical_plan specialization "
+            "if your rule needs Canonical inners on a non-flat side.");
 
         using s0 = pl::Stage<
             alg_tag_for<op1>,
@@ -381,17 +425,210 @@ private:
         using type = pl::Seq<s0, s1, tail>;
     };
 
-    static_assert(nf_count <= 2,
-        "build_to_plan<Build<Op, A0, A1>>: rules with 3+ non-flat args "
-        "are not supported by the current metaprogram. Either hand-write "
-        "the canonical_plan specialization, or extend build_to_plan with "
-        "a recursive_n_unary form.");
+    // A0 = Build<op1, flat1> (simple), A1 = Build<op2_outer, Build<op2_inner, flat2_inner>>.
+    // Inserts an extra stage s2 for op2_outer between s1 (op2_inner) and
+    // the Tail. r_op1(flat1) is carried via CarrySaved<SavedRef<0>>
+    // across s1 so s2's final combine can reference it as SavedRef<0>.
+    struct recursive_two_right_deep {
+        using d0 = decompose_unary_build_t<A0>;
+        using op1 = typename d0::op;
+        using fa1 = typename d0::arg;
+
+        using d1 = decompose_unary_build_t<A1>;  // Build<op2_outer, Build<...>>
+        using op2_outer = typename d1::op;
+        using inner_of_a1 = typename d1::arg;    // must be Build<op2_inner, flat>
+        static_assert(is_unary_build_v<inner_of_a1>,
+            "recursive_two_right_deep: A1's inner arg must itself be a "
+            "unary Build. Deeper nesting is not supported by the current "
+            "metaprogram.");
+        using d_inner1 = decompose_unary_build_t<inner_of_a1>;
+        using op2_inner = typename d_inner1::op;
+        using fa2_inner = typename d_inner1::arg;
+        static_assert(is_flat_v<fa1> && is_flat_v<fa2_inner>,
+            "recursive_two_right_deep: flats required at the bottom of "
+            "each unary chain.");
+
+        using ph1  = flat_to_placeholder_t<fa1>;
+        using ph2i = flat_to_placeholder_t<fa2_inner>;
+
+        // Mirror of recursive_two_unary's slot-purity check:
+        // s0 below has `Saved = std::tuple<ph2i>` and the grammar
+        // requires Slot. A Canonical fa2_inner would slip through
+        // `is_flat_v` but break the Saved invariant.
+        static_assert(is_slot_v<ph2i>,
+            "recursive_two_right_deep: fa2_inner must be a Ref (Slot). "
+            "Canonical<Seed> inners are not yet supported on the "
+            "deep side — hand-write a canonical_plan specialization.");
+
+        // has_unwrap_rule gate (mirrors PlanRecipMul's rationale):
+        // if op2_outer declares `has_unwrap_rule`, pre-building
+        // op2_outer(r_op2_inner) in s1's combine and then dispatching
+        // AlgFor<op2_outer> in s2 would cause the unwrap rule to fire
+        // and strip a level (DESIGN Part IV "has_unwrap_rule"). For EML,
+        // Recip is the only unwrap-eligible op; the theory has no rule
+        // that emits a right-deep plan with Recip as the deep outer
+        // today, so this is a latent guard. Tripping it surfaces the
+        // forbidden shape at compile time rather than silently
+        // mis-normalizing at runtime.
+        static_assert(!rewrite::plan::has_unwrap_rule<op2_outer>::value,
+            "recursive_two_right_deep: op2_outer must not declare "
+            "`has_unwrap_rule` — pre-building its node would trigger "
+            "the unwrap rule and produce a wrong canonical form. "
+            "Either hand-write a canonical_plan specialization using "
+            "Identity + CarrySaved for this shape, or extend "
+            "build_to_plan with an unwrap-aware emitter.");
+
+        // s0: dispatch op1(ph1); save ph2_inner for later; combine Identity
+        //     (forward SavedRef<0>=ph2_inner raw); carry r_op1 forward.
+        using s0 = pl::Stage<
+            alg_tag_for<op1>,
+            ph1,
+            std::tuple<ph2i>,
+            pl::Identity,
+            pl::BuildArgs<pl::SavedRef<0>>,
+            std::tuple<pl::Result>>;
+        // s1: dispatch op2_inner on raw ph2_inner. combine builds
+        //     op2_outer(Result=r_op2_inner). carry r_op1 forward.
+        using s1 = pl::Stage<
+            alg_tag_for<op2_inner>,
+            pl::Result,
+            std::tuple<>,
+            op2_outer,
+            pl::BuildArgs<pl::Result>,
+            std::tuple<pl::SavedRef<0>>>;
+        // s2: dispatch op2_outer on the pre-built node (decodes its
+        //     child). combine builds Op(r_op1, Result=r_op2_outer).
+        using s2 = pl::Stage<
+            alg_tag_for<op2_outer>,
+            pl::Result,
+            std::tuple<>,
+            Op,
+            pl::BuildArgs<pl::SavedRef<0>, pl::Result>>;
+        using tail = pl::Tail<alg_tag_for<Op>, pl::Result, std::tuple<>>;
+        using type = pl::Seq<s0, s1, s2, tail>;
+    };
+
+    // A0 = Build<op1_outer, Build<op1_inner, flat1_inner>>, A1 = Build<op2, flat2>.
+    // Mirror of recursive_two_right_deep.
+    struct recursive_two_left_deep {
+        using d0 = decompose_unary_build_t<A0>;  // Build<op1_outer, Build<...>>
+        using op1_outer = typename d0::op;
+        using inner_of_a0 = typename d0::arg;
+        static_assert(is_unary_build_v<inner_of_a0>,
+            "recursive_two_left_deep: A0's inner arg must itself be a "
+            "unary Build. Deeper nesting is not supported.");
+        using d_inner0 = decompose_unary_build_t<inner_of_a0>;
+        using op1_inner = typename d_inner0::op;
+        using fa1_inner = typename d_inner0::arg;
+
+        using d1 = decompose_unary_build_t<A1>;
+        using op2 = typename d1::op;
+        using fa2 = typename d1::arg;
+        static_assert(is_flat_v<fa1_inner> && is_flat_v<fa2>,
+            "recursive_two_left_deep: flats required at the bottom of "
+            "each unary chain.");
+
+        using ph1i = flat_to_placeholder_t<fa1_inner>;
+        using ph2  = flat_to_placeholder_t<fa2>;
+
+        // Mirror of recursive_two_unary / recursive_two_right_deep:
+        // s0 below has `Saved = std::tuple<ph2>` (the shallow side's
+        // operand). Must be a Slot to satisfy fill_saved.
+        static_assert(is_slot_v<ph2>,
+            "recursive_two_left_deep: fa2 must be a Ref (Slot). "
+            "Canonical<Seed> inners are not yet supported on the "
+            "shallow side — hand-write a canonical_plan specialization.");
+
+        // Mirror guard of recursive_two_right_deep — op1_outer must
+        // not declare `has_unwrap_rule` because s0's combine pre-builds
+        // op1_outer(r_op1_inner) and s1 dispatches AlgFor<op1_outer>
+        // with prebuilt=true. See the right_deep static_assert for
+        // the same rationale and remediation.
+        static_assert(!rewrite::plan::has_unwrap_rule<op1_outer>::value,
+            "recursive_two_left_deep: op1_outer must not declare "
+            "`has_unwrap_rule`. Use Identity + CarrySaved in a hand-"
+            "written canonical_plan spec for such shapes.");
+
+        // s0: dispatch op1_inner(ph1_inner); save ph2 for later;
+        //     combine builds op1_outer(Result=r_op1_inner); carry ph2.
+        using s0 = pl::Stage<
+            alg_tag_for<op1_inner>,
+            ph1i,
+            std::tuple<ph2>,
+            op1_outer,
+            pl::BuildArgs<pl::Result>,
+            std::tuple<pl::SavedRef<0>>>;
+        // s1: dispatch op1_outer on the pre-built node. combine
+        //     Identity-forwards SavedRef<0>=ph2 raw, carrying
+        //     r_op1_outer forward.
+        using s1 = pl::Stage<
+            alg_tag_for<op1_outer>,
+            pl::Result,
+            std::tuple<>,
+            pl::Identity,
+            pl::BuildArgs<pl::SavedRef<0>>,
+            std::tuple<pl::Result>>;
+        // s2: dispatch op2 on raw ph2. combine builds
+        //     Op(SavedRef<0>=r_op1_outer, Result=r_op2).
+        using s2 = pl::Stage<
+            alg_tag_for<op2>,
+            pl::Result,
+            std::tuple<>,
+            Op,
+            pl::BuildArgs<pl::SavedRef<0>, pl::Result>>;
+        using tail = pl::Tail<alg_tag_for<Op>, pl::Result, std::tuple<>>;
+        using type = pl::Seq<s0, s1, s2, tail>;
+    };
+
+    // Fallback: selected when nf_count == 2 and neither side fits the
+    // supported shapes above. Instantiates UnsupportedPlanShape to
+    // surface a grep-friendly error template in the trace. A theory
+    // can still land a hand-written `canonical_plan` specialization
+    // to bypass the metaprogram entirely.
+    struct recursive_two_unsupported {
+        using type = rewrite::errors::UnsupportedPlanShape<
+            exp::Build<Op, A0, A1>>;
+    };
+
+    // Pick the right two-non-flat form based on A0/A1 structure.
+    // Lazy-evaluating helpers: `unary_inner_flat_v<B>` is false for any
+    // B that's not a unary Build, so it never touches
+    // `decompose_unary_build_t` on a non-matching type. Same for
+    // `is_two_level_unary_v` — only specialized on the matching
+    // Build<UOp, Build<UInnerOp, Flat>> pattern.
+    template <class B> struct unary_inner_flat : std::false_type {};
+    template <class UOp, class UA>
+    struct unary_inner_flat<exp::Build<UOp, UA>>
+        : std::bool_constant<is_flat_v<UA>> {};
+    template <class B> inline static constexpr bool unary_inner_flat_v =
+        unary_inner_flat<B>::value;
+
+    // A two-level-unary Build is one whose inner arg is itself a unary
+    // Build with a flat inner (exactly one extra level of nesting).
+    template <class B> struct is_two_level_unary : std::false_type {};
+    template <class UOp, class UInnerOp, class Flat>
+    struct is_two_level_unary<exp::Build<UOp, exp::Build<UInnerOp, Flat>>>
+        : std::bool_constant<is_flat_v<Flat>> {};
+    template <class B> inline static constexpr bool is_two_level_unary_v =
+        is_two_level_unary<B>::value;
+
+    using recursive_two_dispatch = std::conditional_t<
+        unary_inner_flat_v<A0> && unary_inner_flat_v<A1>,
+            recursive_two_unary,
+        std::conditional_t<
+            unary_inner_flat_v<A0> && is_two_level_unary_v<A1>,
+                recursive_two_right_deep,
+        std::conditional_t<
+            is_two_level_unary_v<A0> && unary_inner_flat_v<A1>,
+                recursive_two_left_deep,
+            recursive_two_unsupported>>>;
 
 public:
-    // Dispatch: all-flat / single-non-flat / two-non-flat-unary.
+    // Dispatch: all-flat / single-non-flat / two-non-flat (with
+    // depth-aware sub-dispatch).
     using type = typename std::conditional_t<
         nf_count == 0, base,
-        std::conditional_t<nf_count == 1, recursive_one, recursive_two_unary>
+        std::conditional_t<nf_count == 1, recursive_one, recursive_two_dispatch>
     >::type;
 };
 
@@ -493,6 +730,72 @@ static_assert(std::is_same_v<
                   pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
         pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
     "derive::build_to_plan<RawRecipMul> regressed");
+
+// ---------- Synthetic "right-deep" and "left-deep" verification ----------
+//
+// Proves the new recursive_two_right_deep / recursive_two_left_deep
+// branches generate the expected 4-entry plans. No EML rule hits these
+// today; the static_asserts fail at build-time if the extension
+// regresses, which keeps the metaprogram honest.
+//
+// Shape: Mul(Recip(x), Ln(Exp(y))) — right inner arg is Build<Ln, Build<Exp, y>>.
+using SyntheticRightDeep =
+    exp::Build<syntax::eml::Mul,
+        exp::Build<syntax::eml::Recip, exp::Ref<0>>,
+        exp::Build<syntax::eml::Ln, exp::Build<syntax::eml::Exp, exp::Ref<1>>>>;
+
+static_assert(std::is_same_v<
+    typename derive::build_to_plan<SyntheticRightDeep>::type,
+    pl::Seq<
+        pl::Stage<AlgRecip, pl::Slot<0>, std::tuple<pl::Slot<1>>,
+                  pl::Identity,
+                  pl::BuildArgs<pl::SavedRef<0>>,
+                  std::tuple<pl::Result>>,
+        pl::Stage<AlgExp, pl::Result, std::tuple<>,
+                  syntax::eml::Ln,
+                  pl::BuildArgs<pl::Result>,
+                  std::tuple<pl::SavedRef<0>>>,
+        pl::Stage<AlgLn, pl::Result, std::tuple<>,
+                  syntax::eml::Mul,
+                  pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
+        pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
+    "derive::build_to_plan<SyntheticRightDeep> regressed");
+
+// Shape: Mul(Ln(Exp(x)), Recip(y)) — mirror of the above.
+using SyntheticLeftDeep =
+    exp::Build<syntax::eml::Mul,
+        exp::Build<syntax::eml::Ln, exp::Build<syntax::eml::Exp, exp::Ref<0>>>,
+        exp::Build<syntax::eml::Recip, exp::Ref<1>>>;
+
+static_assert(std::is_same_v<
+    typename derive::build_to_plan<SyntheticLeftDeep>::type,
+    pl::Seq<
+        pl::Stage<AlgExp, pl::Slot<0>, std::tuple<pl::Slot<1>>,
+                  syntax::eml::Ln,
+                  pl::BuildArgs<pl::Result>,
+                  std::tuple<pl::SavedRef<0>>>,
+        pl::Stage<AlgLn, pl::Result, std::tuple<>,
+                  pl::Identity,
+                  pl::BuildArgs<pl::SavedRef<0>>,
+                  std::tuple<pl::Result>>,
+        pl::Stage<AlgRecip, pl::Result, std::tuple<>,
+                  syntax::eml::Mul,
+                  pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,
+        pl::Tail<AlgMul, pl::Result, std::tuple<>>>>,
+    "derive::build_to_plan<SyntheticLeftDeep> regressed");
+
+// Shape: Mul(Ln(Exp(x)), Ln(Exp(y))) — both sides deep. Must resolve
+// to UnsupportedPlanShape.
+using SyntheticBothDeep =
+    exp::Build<syntax::eml::Mul,
+        exp::Build<syntax::eml::Ln, exp::Build<syntax::eml::Exp, exp::Ref<0>>>,
+        exp::Build<syntax::eml::Ln, exp::Build<syntax::eml::Exp, exp::Ref<1>>>>;
+
+static_assert(std::is_same_v<
+    typename derive::build_to_plan<SyntheticBothDeep>::type,
+    rewrite::errors::UnsupportedPlanShape<SyntheticBothDeep>>,
+    "derive::build_to_plan<SyntheticBothDeep> should route to "
+    "UnsupportedPlanShape — both-sides-deep is not supported.");
 
 }  // namespace backend::gpu::eml
 

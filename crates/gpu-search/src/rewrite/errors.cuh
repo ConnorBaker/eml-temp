@@ -187,4 +187,92 @@ struct RuleMissingName {
         "template argument.");
 };
 
+template <class Rule>
+struct UnclassifiedRule {
+    static_assert(sizeof(Rule) == 0,
+        "CLASSIFICATION ERROR: a rule in a ProgramFor<Op> classified as "
+        "`Rearrangement<Match, Action>` — the generic catch-all for "
+        "rules whose (Match, Action) does not match any named structural "
+        "category. Options: (1) restructure the rule to fit an existing "
+        "classification (Identity / Absorber / InverseCancel / Homomorphism / "
+        "etc.); (2) extend `rewrite::detail::structural_classify` with a "
+        "probe for this pattern; (3) explicitly allow-list the rule's "
+        "meta::Tag in the theory's NoUnclassifiedRules call. See the "
+        "Rule template argument in the trace for the specific (match, "
+        "action) that fell through.");
+};
+
+template <class RuleA, class RuleB>
+struct DuplicateRuleName {
+    static_assert(sizeof(RuleA) == 0,
+        "RULE NAMING ERROR: two rules in the theory share the same "
+        "`meta::Tag<\"..\">`. Tag names are the only identity used by "
+        "rule-tracing output and the NoUnclassifiedRules allow-list, so "
+        "duplicates make those mechanisms ambiguous. Rename one of the "
+        "two rules; the conflicting Rule types are named in the trace.");
+};
+
+template <class Meta>
+struct AllowListEntryUnused {
+    static_assert(sizeof(Meta) == 0,
+        "ALLOW-LIST DRIFT ERROR: an entry in the NoUnclassifiedRules "
+        "allow-list does not match any rule in any ProgramFor<Op>. "
+        "Either the rule was renamed/removed and the allow-list is "
+        "stale, or the entry was added in error. Remove the entry. "
+        "The offending Meta tag is named in the trace.");
+};
+
+template <class Theory, class Rule, class Classification>
+struct MissingExpectedMeasureClass {
+    static_assert(sizeof(Theory) == 0,
+        "MEASURE-CLASS COVERAGE ERROR: a rule classifies to a "
+        "structural tag (not Rearrangement, not TerminalConstructor) "
+        "whose `ExpectedMeasureClass` specialization is the default "
+        "`measure::Unknown`. Add an explicit "
+        "`ExpectedMeasureClass<Classification>` specialization in "
+        "audits.cuh so MeasureConsistency exercises it. The Rule and "
+        "Classification are named in the trace.");
+};
+
+template <class Stage_, class BuildOp, class ExpectedArityIC, class ActualBArgsIC>
+struct PlanBuildArityMismatch {
+    // ExpectedArityIC / ActualBArgsIC are std::integral_constant<size_t, N>
+    // — the value lives in the type so it shows up in the instantiation
+    // trace alongside the Stage and BuildOp.
+    static_assert(sizeof(Stage_) == 0,
+        "PLAN ARITY ERROR: a Stage's BuildOp expects a different number "
+        "of arguments than the BArgs tuple supplies. For non-Identity "
+        "BuildOps, |BArgs| must equal `ArityOf<BuildOp>`. Identity "
+        "BuildOp accepts exactly one arg (forwarded raw). Check the "
+        "Stage's BuildOp / BArgs declaration; the offending Stage and "
+        "the (expected, actual) counts are named in the trace.");
+};
+
+template <class Stage_>
+struct CanonicalInPlanSaved {
+    static_assert(sizeof(Stage_) == 0,
+        "PLAN GRAMMAR ERROR: a Stage's `Saved` (or `CarrySaved`) tuple "
+        "contains a non-Slot element (e.g., `Canonical<Seed>` or a "
+        "Build). The Saved/CarrySaved grammar (plan.cuh) requires "
+        "`std::tuple<Slot<N>...>` only — flat values populate the "
+        "SavedFrame from Bindings via `fill_saved`, which only "
+        "specializes for `Slot<N>`. Reshape the Stage so non-Slot "
+        "elements appear in `BArgs` (where SavedRef / Canonical / "
+        "Result are all valid placeholders) instead.");
+};
+
+template <class Stage_, class Op>
+struct UnsafeUnwrapBuildOpInPlan {
+    static_assert(sizeof(Stage_) == 0,
+        "PLAN-NORMALIZATION SAFETY ERROR: a Stage's BuildOp declares "
+        "`rewrite::plan::has_unwrap_rule<Op>::value == true`, meaning "
+        "pre-building this Op as a fresh node would trigger the "
+        "associated InversePair rule and strip a level "
+        "(see plan.cuh's has_unwrap_rule docstring). The plan must "
+        "use `Identity` BuildOp + `CarrySaved` to forward the inner "
+        "value raw, dispatching the outer Op's alg only after the "
+        "next stage has consumed the raw value. PlanRecipMul is the "
+        "canonical example.");
+};
+
 }  // namespace rewrite::errors

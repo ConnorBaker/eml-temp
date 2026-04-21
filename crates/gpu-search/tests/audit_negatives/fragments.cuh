@@ -680,6 +680,73 @@ namespace audit_neg_plan_saved_ref_out_of_bounds {
 
 #endif  // AUDIT_NEG_PLAN_SAVED_REF_OUT_OF_BOUNDS
 
+// ---- UnclassifiedRule (zero-Rearrangement audit) -----------------
+#if AUDIT_NEG_UNCLASSIFIED_RULE
+
+// Construct a theory whose ProgramFor<FakeUnary> contains a rule with
+// a structurally exotic pattern the classifier lacks a probe for. The
+// classifier falls through to classification::Rearrangement, and since
+// the allow-list is empty the audit fires with
+// errors::UnclassifiedRule<Rule>.
+//
+// Pattern: a Satisfies-guarded unary op with a Build action (not a
+// Canonical or Ref — so neither classify_unary_pred_return nor
+// classify_unary_pred_identity match).
+#include "../../src/rewrite/audits.cuh"
+#include "../../src/rewrite/match.cuh"
+#include "../../src/rewrite/action.cuh"
+#include "../../src/rewrite/expr.cuh"
+#include "../../src/rewrite/predicates.cuh"
+#include "../../src/rewrite/program.cuh"
+#include "../../src/syntax/eml/arity.cuh"
+#include "../../src/syntax/eml/kinds.cuh"
+
+namespace audit_neg_unclassified_rule {
+    struct FakeUnary {};
+}
+
+namespace rewrite {
+template <>
+struct ArityOf<audit_neg_unclassified_rule::FakeUnary> { using type = unary_t; };
+template <>
+struct KindsAllowed<audit_neg_unclassified_rule::FakeUnary> {
+    using type = std::tuple<audit_neg_unclassified_rule::FakeUnary>;
+};
+}  // namespace rewrite
+
+namespace audit_neg_unclassified_rule {
+    // Shape<FakeUnary, Satisfies<0, IsRat>> -> Normalize<Build<FakeUnary,
+    // Build<FakeUnary, Ref<0>>>>. No classifier probe matches this
+    // (the action wraps a Build twice — outside the unary_pred_return
+    // and unary_pred_identity forms); the rule falls to Rearrangement.
+    using ExoticRule = rewrite::Rule<
+        rewrite::match::Shape<FakeUnary,
+            rewrite::match::Satisfies<0, rewrite::predicates::IsRat>>,
+        rewrite::action::Normalize<
+            rewrite::expr::Build<FakeUnary,
+                rewrite::expr::Build<FakeUnary, rewrite::expr::Ref<0>>>>,
+        rewrite::meta::Tag<"exotic_fake_rule">>;
+
+    struct BadTheory {
+        using Sig = rewrite::Signature<FakeUnary>;
+        struct NegationEncoding {};
+        template <class Op> struct ProgramFor {
+            using type = rewrite::Seq<ExoticRule, rewrite::Terminal<FakeUnary>>;
+        };
+    };
+
+    // Empty allow-list → ExoticRule must classify to something other
+    // than Rearrangement to pass. It doesn't.
+    using _diag = typename rewrite::NoUnclassifiedRules<
+        BadTheory, BadTheory::Sig, std::tuple<>>::diagnostic;
+    static_assert(std::is_same_v<_diag, void>,
+        "Expected failure — ExoticRule falls to Rearrangement and is "
+        "not on the allow-list. See errors::UnclassifiedRule in the "
+        "compile trace.");
+}
+
+#endif  // AUDIT_NEG_UNCLASSIFIED_RULE
+
 // ---- RuleMissingName ---------------------------------------------
 #if AUDIT_NEG_RULE_MISSING_NAME
 
@@ -706,3 +773,321 @@ namespace audit_neg_rule_missing_name {
 }
 
 #endif  // AUDIT_NEG_RULE_MISSING_NAME
+
+// ---- DuplicateRuleName -------------------------------------------
+#if AUDIT_NEG_DUPLICATE_RULE_NAME
+
+// Construct a theory whose ProgramFor<FakeUnary> contains two rules
+// sharing meta::Tag<"dup_tag">. RuleNamedUnique's walker detects the
+// collision and emits errors::DuplicateRuleName<RuleA, RuleB>.
+#include "../../src/rewrite/audits.cuh"
+#include "../../src/rewrite/match.cuh"
+#include "../../src/rewrite/action.cuh"
+#include "../../src/rewrite/expr.cuh"
+#include "../../src/rewrite/meta.cuh"
+#include "../../src/rewrite/program.cuh"
+
+namespace audit_neg_duplicate_rule_name {
+    struct FakeUnary {};
+}
+
+namespace rewrite {
+template <>
+struct ArityOf<audit_neg_duplicate_rule_name::FakeUnary> { using type = unary_t; };
+template <>
+struct KindsAllowed<audit_neg_duplicate_rule_name::FakeUnary> {
+    using type = std::tuple<audit_neg_duplicate_rule_name::FakeUnary>;
+};
+}  // namespace rewrite
+
+namespace audit_neg_duplicate_rule_name {
+    // Two rules with identical meta::Tag<"dup_tag"> — the Meta
+    // type-identity makes them collide at RuleNamedUnique.
+    using RuleA = rewrite::Rule<
+        rewrite::match::Shape<FakeUnary, rewrite::match::Var<0>>,
+        rewrite::action::Return<rewrite::expr::Ref<0>>,
+        rewrite::meta::Tag<"dup_tag">>;
+    using RuleB = rewrite::Rule<
+        rewrite::match::Shape<FakeUnary, rewrite::match::Var<0>>,
+        rewrite::action::Normalize<
+            rewrite::expr::Build<FakeUnary, rewrite::expr::Ref<0>>>,
+        rewrite::meta::Tag<"dup_tag">>;
+
+    struct BadTheory {
+        using Sig = rewrite::Signature<FakeUnary>;
+        struct NegationEncoding {};
+        template <class Op> struct ProgramFor {
+            using type = rewrite::Seq<RuleA, RuleB, rewrite::Terminal<FakeUnary>>;
+        };
+    };
+
+    using _diag = typename rewrite::RuleNamedUnique<
+        BadTheory, BadTheory::Sig>::diagnostic;
+    static_assert(std::is_same_v<_diag, void>,
+        "Expected failure — two rules share meta::Tag<\"dup_tag\">. "
+        "See errors::DuplicateRuleName in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_DUPLICATE_RULE_NAME
+
+// ---- AllowListEntryUnused ----------------------------------------
+#if AUDIT_NEG_ALLOW_LIST_ENTRY_UNUSED
+
+// Construct a theory plus an allow-list containing a Meta tag no rule
+// in ProgramFor<FakeUnary> uses. AllowListMembersExist's walker emits
+// errors::AllowListEntryUnused<Meta> for the stale entry.
+#include "../../src/rewrite/audits.cuh"
+#include "../../src/rewrite/match.cuh"
+#include "../../src/rewrite/action.cuh"
+#include "../../src/rewrite/expr.cuh"
+#include "../../src/rewrite/meta.cuh"
+#include "../../src/rewrite/program.cuh"
+
+namespace audit_neg_allow_list_entry_unused {
+    struct FakeUnary {};
+}
+
+namespace rewrite {
+template <>
+struct ArityOf<audit_neg_allow_list_entry_unused::FakeUnary> { using type = unary_t; };
+template <>
+struct KindsAllowed<audit_neg_allow_list_entry_unused::FakeUnary> {
+    using type = std::tuple<audit_neg_allow_list_entry_unused::FakeUnary>;
+};
+}  // namespace rewrite
+
+namespace audit_neg_allow_list_entry_unused {
+    // Theory contains a rule tagged "real_rule". The allow-list below
+    // names a different tag "stale_rule" — nothing in the theory uses
+    // it, so the walker reports it as unused.
+    using RealRule = rewrite::Rule<
+        rewrite::match::Shape<FakeUnary, rewrite::match::Var<0>>,
+        rewrite::action::Return<rewrite::expr::Ref<0>>,
+        rewrite::meta::Tag<"real_rule">>;
+
+    struct BadTheory {
+        using Sig = rewrite::Signature<FakeUnary>;
+        struct NegationEncoding {};
+        template <class Op> struct ProgramFor {
+            using type = rewrite::Seq<RealRule, rewrite::Terminal<FakeUnary>>;
+        };
+    };
+
+    using BadAllowList = std::tuple<rewrite::meta::Tag<"stale_rule">>;
+
+    using _diag = typename rewrite::AllowListMembersExist<
+        BadTheory, BadTheory::Sig, BadAllowList>::diagnostic;
+    static_assert(std::is_same_v<_diag, void>,
+        "Expected failure — allow-list contains a Meta tag no rule "
+        "uses. See errors::AllowListEntryUnused in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_ALLOW_LIST_ENTRY_UNUSED
+
+// ---- MissingExpectedMeasureClass ---------------------------------
+#if AUDIT_NEG_MISSING_EXPECTED_MEASURE_CLASS
+
+// Trip-test for the named error. Constructing a theory whose rule
+// classifies to a fresh (unmeasured) classification tag is infeasible
+// from this fragment's scope: extending rewrite::classification would
+// leak into the rest of the kernel, and the EML theory's classifier
+// is closed. Instead, we instantiate the error template directly with
+// synthetic Theory/Rule/Classification placeholders — the same
+// trip-test pattern used by MissingIdentity / BackendDoesNotSupportShape.
+#include "../../src/rewrite/errors.cuh"
+
+namespace audit_neg_missing_expected_measure_class {
+    struct FakeTheory {};
+    struct FakeRule {};
+    struct FakeClassif {};
+
+    using _err = rewrite::errors::MissingExpectedMeasureClass<
+        FakeTheory, FakeRule, FakeClassif>;
+    static_assert(sizeof(_err) == 0,
+        "Expected failure — named error trip-test. "
+        "See errors::MissingExpectedMeasureClass in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_MISSING_EXPECTED_MEASURE_CLASS
+
+// ---- PlanBuildArityMismatch --------------------------------------
+#if AUDIT_NEG_PLAN_BUILD_ARITY_MISMATCH
+
+// Hand-construct a CallTree<Plan> whose Stage's BuildOp is a unary Op
+// (syntax::eml::Ln, arity=1) but whose BArgs carries two entries.
+// PlanInternBoundByOpArity's walker emits
+// errors::PlanBuildArityMismatch<Stage, BuildOp, Expected=1, Actual=2>.
+#include "../../src/rewrite/audits.cuh"
+#include "../../src/rewrite/plan.cuh"
+#include "../../src/rewrite/shape.cuh"
+#include "../../src/syntax/eml/arity.cuh"
+#include "../../src/syntax/eml/kinds.cuh"
+
+namespace audit_neg_plan_build_arity_mismatch {
+    struct FakeAlg {};
+
+    // BuildOp = Ln (unary), BArgs = {Result, Result} (2 entries) — the
+    // arity expected by ArityOf<Ln> is 1, so the walker reports a
+    // mismatch.
+    using BadStage = rewrite::plan::Stage<
+        FakeAlg,
+        rewrite::plan::Slot<0>,
+        std::tuple<>,
+        syntax::eml::Ln,
+        rewrite::plan::BuildArgs<rewrite::plan::Result, rewrite::plan::Result>>;
+
+    using BadPlan = rewrite::plan::Seq<
+        BadStage,
+        rewrite::plan::Tail<FakeAlg, rewrite::plan::Result, std::tuple<>>>;
+
+    using BadShapes = std::tuple<rewrite::shapes::CallTree<BadPlan>>;
+
+    using _diag = typename rewrite::PlanInternBoundByOpArity<BadShapes>::diagnostic;
+    static_assert(std::is_same_v<_diag, void>,
+        "Expected failure — unary BuildOp Ln paired with 2-entry BArgs. "
+        "See errors::PlanBuildArityMismatch in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_PLAN_BUILD_ARITY_MISMATCH
+
+// ---- CanonicalInPlanSaved ----------------------------------------
+#if AUDIT_NEG_CANONICAL_IN_PLAN_SAVED
+
+// Hand-construct a CallTree<Plan> whose Stage's Saved tuple contains
+// a Canonical<Seed> instead of a pure Slot<N>. The Saved grammar
+// forbids this (fill_saved only specializes for Slot<N>), so
+// PlanSavedCanonicalFreeness emits errors::CanonicalInPlanSaved<Stage>.
+#include "../../src/rewrite/audits.cuh"
+#include "../../src/rewrite/plan.cuh"
+#include "../../src/rewrite/shape.cuh"
+#include "../../src/rewrite/expr.cuh"
+#include "../../src/syntax/eml/arity.cuh"
+#include "../../src/syntax/eml/kinds.cuh"
+#include "../../src/theory/eml/seeds.cuh"
+
+namespace audit_neg_canonical_in_plan_saved {
+    struct FakeAlg {};
+
+    // Saved = (Canonical<CanonRatZero>) — not a Slot<N>. The audit
+    // catches this; the grammar requires Saved to be slots-only.
+    using BadStage = rewrite::plan::Stage<
+        FakeAlg,
+        rewrite::plan::Slot<0>,
+        std::tuple<rewrite::expr::Canonical<theory::eml::CanonRatZero>>,
+        syntax::eml::Mul,
+        rewrite::plan::BuildArgs<rewrite::plan::SavedRef<0>, rewrite::plan::Result>>;
+
+    using BadPlan = rewrite::plan::Seq<
+        BadStage,
+        rewrite::plan::Tail<FakeAlg, rewrite::plan::Result, std::tuple<>>>;
+
+    using BadShapes = std::tuple<rewrite::shapes::CallTree<BadPlan>>;
+
+    using _diag = typename rewrite::PlanSavedCanonicalFreeness<BadShapes>::diagnostic;
+    static_assert(std::is_same_v<_diag, void>,
+        "Expected failure — Canonical<Seed> in a Stage's Saved tuple. "
+        "See errors::CanonicalInPlanSaved in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_CANONICAL_IN_PLAN_SAVED
+
+// ---- UnsafeUnwrapBuildOpInPlan -----------------------------------
+#if AUDIT_NEG_UNSAFE_UNWRAP_BUILDOP_IN_PLAN
+
+// Hand-construct a CallTree<Plan> whose Stage uses syntax::eml::Recip
+// as BuildOp. Recip declares has_unwrap_rule<Recip> = true (see
+// theory/eml/plan_properties.cuh), so pre-building a Recip node in the
+// Stage would trigger the recip_recip unwrap rule. UnwrapRulePlanSafety
+// emits errors::UnsafeUnwrapBuildOpInPlan<Stage, Recip>.
+#include "../../src/rewrite/audits.cuh"
+#include "../../src/rewrite/plan.cuh"
+#include "../../src/rewrite/shape.cuh"
+#include "../../src/syntax/eml/arity.cuh"
+#include "../../src/syntax/eml/kinds.cuh"
+// Pull in the theory's has_unwrap_rule<Recip> specialization.
+#include "../../src/theory/eml/plan_properties.cuh"
+
+namespace audit_neg_unsafe_unwrap_buildop_in_plan {
+    struct FakeAlg {};
+
+    // BuildOp = Recip (unary, has_unwrap_rule=true). A proper plan
+    // would use plan::Identity + CarrySaved to thread the raw value.
+    using BadStage = rewrite::plan::Stage<
+        FakeAlg,
+        rewrite::plan::Slot<0>,
+        std::tuple<>,
+        syntax::eml::Recip,
+        rewrite::plan::BuildArgs<rewrite::plan::Result>>;
+
+    using BadPlan = rewrite::plan::Seq<
+        BadStage,
+        rewrite::plan::Tail<FakeAlg, rewrite::plan::Result, std::tuple<>>>;
+
+    using BadShapes = std::tuple<rewrite::shapes::CallTree<BadPlan>>;
+
+    using _diag = typename rewrite::UnwrapRulePlanSafety<BadShapes>::diagnostic;
+    static_assert(std::is_same_v<_diag, void>,
+        "Expected failure — Recip BuildOp in a Stage (has_unwrap_rule=true). "
+        "See errors::UnsafeUnwrapBuildOpInPlan in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_UNSAFE_UNWRAP_BUILDOP_IN_PLAN
+
+// ---- UnsupportedPlanShape (forced via trip-test) -----------------
+#if AUDIT_NEG_UNSUPPORTED_PLAN_SHAPE_AT_LOWER
+
+// The existing `unsupported_plan_shape` fragment exercises the error
+// path through the canonical_plan primary template. This fragment
+// complements it by forcing the error template itself — verifying the
+// named template's static_assert is well-formed when instantiated
+// directly. Matches the trip-test pattern used by MissingIdentity /
+// BackendDoesNotSupportShape.
+#include "../../src/rewrite/errors.cuh"
+
+namespace audit_neg_unsupported_plan_shape_at_lower {
+    struct FakeBuild {};
+
+    using _err = rewrite::errors::UnsupportedPlanShape<FakeBuild>;
+    static_assert(sizeof(_err) == 0,
+        "Expected failure — named error trip-test. "
+        "See errors::UnsupportedPlanShape in the compile trace.");
+}
+
+#endif  // AUDIT_NEG_UNSUPPORTED_PLAN_SHAPE_AT_LOWER
+
+// ---- has_unwrap_rule_plan_safety (recursive_two_right_deep) ------
+#if AUDIT_NEG_HAS_UNWRAP_RULE_PLAN_SAFETY
+
+// Feed derive::build_to_plan a binary Build whose right-hand subtree
+// is a two-level unary chain (right-deep) whose outer op is
+// syntax::eml::Recip. Because Recip declares has_unwrap_rule, the
+// static_assert inside supported_shapes.cuh's recursive_two_right_deep
+// fires — its message contains the literal "recursive_two_right_deep"
+// substring that the runner asserts on.
+//
+// Build<Mul, Build<Ln, Ref<0>>, Build<Recip, Build<Ln, Ref<1>>>>:
+//   - A0 is a unary Build with a flat inner (unary_inner_flat_v=true).
+//   - A1 is a unary Build whose inner is itself a unary Build with a
+//     flat inner (is_two_level_unary_v=true, unary_inner_flat_v=false).
+// Dispatches to recursive_two_right_deep with op2_outer = Recip.
+#include "../../src/backend/gpu/eml/supported_shapes.cuh"
+#include "../../src/rewrite/expr.cuh"
+#include "../../src/syntax/eml/arity.cuh"
+#include "../../src/syntax/eml/kinds.cuh"
+
+namespace audit_neg_has_unwrap_rule_plan_safety {
+    using SyntheticRightDeepUnwrap = rewrite::expr::Build<
+        syntax::eml::Mul,
+        rewrite::expr::Build<syntax::eml::Ln, rewrite::expr::Ref<0>>,
+        rewrite::expr::Build<syntax::eml::Recip,
+            rewrite::expr::Build<syntax::eml::Ln, rewrite::expr::Ref<1>>>>;
+
+    using _plan = typename backend::gpu::eml::derive::build_to_plan<
+        SyntheticRightDeepUnwrap>::type;
+    static_assert(std::is_same_v<_plan, void>,
+        "Expected failure — right-deep plan with Recip as op2_outer "
+        "trips the has_unwrap_rule gate inside recursive_two_right_deep. "
+        "See the `recursive_two_right_deep:` static_assert message.");
+}
+
+#endif  // AUDIT_NEG_HAS_UNWRAP_RULE_PLAN_SAFETY
