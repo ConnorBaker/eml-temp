@@ -15,6 +15,7 @@
 #include <type_traits>
 
 #include "../../rewrite/signature.cuh"   // rewrite::ArityOf, rewrite::binary_t
+#include "../../rewrite/shape.cuh"       // rewrite::shapes::* (transitively used by plan.cuh)
 #include "../../rewrite/plan.cuh"        // rewrite::plan::has_unwrap_rule
 #include "basis_traits.cuh"              // BasisTraits<Tag>, expr_of_t, state_of_t
 
