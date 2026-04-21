@@ -13,7 +13,8 @@
 #include "../../../syntax/eml/expr.cuh"
 #include "../../../rewrite/plan.cuh"
 #include "../decision.cuh"
-#include "alg.cuh"  // alg_index_v
+#include "alg.cuh"       // alg_index_v
+#include "traits.cuh"    // eml_tag + BasisTraits<eml_tag>
 #include "supported_shapes.cuh"  // SupportedShapes tuple — must be parseable
 
 namespace backend::gpu::eml {
@@ -31,8 +32,8 @@ namespace backend::gpu::eml {
 constexpr size_t kMaxSavedSlots =
     rewrite::max_saved_slots_v<SupportedShapes>;
 
-using SavedFrame = backend::gpu::SavedFrameN<kMaxSavedSlots>;
-using Decision   = backend::gpu::DecisionT<SavedFrame>;
+using SavedFrame = backend::gpu::SavedFrameN<eml_tag, kMaxSavedSlots>;
+using Decision   = backend::gpu::DecisionT<eml_tag, SavedFrame>;
 
 struct Frame { uint8_t kont_index; SavedFrame saved; };
 

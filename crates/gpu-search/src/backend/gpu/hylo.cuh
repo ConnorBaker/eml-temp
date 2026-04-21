@@ -1,28 +1,28 @@
 #pragma once
 
 // backend::gpu  — generic hylo trampoline. Templated over:
-//   * Decision    — DecisionT<SavedFrame>
+//   * Tag         — basis tag (e.g., backend::gpu::eml::eml_tag)
+//   * Decision    — DecisionT<Tag, SavedFrame>
 //   * Frame       — {uint8_t kont_index; SavedFrame saved;}
-//   * AlgDispatch — (State*, uint8_t alg, Expr a, Expr b) -> Decision
-//   * KontDispatch— (State*, uint8_t kont, Expr result, SavedFrame& saved) -> Decision
+//   * AlgDispatch — (state*, uint8_t alg, expr a, expr b) -> Decision
+//   * KontDispatch— (state*, uint8_t kont, expr result, SavedFrame&) -> Decision
 //
-// Structurally identical to the pre-framework trampoline; only the types
-// and dispatch functions are parameterized.
+// Structurally identical to the pre-generic trampoline; only the
+// hardcoded `syntax::eml::*` / `backend::gpu::eml::*` references have
+// been replaced with BasisTraits<Tag> lookups.
 
 #include <cstdint>
 
 #include "../../rewrite_kernel_config.cuh"
-#include "../../syntax/eml/expr.cuh"
-#include "../../flat_pool_machine.cuh"
-#include "../../theory/eml/seeds.cuh"
-#include "decision.cuh"
+#include "../../flat_pool_machine.cuh"  // OverflowReason
+#include "basis_traits.cuh"
 
 namespace backend::gpu {
 
-template <class Decision, class Frame, class AlgDispatch, class KontDispatch>
+template <class Tag, class Decision, class Frame, class AlgDispatch, class KontDispatch>
 [[nodiscard]] __noinline__ __device__
-syntax::eml::Expr hylo_run(backend::gpu::eml::State* s, uint8_t initial_alg,
-                           syntax::eml::Expr a, syntax::eml::Expr b = {}) {
+expr_of_t<Tag> hylo_run(state_of_t<Tag>* s, uint8_t initial_alg,
+                        expr_of_t<Tag> a, expr_of_t<Tag> b = {}) {
     Frame conts[HYLO_STACK_SIZE];
     int sp = 0;
 
@@ -36,7 +36,14 @@ syntax::eml::Expr hylo_run(backend::gpu::eml::State* s, uint8_t initial_alg,
                 break;
             case Decision::CALL: {
                 if (sp >= HYLO_STACK_SIZE) [[unlikely]] {
-                    return backend::gpu::eml::set_overflow(s, OverflowReason::HyloStack);
+                    // The basis's set_overflow lives in its own
+                    // namespace (e.g., backend::gpu::eml::set_overflow);
+                    // the traits struct doesn't expose it because the
+                    // call path is fully owned by the basis — only
+                    // hylo needs it, and hylo inherits the basis's
+                    // State type. We call it unqualified and rely on
+                    // ADL via the State type.
+                    return set_overflow(s, OverflowReason::HyloStack);
                 }
                 conts[sp++] = {d.cont, d.frame};
                 d = AlgDispatch::run(s, d.alg, d.val, d.arg2, d.prebuilt);

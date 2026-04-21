@@ -21,9 +21,7 @@
 
 #include "../../rewrite/shape.cuh"
 #include "../../rewrite/plan.cuh"
-#include "../../syntax/eml/kinds.cuh"
-#include "../../syntax/eml/expr.cuh"
-#include "../../flat_pool_machine.cuh"
+#include "basis_traits.cuh"
 #include "decision.cuh"
 
 namespace backend::gpu {
@@ -58,11 +56,11 @@ template <class T> inline constexpr bool is_tail_v = is_tail<T>::value;
 
 template <class Stage, class Rest>
 struct TreeKont {
-    template <class Decision, class SF, class KontsTuple, class AlgsTuple>
+    template <class Tag, class Decision, class SF, class KontsTuple, class AlgsTuple>
     [[nodiscard]] __forceinline__ __device__
-    static Decision handle(backend::gpu::eml::State* s, syntax::eml::Expr result, const SF& frame) {
-        syntax::eml::Expr combined =
-            Stage::template combine<backend::gpu::eml::State, syntax::eml::Expr, SF>(s, result, frame);
+    static Decision handle(state_of_t<Tag>* s, expr_of_t<Tag> result, const SF& frame) {
+        expr_of_t<Tag> combined =
+            Stage::template combine<state_of_t<Tag>, expr_of_t<Tag>, SF>(s, result, frame);
 
         // `prebuilt` = true when combined is a pre-built Op node
         // (combine interned via intern_for<BuildOp>), false when
@@ -98,7 +96,7 @@ struct TreeKont {
                 // (e.g., PlanRecipMul's first stage carrying r_a)
                 // populates the frame so the next stage's combine can
                 // reference the carried state via SavedRef<I>.
-                SF new_frame = Stage::template carry<backend::gpu::eml::State, syntax::eml::Expr, SF>(
+                SF new_frame = Stage::template carry<state_of_t<Tag>, expr_of_t<Tag>, SF>(
                     s, result, frame);
                 Decision d{};
                 d.kind     = Decision::CALL;
@@ -206,18 +204,18 @@ inline constexpr uint8_t index_of_v = index_of<T, Tuple>::value;
 
 namespace detail {
 
-template <size_t I, class KontsTuple, class AlgsTuple, class Decision, class SavedFrame>
+template <class Tag, size_t I, class KontsTuple, class AlgsTuple, class Decision, class SavedFrame>
 struct kont_dispatch_impl {
     [[nodiscard]] __forceinline__ __device__
-    static Decision run(backend::gpu::eml::State* s, uint8_t idx, syntax::eml::Expr result,
+    static Decision run(state_of_t<Tag>* s, uint8_t idx, expr_of_t<Tag> result,
                         const SavedFrame& frame) {
         if constexpr (I < std::tuple_size_v<KontsTuple>) {
             if (idx == I) {
                 using K = std::tuple_element_t<I, KontsTuple>;
-                return K::template handle<Decision, SavedFrame, KontsTuple, AlgsTuple>(
+                return K::template handle<Tag, Decision, SavedFrame, KontsTuple, AlgsTuple>(
                     s, result, frame);
             }
-            return kont_dispatch_impl<I + 1, KontsTuple, AlgsTuple, Decision, SavedFrame>
+            return kont_dispatch_impl<Tag, I + 1, KontsTuple, AlgsTuple, Decision, SavedFrame>
                 ::run(s, idx, result, frame);
         } else {
             __builtin_unreachable();

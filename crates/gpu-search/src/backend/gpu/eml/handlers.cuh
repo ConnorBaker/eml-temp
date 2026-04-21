@@ -34,7 +34,7 @@ struct KontDispatch {
     static Decision run(backend::gpu::eml::State* s, uint8_t idx,
                         syntax::eml::Expr result, const SavedFrame& frame) {
         return backend::gpu::detail::kont_dispatch_impl<
-            0, AllKonts, Algs, Decision, SavedFrame>::run(s, idx, result, frame);
+            eml_tag, 0, AllKonts, Algs, Decision, SavedFrame>::run(s, idx, result, frame);
     }
 };
 
@@ -292,28 +292,28 @@ struct AlgDispatchEntry {
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_recip_eval(backend::gpu::eml::State* s, syntax::eml::Expr x) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
+    return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgRecip>, x);
 }
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_mul_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
+    return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgMul>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_sub_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
+    return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgSub>, a, b);
 }
 
 [[nodiscard]] __forceinline__ __device__
 syntax::eml::Expr sym_add_eval(backend::gpu::eml::State* s,
                                syntax::eml::Expr a, syntax::eml::Expr b) {
-    return backend::gpu::hylo_run<Decision, Frame, AlgDispatchEntry, KontDispatch>(
+    return backend::gpu::hylo_run<eml_tag, Decision, Frame, AlgDispatchEntry, KontDispatch>(
         s, alg_index_v<AlgAdd>, a, b);
 }
 

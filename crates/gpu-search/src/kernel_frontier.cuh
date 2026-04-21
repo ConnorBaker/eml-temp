@@ -27,27 +27,10 @@
 #include "syntax/eml/expr.cuh"
 #include "eml_search_basis.cuh"
 
-namespace backend::gpu::eml {
-
-// Map a witness leaf-kind byte to the kernel's Expr handle for that
-// leaf. Must stay in sync with the host-side LeafKind encoding and
-// EmlSearchBasis::leaf_expr. EML-specific — the mapping encodes the
-// EML leaf alphabet (ONE/VAR0/VAR1/NEGINF). Other bases supply their
-// own witness_leaf_expr via their respective basis layer.
-__forceinline__ __device__
-syntax::eml::Expr witness_leaf_expr(uint8_t kind) {
-    // Matches EmlSearchBasis::Leaf: ONE=0, VAR0=1, VAR1=2, NEGINF=3.
-    switch (kind) {
-        case 0: return theory::eml::EXPR_RAT_ONE;
-        case 1: return theory::eml::EXPR_VAR0;
-        case 2: return theory::eml::EXPR_VAR1;
-        case 3: return theory::eml::EXPR_NEGINF;
-        default: return theory::eml::EXPR_UNDEF;  // poisoned, invalid kind
-    }
-}
-
-}  // namespace backend::gpu::eml
-
+// `backend::gpu::eml::witness_leaf_expr` is defined in
+// `flat_pool_machine.cuh` so it's available to `traits.cuh` without a
+// circular include through the kernel-entry headers.
+//
 // One thread = one (i, j) pair. Stride layout keeps memory access
 // coalesced within a warp when num_b is large and contiguous across
 // threads: tid → (i = tid / num_b, j = tid % num_b).
