@@ -59,8 +59,18 @@ public:
     [[nodiscard]] __forceinline__ constexpr uint8_t idx()  const { return _idx; }
     [[nodiscard]] __forceinline__ constexpr uint8_t disc() const { return _disc; }
 
-    [[nodiscard]] __forceinline__ constexpr bool operator==(BasicExpr o) const { return _bits == o._bits; }
-    [[nodiscard]] __forceinline__ constexpr bool operator!=(BasicExpr o) const { return _bits != o._bits; }
+    // Runtime uses `_bits == o._bits` (one 16-bit compare); constexpr
+    // uses field-wise to avoid reading the inactive `_bits` union
+    // member. See `Node::operator==` below for the detailed rationale.
+    [[nodiscard]] __forceinline__ constexpr bool operator==(BasicExpr o) const {
+        if (std::is_constant_evaluated()) {
+            return _idx == o._idx && _disc == o._disc;
+        }
+        return _bits == o._bits;
+    }
+    [[nodiscard]] __forceinline__ constexpr bool operator!=(BasicExpr o) const {
+        return !(*this == o);
+    }
 
     template <class K>
         requires KindOf<Kinds, K>
