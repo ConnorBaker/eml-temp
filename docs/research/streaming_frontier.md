@@ -1830,6 +1830,32 @@ cache sequential reads (~2-5 GB/s per NVMe drive) are the real
 bottleneck. The warm-cache numbers above apply only to the
 layer-write + immediate-reread pattern within a single layer.
 
+**Follow-up — cold-cache `O_DIRECT` measurement (2026-04-22).**
+4 GB `/dev/urandom` file written to `/tmp` (ZFS), then read via
+`dd iflag=direct bs=4M`:
+
+| Read mode           | Throughput       |
+|---------------------|------------------|
+| O_DIRECT (bypass PC)| **9.4-9.8 GB/s** |
+| Buffered (allow PC) | 9.3-9.6 GB/s     |
+
+The 2-5 GB/s pessimistic assumption does NOT hold on this
+hardware — cold NVMe on this host sustains ~9.5 GB/s. The
+"12-14 GB/s warm ZFS-ARC" figure is ~30% faster than direct-IO
+cold reads, a modest delta.
+
+Caveat: ZFS may be serving reads from ARC even with O_DIRECT
+(ZFS's DirectIO support is limited; the pool's `primarycache`
+setting controls ARC bypass and we don't own root on this host
+to verify). The 9.5 GB/s is the effective floor regardless.
+
+**Implication for K=21 disk budget.** Raw disk I/O is
+essentially "free" on this hardware (9.5-14 GB/s bounded by
+something other than drive bandwidth). The bottleneck remains
+the single-threaded CPU-side merge at 2 GB/s — that's where
+engineering attention should go (rayon-parallel k-way merge is
+projected 10-15 GB/s, but UNMEASURED).
+
 **Bench location.** `crates/gpu-search/tests/bench_nvme_merge.rs`.
 
 ### 6.E. End-to-end recheck cost on K=17 with Scheme A

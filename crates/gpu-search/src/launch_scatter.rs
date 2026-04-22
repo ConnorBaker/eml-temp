@@ -91,17 +91,25 @@ pub enum ScatterStrategy {
     /// Per-thread atomicAdd. Baseline.
     Naive,
     /// Warp-aggregated: one atomicAdd per peer group per warp.
-    /// **Expected E2 winner** — the default in [`scatter`].
+    /// Projected fastest but MEASURED slowest (2.26× wall-clock
+    /// of CUB histogram at 10⁸ keys, P=256) — see
+    /// `docs/research/radix_partitioning.md` §10 E2. Retained as
+    /// a baseline comparator; not the default.
     WarpAggregated,
     /// CUB-style two-pass: count-kernel + host exclusive scan +
-    /// dense-output scatter-kernel. Simpler to reason about; slightly
-    /// more kernel launches.
+    /// dense-output scatter-kernel. Simpler to reason about;
+    /// MEASURED winner at 10⁸ keys (782 ms wall-clock vs 1221 ms
+    /// naive / 1765 ms warp-aggregated). Wins on D→H transfer
+    /// size (dense output) even though its kernel-only time is
+    /// slower (27 ms vs 15 ms for the others).
     CubHistogram,
 }
 
 impl Default for ScatterStrategy {
     fn default() -> Self {
-        Self::WarpAggregated
+        // Committed to CubHistogram per the measured E2 result.
+        // See `docs/research/radix_partitioning.md` §10 E2.
+        Self::CubHistogram
     }
 }
 

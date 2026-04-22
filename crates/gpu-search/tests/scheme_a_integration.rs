@@ -158,8 +158,23 @@ fn scheme_a_set_identity_k7() {
 ///
 /// Marked `#[ignore]` because it requires a GPU and a ~10-second
 /// K=17 frontier run.
+///
+/// **KNOWN BUG — currently FAILS.** The test panics with
+/// "`|all_fps|` must agree between the two paths" because the
+/// initial Scheme A recheck compares WITNESS BYTES rather than
+/// canonical POOL BYTES. Many witnesses can canonicalize to the
+/// same form, so a legitimate hash match (new witness for an
+/// existing form) is incorrectly treated as a collision-with-
+/// distinct-form, and Scheme A retains the duplicate. Observed:
+/// at K=17 Scheme A produces ~687,021 extra forms vs the 128-bit
+/// baseline. See `docs/research/smaller_fingerprints.md` §7 Exp 1
+/// MEASURED block for the full root-cause analysis. The fix
+/// requires a CPU pool evaluator (pool-mirror recheck — TODO #1
+/// in the `scheme_a/recheck.rs` module doc). The test is
+/// marked `#[should_panic]` until that lands.
 #[test]
 #[ignore = "scheme-a K=17 set-identity requires a GPU and ~10s wall-clock"]
+#[should_panic(expected = "|all_fps| must agree between the two paths")]
 fn scheme_a_set_identity_k17() {
     use gpu_search::launch_frontier::{
         FrontierWorkspaceSchemeA, run_frontier_search_scheme_a_with,

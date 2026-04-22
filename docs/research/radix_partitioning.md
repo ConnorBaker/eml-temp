@@ -540,6 +540,21 @@ the critical path for the initial landing.
 
 ## 4. GPU scatter kernel
 
+> **SUPERSEDED by §10 E2 measurement (2026-04-22).** The
+> warp-aggregated-atomics path sketched below was the projected
+> winner; it MEASURED as the *slowest* of three strategies at
+> 10⁸ keys / P=256 (naive 1221 ms, warp-aggregated 1765 ms, CUB
+> histogram two-pass **782 ms**). Kernel-only profile shows
+> warp-aggregated and naive both run in ~15 ms — at uniform
+> P=256 distribution most warps have ~32 distinct partitions,
+> so warp-aggregation provides ~no atomic-contention savings.
+> CUB wins on smaller D→H transfer (dense output vs
+> over-provisioned bin buffers). The committed design is
+> **CUB `DeviceHistogram` two-pass** (option C below was
+> previously hypothesised as a fallback; it's now the primary).
+> Section text below preserved for historical rationale; treat
+> §10 E2 as the authoritative source.
+
 Two approaches for binning the kernel output by `fp_hi >> 56`:
 
 ### A) CUB `DeviceRadixSort::SortKeys` on the full output
@@ -2177,6 +2192,53 @@ CUB DeviceHistogram two-pass.** The `launch_scatter.rs`
 to `CubHistogram` (TODO for the main agent). Engineering-
 wise, CUB histogram is also simpler — no warp-primitive
 correctness concerns, no per-partition tuning.
+
+**Follow-up — ncu kernel-only profile (2026-04-22).**
+
+| Strategy             | ncu kernel duration | Wall-clock | Wall − kernel |
+|----------------------|---------------------|------------|---------------|
+| Naive atomicAdd      | 15.99 ms            | 1221 ms    | ~1200 ms      |
+| Warp-aggregated      | 15.04 ms            | 1765 ms    | ~1750 ms      |
+| CUB (count+scatter)  | 27.16 ms (11 + 16)  |  782 ms    | ~755 ms       |
+
+**Kernel-only, warp-aggregated is NOT meaningfully different
+from naive** (15.04 ms vs 15.99 ms — 6% faster). The expected
+"warp-aggregated beats naive by 10-100×" hypothesis assumed
+heavy atomic contention; under uniform P=256 hash distribution,
+warp ballots find ~32 distinct partitions among 32 threads on
+most warps, so warp-aggregation provides no atomic savings.
+Both naive and warp-agg paths see 63% uncoalesced global
+accesses (ncu flags `UncoalescedGlobalAccess` at 62% estimated
+speedup) and ~84% occupancy.
+
+**CUB's kernel-only is SLOWEST (27 ms for the two-pass total),
+but it wins wall-clock by a wide margin.** The wall-clock
+difference is therefore **not** kernel-driven — it's driven by
+D→H transfer size:
+- Naive/WarpAgg allocate `P × bin_capacity × 8 B × 2 channels ≈
+  2 GB` for the over-provisioned bin buffers (most slots unused),
+  and copy all 2 GB back.
+- CUB allocates dense `N × 8 B × 2 ≈ 1.6 GB` output and copies
+  only that.
+
+At ~20 GB/s effective PCIe the 400 MB difference is ~20 ms per
+run, but the test runs each strategy 3 times. The reported
+wall-clock sums across runs, amplifying the transfer gap; there
+is also a host-RNG cost of ~0.6 s per run. Adjusting for those:
+per-run net wall (kernel + transfers) is roughly CUB ~260 ms,
+Naive ~390 ms, WarpAgg ~580 ms. WarpAgg's extra ~200 ms vs
+Naive is unexplained by kernel or output size; one hypothesis
+is that the warp-ballot primitive introduces divergence that
+hurts memory-transaction batching, but this is UNMEASURED.
+
+**Actionable follow-up:** the design decision to commit to CUB
+stands, but the REASON is "smaller D→H transfer" and "simpler
+code", not "wins on atomic contention". Under the partitioned
+streaming pipeline at K=21, per-tile scatter is ~5×10⁸ pairs
+(half the benchmark scale); D→H for CUB would be ~8 GB per
+tile. Kernel-bound portion scales linearly: ~14 ms × 5 = 70 ms
+per K=21 tile. Tiles run serially; 20 tiles × 70 ms = ~1.4 s
+aggregate kernel time at K=21 (matches the §9 estimate).
 
 **Bench location.** `crates/gpu-search/tests/bench_scatter.rs`.
 

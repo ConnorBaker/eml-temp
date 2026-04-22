@@ -2204,6 +2204,25 @@ future optimization only.
 tools are `{z,g}zip` stdin pipes. Results in
 `/tmp/compression_bench.log`.
 
+**Follow-up — deeper zstd levels on K=17 arena (2026-04-22).**
+Measured at higher compression levels to check for a
+better operating point:
+
+| Level       | Ratio  | Wall (1.55 GB input)  |
+|-------------|--------|-----------------------|
+| zstd -3     | 3.24×  | ~0.5 s (earlier run)  |
+| zstd -5     | 3.24×  | 2.6 s                 |
+| zstd -9     | 3.32×  | 7.1 s (~14× slower)   |
+| zstd -12    | 3.39×  | 16.7 s (~33× slower)  |
+
+**zstd -3 is the knee of the curve.** Going from -3 → -9 buys
+~2.5% better ratio for 14× the compression time. -12 buys
+~4.6% for 33×. The arena is near the entropy bound for a
+5-symbol alphabet (log₂(5) ≈ 2.32 bits/byte; observed 21 B / 3.24 = 6.48 B
+compressed ≈ 3.0 bits/byte, within 30% of entropy limit). **Commit
+to zstd -3 as the primary path**; zstd -9 is a reasonable
+fallback if disk is tight and compression wall-time is free.
+
 ### Experiment 2 — Trie node count vs flat arena at K=11, K=13
 
 **Setup.** From the same K=11/13 dumps, build a shared-suffix
@@ -2243,7 +2262,7 @@ K=17 dump at `/tmp/eml_k17_dump`. Tool at
 |----|----------------|-----------------|--------------|------------|------------------|--------------|
 | 11 | 66,560         | 73,791          | 0.909        | 715 KB     | 865 KB           | **0.83×** (trie larger) |
 | 13 | 717,650        | 791,441         | 0.923        | 9.1 MB     | 9.3 MB           | **0.98×** |
-| 17 | 91,390,504     | 100,179,482     | 0.941        | 1.52 GB    | **1.17 GB**      | **1.29×** |
+| 17 | 91,390,504     | 100,179,482     | 0.941        | 1.55 GB    | **1.17 GB**      | **1.33×** |
 
 **Findings.** (1) Crossover happens between K=13 and K=17 — at
 K=11 the trie is larger than the flat arena due to per-node
@@ -2252,7 +2271,8 @@ the same 94% sharing rate: ~10¹⁰ forms × 12 B/node × (unique/forms
 ratio ~1.10) ≈ **132 GB byte-packed**, still exceeds 94 GB host
 alone. (3) Candidate A + zstd-3 at K=17 compresses to ~480 MB
 (3.24× measured in Exp 1) — **Candidate A still wins on raw
-compactness** (480 MB vs 1.17 GB trie). Trie wins only if
+compactness** (480 MB vs 1.17 GB trie). (1.55 / 1.17 = 1.33×; earlier 1.29× figure came from a 1.52 GB
+denominator that pre-dated the |R_17| remeasurement.) Trie wins only if
 random-access latency matters more than storage, which it
 doesn't for Scheme A's sparse recheck workload (measured ~0.03
 rechecks/layer at K=19).

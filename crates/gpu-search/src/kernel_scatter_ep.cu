@@ -68,6 +68,16 @@
 static_assert(NUM_PARTITIONS == 256,
               "Scatter kernels hard-code P=256; update if P changes.");
 
+// Warp-aggregated scatter uses `0xFFFFFFFFu` as a sentinel
+// partition-id for inactive lanes so they form one peer group
+// under `__match_any_sync` without colliding with a real
+// partition id. The sentinel is safe as long as NUM_PARTITIONS
+// fits in u32 − 1. If a future caller ever raises P to 2^24+
+// (e.g., 24-bit radix), revisit the sentinel.
+static_assert(NUM_PARTITIONS <= 0xFFFFFFFFu - 1,
+              "Warp-aggregated inactive-lane sentinel 0xFFFFFFFFu "
+              "must not collide with a real partition id.");
+
 // ---- shared helpers -------------------------------------------------
 
 // Partition id for a 128-bit fingerprint. Top 8 bits of fp_hi, the
