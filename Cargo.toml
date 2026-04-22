@@ -1,6 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "crates/gpu-search/tools/trie_analysis"]
+members = [
+    "crates/*",
+    "crates/gpu-search/tools/trie_analysis",
+    "crates/gpu-search/tools/encoding_bench",
+]
 
 [workspace.dependencies]
 egglog = { path = "/home/connorbaker/egglog", default-features = false }
