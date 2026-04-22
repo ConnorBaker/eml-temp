@@ -902,9 +902,11 @@ pair count, so per-decomposition cost is linear in pair count
 
 ### K=17 (baseline today)
 
-- |R_17| ≈ 1.6×10⁸ forms.
-- Current all_fps: 1.6×10⁸ × 16 B = 2.6 GB. Fits host easily.
-- Witnesses: 1.6×10⁸ × 17 B = 2.7 GB (witness stride = k
+- |R_17| = **9.14×10⁷ forms** (measured 2026-04-22 on RTX 4090;
+  prior drafts cited 1.6×10⁸ — retracted, the measured value is
+  ~1.75× smaller).
+- Current all_fps: 9.14×10⁷ × 16 B = **1.46 GB**. Fits host easily.
+- Witnesses: 9.14×10⁷ × 17 B = **1.55 GB** (witness stride = k
   bytes at layer k; unrelated to the 18 B/pair kernel-output
   width). Fits.
 - Kernel output: at most 10⁸ pairs / launch × 18 B = 1.8 GB.
@@ -1904,6 +1906,43 @@ This experiment has no kernel-code dependency for the
 measurement itself; it runs today with a host-side histogram
 over pilot output.
 
+#### E1 MEASURED — 2026-04-22, K=17 mul frontier / 91 M samples
+
+Ran `tests/analyze_fp_uniformity.rs` against a fresh K=17 dump.
+Histogrammed `(fp_hi >> 56) & 0xff` into 256 bins over
+|R_17| = 91,390,504 samples.
+
+| Metric                  | Measured     | Pass threshold |
+|-------------------------|--------------|----------------|
+| max/min ratio           | **1.012**    | < 1.10         |
+| χ² (255 dof)            | 303          | ≈ 255 expected |
+| Worst bin deviation     | 4.0σ         | ≤ 5σ           |
+
+**Verdict.** PASS. Primary FNV-128 top-bit partitioning holds
+without remediation. The XOR-fold / Fibonacci / xxh3-128 /
+quantile ladder is not needed; Chernoff bounds in §3 apply
+unchanged.
+
+**Cross-check.** `fp_lo` (Scheme A's partition key) at K=17 also
+passes with max/min = 1.011. Both fingerprint channels are
+individually suitable as the partition key. See
+`streaming_frontier.md §6.B/§6.G` for the cross-doc analysis.
+
+Also measured per-K for k ∈ {11, 13, 15, 17}:
+
+| K  | N           | max/min   | Verdict        |
+|----|-------------|-----------|----------------|
+| 11 | 66,560      | 1.330     | Sample-size noise (worst 2.6σ) |
+| 13 | 717,650     | 1.111     | Tolerable      |
+| 15 | 7,997,537   | 1.032     | PASS           |
+| 17 | 91,390,504  | **1.012** | PASS           |
+
+Uniformity monotonically improves with sample size, consistent
+with a well-mixing hash + bounded-σ Binomial sampling.
+
+**Bench location.** `crates/gpu-search/tests/analyze_fp_uniformity.rs`
+(requires `/tmp/eml_k17_dump/` from `dump_k17_frontier`).
+
 **E2: Scatter-kernel atomic contention (synthetic, K=13
 scale).** Standalone micro-benchmark: generate 10⁸ random
 u128 keys, run a custom scatter kernel with (a) naive
@@ -1960,6 +1999,42 @@ duplicate. This doc's E3 scope:
 Cross-reference: witness_arena_streaming §7 owns witness
 bytecode compression; this doc owns fp-registry compression.
 No measurement duplication.
+
+#### E3 MEASURED — 2026-04-22, K=11/13/15 sorted fp streams
+
+General-purpose compression (zstd -3, zstd -19, gzip -9) measured
+on the K=17 mul dumps. See `witness_arena_streaming.md` §7
+Experiment 1 for the full table (cross-doc since the tooling was
+shared). Key numbers for the u128 fp stream:
+
+| K  | raw fps_u128 | zstd -3 | zstd -19 | gzip -9 | verdict       |
+|----|--------------|---------|----------|---------|---------------|
+| 11 | 1.07 MB      | 1.00×   | 1.00×    | 1.00×   | incompressible|
+| 13 | 11.5 MB      | 1.00×   | 1.02×    | 1.02×   | incompressible|
+| 15 | 128 MB       | 1.03×   | 1.05×    | 1.04×   | incompressible|
+
+**General-purpose compression does not compress sorted u128 fp
+streams.** Random-looking 128-bit FNV hashes have near-maximum
+entropy; LZ-family compressors find no patterns to exploit.
+
+**Elias-Fano remains the only effective scheme** for sorted fp
+streams, at the theoretical ratios derived above (~1.24× u128
+K=17, ~1.62× u64 K=17 Scheme A, ~1.32× u128 K=21, ~1.95× u64
+K=21 Scheme A). Off-the-shelf libraries: `sux-rs` for Rust
+(https://crates.io/crates/sux) has an Elias-Fano implementation.
+Landing it at K=21 requires ~300-500 LOC of integration:
+per-partition EF encode, random-access binary_search via the
+EF's `rank`/`select`, cross-check test fixture.
+
+**Decision.** Elias-Fano at u64 (Scheme A) gives ~2× compression
+— worth pursuing if memory is tight. At u128 (Scheme B) the 1.24×
+ratio is marginal and doesn't justify the complexity. **Gate on
+Scheme A landing**: if the codebase adopts Scheme A (per
+`smaller_fingerprints.md`'s corrected recommendation), wire EF
+onto the per-partition u64 fp files at K=21+. Otherwise, leave
+u128 uncompressed.
+
+**Bench data.** Summary in `/tmp/compression_bench.log`.
 
 **E4: Per-partition sort wall time (K=13, K=15, K=17).** Run
 the existing in-memory frontier through K=17 with

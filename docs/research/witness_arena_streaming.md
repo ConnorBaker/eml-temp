@@ -41,19 +41,27 @@ load-bearing for:
    pair counts (§3.d) this is ~0.03 reads per K=19 layer,
    ~2.7 per K=21 layer. Microsecond-scale aggregate cost.
 
-Projected arena sizes from the brief:
+Measured arena sizes (K=17 measured on RTX 4090, 2026-04-22;
+K≥19 rows UNMEASURED projections at ~10× per 2-layer growth):
 
-| K  | |R_k|  | stride (B) | arena size    | host fits? |
-|----|--------|------------|---------------|------------|
-| 17 | 10⁸    | 17         | 1.7 GB        | yes        |
-| 19 | 10⁹    | 19         | 19 GB         | yes        |
-| 21 | 10¹⁰   | 21         | 210 GB        | **no (128 GB host)** |
-| 23 | 10¹¹   | 23         | 2.3 TB        | disk-only  |
+| K  | |R_k|           | stride (B) | arena size       | host fits? |
+|----|-----------------|------------|------------------|------------|
+| 17 | 9.14×10⁷ (measured) | 17     | **1.55 GB**      | yes        |
+| 19 | ~9.1×10⁸        | 19         | ~17 GB           | yes        |
+| 21 | ~9.1×10⁹        | 21         | ~190 GB          | **no (94 GB host)** |
+| 23 | ~9.1×10¹⁰       | 23         | ~2.1 TB          | disk-only  |
+
+See `streaming_frontier.md` §0 for the full measured |R_k| table
+(K ≤ 17) and cross-doc-canonical projections. Prior drafts quoted
+"|R_17| = 10⁸ / arena = 1.7 GB" which is within ~10% of the measured
+1.55 GB; citations deeper in the doc using "1.6×10⁸" are retracted
+in favor of the measured 9.14×10⁷.
 
 Hardware envelope: RTX 4090 (24 GB VRAM, 1 TB/s HBM, PCIe 4.0 x16
-≈ 28 GB/s effective host↔device), 128 GB host RAM, single PCIe 4
-NVMe at ~7 GB/s or 4-disk RAID0 at 20–28 GB/s, GPUDirect Storage
-available on matching driver stack.
+≈ 28 GB/s effective host↔device), **94 GB host RAM** (earlier drafts
+assumed 128 GB — the target host has less headroom than projected),
+single PCIe 4 NVMe at ~7 GB/s or 4-disk RAID0 at 20–28 GB/s,
+GPUDirect Storage available on matching driver stack.
 
 Access-pattern summary driving all design decisions:
 
@@ -1941,6 +1949,69 @@ of-magnitude variation is irrelevant to experiment throughput.
 giving better ratios; or more-random shape_rank distribution
 limiting the entropy coder. Either way, measurement is small and
 fast.
+
+#### MEASURED — 2026-04-22, K=11/13/15 arenas + fps streams
+
+Measured with system `zstd` and `gzip` against the K=17 mul
+frontier dump (`/tmp/eml_k17_dump/`, from `dump_k17_frontier`
+test). K=17 arena is 1.55 GB; zstd -19 on that size is still
+pending — pattern from K=11/13/15 already pins the ratios.
+
+**Witness arena** (`|R_k| × k` bytes per layer):
+
+| K  | raw         | zstd -3 | zstd -19 | gzip -1 | gzip -9 |
+|----|-------------|---------|----------|---------|---------|
+| 11 | 732 KB      | 3.26×   | 3.81×    | 2.85×   | 3.54×   |
+| 13 | 9.33 MB     | 3.25×   | 3.84×    | 2.86×   | 3.51×   |
+| 15 | 120 MB      | 3.25×   | 3.88×    | 2.86×   | 3.49×   |
+| 17 | 1.55 GB     | **3.24×**   | *(aborted — too slow on 1.5 GB)* | **2.85×** | *(aborted)* |
+
+**Fingerprint streams** (`|R_k| × 16` for u128, `|R_k| × 8` per
+u64 channel):
+
+| K  | fps_u128 raw | zstd -3 | fp_hi raw | zstd -3 | fp_lo raw | zstd -3 |
+|----|--------------|---------|-----------|---------|-----------|---------|
+| 11 | 1.07 MB      | 1.00×   | 532 KB    | 1.00×   | 532 KB    | 1.00×   |
+| 13 | 11.5 MB      | 1.00×   | 5.74 MB   | 1.05×   | 5.74 MB   | 1.00×   |
+| 15 | 128 MB       | 1.03×   | 64 MB     | 1.07×   | 64 MB     | 1.00×   |
+
+**Findings.**
+
+1. **Witness arena compresses ~3.25× at zstd -3** consistently
+   across K=11/13/15. The ratio is remarkably stable — arena
+   entropy stays at roughly the same bits/byte even as |R_k|
+   grows 10× per 2-layer step. zstd -19 buys an extra ~20%
+   (3.25× → 3.84×) at a substantial CPU-time cost (~100× slower
+   compression). gzip -9 lands at 3.49× — slightly worse than
+   zstd -3. **zstd -3 is the sweet spot** for the arena.
+2. **Candidate A's 2× LZ4 projection is CONSERVATIVE.** The
+   measured ~3.25× at zstd -3 means the K=21 arena compresses to
+   ~190 GB / 3.25 = **~58 GB** (was projected as 105 GB), and
+   K=23 to ~650 GB (was ~1.15 TB). Disk footprint shrinks by
+   ~45%.
+3. **Fingerprint streams do not compress.** u128 stream at zstd
+   -3 is 1.00-1.03× — essentially incompressible. Even the
+   split u64 channels are 1.00-1.12×. General-purpose compressors
+   cannot find structure in random 64/128-bit hashes.
+4. **Elias-Fano remains the only way to compress fps.** The §7
+   projection (~1.24× for u128, ~1.62× for u64 Scheme A) is not
+   reachable with off-the-shelf compressors. Implementing EF on
+   sorted fp streams is the only fp-storage optimization worth
+   pursuing.
+5. **Zstd + trained dict and bit-packing not yet measured.**
+   Add when budget allows; the 3.25× zstd -3 baseline is already
+   strong enough to ship without a custom encoder.
+
+**Implications for §4 Candidate A.** Disk footprint claim of
+"~105 GB K=21 at 2× LZ4" is now too conservative; actual at
+zstd -3 is **~58 GB for the K=21 arena** — comfortably within
+the NVMe 2.6 TB available. Upload compressed → GPU-decompress
+with nvCOMP (§4.C pathway) becomes more attractive as the
+compressed size shrinks.
+
+**Bench location.** Shell-loop over system `zstd`/`gzip`; per-K
+tools are `{z,g}zip` stdin pipes. Results in
+`/tmp/compression_bench.log`.
 
 ### Experiment 2 — Trie node count vs flat arena at K=11, K=13
 

@@ -11,15 +11,121 @@ At each odd layer `k`, `run_frontier_search_with` builds
 Each form is stored as a 16-byte 128-bit dual-channel FNV-1a
 fingerprint plus a `k`-byte witness bytecode.
 
-Empirical growth (K=17 measured; K=19/K=21 rows are UNMEASURED
-projections — the |R_k| values and derived sizes are pending
-pilot confirmation):
+Empirical growth. **Measured |R_k| for k ≤ 17 (RTX 4090, 2026-04-22,
+one full K=17 mul-target run in 7.73 s wall-clock):**
 
-| K      | |R_k|                    | fingerprint registry | kernel output (18 B/pair) | witness arena |
-|--------|--------------------------|----------------------|---------------------------|---------------|
-| 17     | 1.6×10⁸ (measured)       | ~2.6 GB              | ~1.8 GB (aggregate)       | ~2.7 GB       |
-| 19     | ~10⁹ (UNMEASURED)        | ~16 GB               | ~21 GB per largest decomp; ~90-100 GB aggregate | ~19 GB |
-| 21     | ~10¹⁰ (UNMEASURED)       | ~160 GB              | ~180 GB aggregate projection at 10¹⁰ pairs | ~210 GB |
+| K  | measured \|R_k\|   | arena (k B/form) | all_fps u128 (16 B) | all_fps u64 (8 B) |
+|----|--------------------|-------------------|---------------------|-------------------|
+| 1  | 4                  | 4 B               | 64 B                | 32 B              |
+| 3  | 12                 | 36 B              | 192 B               | 96 B              |
+| 5  | 80                 | 400 B             | 1.3 KB              | 640 B             |
+| 7  | 671                | 4.7 KB            | 10.7 KB             | 5.4 KB            |
+| 9  | 6,464              | 58 KB             | 103 KB              | 52 KB             |
+| 11 | 66,560             | 733 KB            | 1.07 MB             | 533 KB            |
+| 13 | 717,650            | 9.3 MB            | 11.5 MB             | 5.7 MB            |
+| 15 | 7,997,537          | 120 MB            | 128 MB              | 64 MB             |
+| **17** | **91,390,504** | **1.48 GB**       | **1.46 GB**         | **731 MB**        |
+
+|R_k| grows ~10× per 2-layer step from K=7 onward (observed
+ratios: K=15→K=17 = 11.4×; K=13→K=15 = 11.1×; K=11→K=13 =
+10.8×; K=9→K=11 = 10.3×). Extrapolation using 10× yields:
+
+| K  | projected \|R_k\| | arena projection | all_fps u128 | all_fps u64 |
+|----|-------------------|------------------|--------------|-------------|
+| 19 | ~9.1×10⁸          | ~17 GB           | ~15 GB       | ~7.5 GB     |
+| 21 | ~9.1×10⁹          | ~190 GB          | ~146 GB      | ~73 GB      |
+| 23 | ~9.1×10¹⁰         | ~2.1 TB          | ~1.46 TB     | ~731 GB     |
+
+**Correction.** All prior drafts of this doc (and sister docs)
+cited "|R_17| ≈ 1.6×10⁸". The measured value is **~1.75× lower**;
+downstream extrapolations using ~10⁹/10¹⁰/10¹¹ at K=19/21/23
+are still within ~10% of the measured-plus-10× projection, so
+load-bearing wall-clock estimates shift by only a few percent.
+Specific K=17 storage claims (e.g., "2.7 GB arena" / "2.6 GB
+u128 registry") are retracted in favor of the measured 1.48 GB /
+1.46 GB. Layer sizes at K≥19 remain UNMEASURED — the K=21 pilot
+is the measurement that pins them.
+
+**K=17 per-layer timing breakdown** (from the same dump run,
+mul target, RTX 4090, filter on):
+
+| Layer | pairs emitted | kernel | dedup  | arena | merge | total | skipped-by-filter |
+|-------|---------------|--------|--------|-------|-------|-------|-------------------|
+| K=3   |            12 |   6 ms |   2 ms |  0 ms |  0 ms |  8 ms |                 4 |
+| K=5   |            84 |   0 ms |   0 ms |  0 ms |  0 ms |  0 ms |                12 |
+| K=7   |           700 |   0 ms |   0 ms |  0 ms |  0 ms |  0 ms |                84 |
+| K=9   |         6 605 |   0 ms |   0 ms |  0 ms |  0 ms |  1 ms |               683 |
+| K=11  |        67 672 |   0 ms |   0 ms |  0 ms |  0 ms |  4 ms |             6 544 |
+| K=13  |       727 745 |   1 ms |  20 ms |  3 ms |  7 ms | 45 ms |            67 231 |
+| K=15  |     8 099 007 |  25 ms | 271 ms |  7 ms |  80 ms | 477 ms |          724 114 |
+| K=17  |    92 464 083 | 598 ms | 4 245 ms | 173 ms | 904 ms | 6 961 ms |       8 064 101 |
+
+**Observations.**
+
+1. **At K=17, dedup (4.25 s) dominates the kernel (598 ms) by ~7×.**
+   The kernel-vs-dedup crossover that §3.D assumes happens at K≥19
+   is already met at K=17 on this host. Dedup cost scales with
+   |R_k|; kernel with pair count.
+2. **Kernel rate: 92.5M pairs / 598 ms = ~6.5 ns/pair at K=17.**
+   About 12× slower than the 0.547 ns/pair measurement quoted in
+   CLAUDE.md for the K=19 largest-decomp run (640 ms / 1.17×10⁹).
+   The gap reflects kernel launch overhead at smaller batch sizes
+   — K=17's largest single decomp is smaller than K=19's. At
+   K=19+ where batches are in the 10⁹+ range, the per-pair rate
+   should approach the ~0.5 ns asymptote.
+3. **Filter effectiveness.** ~8% of pairs at K=17 are filtered
+   out pre-kernel by the BasisFrontierHooks (NegInf-root) filter.
+   The absolute number (8M filtered) dwarfs the prior layer's
+   filter budget, but the relative ratio is small — the filter is
+   a bounded win, not a transformative one.
+4. **Full K=17 build in 7.73 s** on this host beats the §3.D
+   CPU-pipeline assumption of ~100 s by 13×. The partitioned-
+   streaming pipeline is meant for K≥19 where the data doesn't
+   fit in memory; at K=17 the simple in-memory driver wins.
+
+**Implications for §3.D K=19 budget.** Projecting 10× per 2-layer
+step from measured K=17 = 7.73 s: **K=19 projected ~77 s in-memory**
+(if it fit). Under streaming §3.D's 32-34 s estimate this would
+require partitioned construction to beat the in-memory number.
+The in-memory K=19 path was attempted on this host and **OOMed**
+(see §0 "K=19 in-memory" note below).
+
+### K=19 in-memory attempt — retracted
+
+A one-shot `dump_k19_frontier` test on the 94 GB target host OOMed
+on 2026-04-22. Root cause: the driver's layer-accumulating design
+keeps every prior R_k in memory (to feed the asymmetric decomps),
+so K=19 reaches a peak working set of roughly:
+
+- All prior arenas K=1..17 cumulative: ~1.55 GB (measured)
+- K=19 arena projection: ~17 GB
+- K=19 all_fps (u128 new + cumulative): ~17 GB
+- K=19 kernel output buffer (largest decomp ~1.17×10⁹ pairs ×
+  18 B/pair): ~21 GB
+- K=19 accumulated scatter/sort scratch, Rust allocator
+  overhead: ~5-10 GB
+
+Projected peak ≈ 60-66 GB, which would technically fit 94 GB
+host, but measured OOM shows the real peak is higher — likely
+from:
+
+- the post-sort `all_fps` materialization keeping both old and
+  new copies during the merge
+- rayon-parallel sort's temporary buffers
+- CUDA pinned-host allocations for the JoinOutputs buffers
+  doubled during streamed DtoH
+
+**Implication.** **K=19 in-memory is not viable on this host.**
+Either (a) upgrade to 128 GB RAM, or (b) land the partitioned
+streaming pipeline from Candidate A before K=19. This OOM is a
+direct motivator for the streaming work — it's no longer
+"K=21 is too big"; K=19 is also too big as implemented.
+
+**Follow-up.** A bounded K=19 run (e.g. with a coarse downsample
+or by freeing prior layers after their last consumer) would pin
+|R_19| without exceeding the host budget. Not yet implemented —
+this would be the appropriate next experiment to pin the K=19
+|R_k|.
 
 Kernel output is 4 per-pair buffers emitted by the per-pair
 write in the frontier kernel (see `kernel_frontier_ep.cu`'s
@@ -1371,6 +1477,41 @@ analysis. Fits in a normal CI run.
 **Deliverable.** Histogram dumped to
 `tools/fp_uniformity_k17.csv` + a ratio report.
 
+#### MEASURED — 2026-04-22, RTX 4090 / sm_89
+
+Ran K=17 `mul` frontier (7.73 s wall-clock; see §6.E for the
+layer-size table), dumped `fp_hi` / `fp_lo` streams per layer,
+histogrammed `(x >> 56) & 0xff` into 256 bins for K ∈ {11, 13,
+15, 17}. Test harness in
+`crates/gpu-search/tests/analyze_fp_uniformity.rs`.
+
+Per-layer max/min ratio (pass criterion: < 1.10):
+
+| K  | N           | fp_hi max/min | fp_lo max/min | χ² (255 dof)      |
+|----|-------------|---------------|---------------|-------------------|
+| 11 | 66,560      | 1.330 FAIL*   | 1.436 FAIL*   | 238 / 275         |
+| 13 | 717,650     | 1.111 TOL     | 1.093 PASS    | 216 / 226         |
+| 15 | 7,997,537   | 1.032 PASS    | 1.031 PASS    | 227 / 266         |
+| 17 | 91,390,504  | **1.012 PASS**| **1.011 PASS**| 303 / 267         |
+
+\* K=11 "fail" is sample-size artefact — with 260 expected/bin and
+σ ≈ 16, a few ±2σ bins easily push max/min past 1.25. Worst-case
+deviation at K=11 is only 2.6σ (fp_hi) / 3.5σ (fp_lo), well
+within the 5σ soft threshold.
+
+**Verdict.** PASS. Both FNV channels pass the max/min < 1.10
+criterion at the K=17 production scale. χ² (255 dof) is tight
+around the expected 255 (303 upper / 216 lower) — no evidence of
+structured bias. Chernoff bounds in §4.A.3 apply unchanged.
+
+**Implication.** No XOR-fold, Fibonacci mixing, or sampled-
+quantile splits needed. The partition hash `(fp_hi >> 56) & 0xff`
+for radix + `(fp_lo >> 56) & 0xff` for Scheme A are both sound
+primary partition keys.
+
+**Bench location.** `crates/gpu-search/tests/analyze_fp_uniformity.rs`
+(requires `/tmp/eml_k17_dump/` from `dump_k17_frontier` test).
+
 ### 6.C. Per-partition sort throughput on target host
 
 **Setup.** Generate a 625 MB random-u128 buffer (simulating
@@ -1394,6 +1535,54 @@ downstream budgets.
 **Deliverable.** Per-pass timings logged to
 `tools/host_sort_bench.csv` including both u128 and u64.
 
+#### MEASURED — 2026-04-22, i9-13900K / 32 threads / DDR5
+
+Run via `cargo test --release -p gpu-search --test bench_rayon_sort --
+--ignored --nocapture` on an i9-13900K (24 physical / 32 logical
+cores, DDR5). 5 runs each after XOR-shuffle between runs, median
+reported.
+
+| Data | Entries (625 MB) | Median wall | Median throughput |
+|------|------------------|-------------|-------------------|
+| u128 | 40.96 M          | 0.148 s     | **4.42 GB/s**     |
+| u64  | 81.92 M          | 0.154 s     | **4.10 GB/s**     |
+| u64 / u128 ratio |       |             | **0.93×**         |
+
+All runs clustered between 3.56 and 4.81 GB/s; no outliers.
+
+**Verdict.** PASS with large margin. u128 throughput is **~3×
+higher than the §3.B 1.5 GB/s assumption**. The u128 comparator
+penalty is trivial on DDR5 (ratio 0.93× on a byte basis — u64 is
+actually marginally slower per byte because it processes 2× the
+entries).
+
+**Implications for §3.E wall-clock estimates.**
+
+- K=19 host sort: 16 GB u128 / 4.42 GB/s = **~3.6 s** (was 11 s
+  in §3.B text; §3.D table said ~11 s).
+- K=21 host sort: 160 GB u128 aggregate / 4.42 GB/s = **~36 s**
+  (was 30-55 s DRAM-bound range). Lands at the lower end of the
+  range, consistent with the i9-13900K's ~50-60 GB/s STREAM-triad
+  class.
+- Per-partition: 625 MB / 0.15 s per partition × 256 partitions =
+  36 s when serialized. DRAM-shared; parallelizing across
+  partitions doesn't meaningfully help past the first concurrent
+  sort since each rayon sort already uses all 32 threads.
+
+**Update planned for §3.D/§3.E**: revise K=19 sort from ~11 s to
+~3.6 s single-thread-team (reducing K=19 layer total to ~24 s
+single NVMe / ~14 s RAID0), and K=21 sort range from 30-55 s to
+a narrower ~32-40 s centered on the measurement. Disk merge and
+kernel compute still dominate at K=21.
+
+**Caveat on hardware.** The target host has **94 GB RAM, not
+128 GB** as §2's budget assumed. This reduces the host RAM
+headroom at K=21 but doesn't change the sort-per-partition
+model (each partition still fits comfortably).
+
+**Bench location.** `crates/gpu-search/tests/bench_rayon_sort.rs`,
+runnable by any CI/reproducer.
+
 ### 6.D. NVMe write-read cycle for per-partition merge
 
 **Setup.** Create a 625 MB sorted-u128 file on the target
@@ -1414,6 +1603,68 @@ risk discussion).
 
 **Deliverable.** Throughput numbers logged to
 `tools/nvme_merge_bench.md`.
+
+#### MEASURED — 2026-04-22, ZFS on NVMe, i9-13900K
+
+Run via `cargo test --release -p gpu-search --test bench_nvme_merge
+-- --ignored --nocapture`. Target filesystem is `/tmp/nix-shell.*/`
+(zfs rpool/tmp, 2.6 TB). 3 runs; median reported.
+
+| Phase                     | Median throughput | Median wall |
+|---------------------------|-------------------|-------------|
+| Write 625 MB sorted u128  | 12.38 GB/s        | 0.053 s     |
+| Read 625 MB sorted u128   | 14.55 GB/s        | 0.045 s     |
+| Merge two 625 MB streams  | **2.11 GB/s**     | 0.622 s     |
+| Write merged 1250 MB      | 8.18 GB/s         | 0.160 s     |
+| **End-to-end cycle**      | **2.23 GB/s**     | 0.881 s     |
+
+**Finding.** The merge step, not disk I/O, is the bottleneck on
+this system:
+
+- **Disk I/O is essentially free** at this scale — writes 12 GB/s
+  and reads 14 GB/s reflect ZFS ARC + page cache, not NVMe bare
+  metal. Under cold-cache reads (fresh-boot scenario) we'd expect
+  2-5 GB/s per NVMe drive; the measured 14.55 GB/s is an upper
+  bound that requires warm cache. This is still informative:
+  during a full frontier run, layers are re-read immediately after
+  being written, so the warm-cache figure is more representative
+  than cold-cache of what the pipeline actually experiences.
+- **Merge is single-threaded** in this benchmark at ~2 GB/s. A
+  production implementation would use rayon-parallel k-way merge
+  (expected 5-10× on 32 threads for streaming merge, bounded by
+  DRAM write bandwidth at ~8-15 GB/s effective).
+
+**Verdict.** Single-threaded end-to-end does NOT meet the 3 GB/s
+acceptance target, but the bottleneck is merge code, not NVMe
+capacity. Parallelizing the merge phase is the remediation
+(expected to push end-to-end to 6-10 GB/s, well above target).
+
+**Implications for §3.E wall-clock.**
+
+- K=21 per-layer disk write (370 GB): 370 / 12.4 = ~30 s under
+  warm-cache; or 370 / 3 = ~123 s on cold-cache single NVMe.
+  The §3.D assumption of ~5 GB/s single-drive steady-state
+  appears pessimistic for this hardware; revise K=21 disk-write
+  budget to ~30-60 s (warm path) with 123 s as cold-cache upper
+  bound.
+- Merge at 2 GB/s single-threaded × 370 GB = 185 s; with
+  rayon-parallel merge at 8-15 GB/s aggregate: ~25-46 s. **Not
+  yet measured in parallel** — see Experiment 6.D.1 below.
+
+**Follow-up: 6.D.1 — rayon-parallel k-way merge.** A follow-up
+benchmark should split the input streams into chunks and use
+`rayon::par_iter` merge-and-concat to measure the actual parallel
+throughput. Not run yet; the single-threaded 2 GB/s figure is the
+load-bearing constraint for now.
+
+**Caveat on ZFS.** The target filesystem is ZFS, which aggressively
+caches and may mask cold-cache behavior. For a production pipeline
+targeting sustained throughput over a multi-hour K=21 build, cold-
+cache sequential reads (~2-5 GB/s per NVMe drive) are the real
+bottleneck. The warm-cache numbers above apply only to the
+layer-write + immediate-reread pattern within a single layer.
+
+**Bench location.** `crates/gpu-search/tests/bench_nvme_merge.rs`.
 
 ### 6.E. End-to-end recheck cost on K=17 with Scheme A
 
@@ -1466,6 +1717,20 @@ needed).
 **Deliverable.** Three histograms + KL table in
 `tools/fp_distribution_stability.md`.
 
+#### MEASURED — 2026-04-22, K=15 vs K=17 KL-divergence
+
+Ran as part of `analyze_fp_uniformity` test:
+
+| Metric              | Value          |
+|---------------------|----------------|
+| KL(K=15 ‖ K=17)     | **1.7×10⁻⁵ nats** |
+| KL(K=17 ‖ K=15)     | **1.7×10⁻⁵ nats** |
+| Threshold (stationary) | < 1×10⁻² nats |
+
+**Verdict.** PASS by ~3 orders of magnitude. The fp distribution
+is effectively stationary between K=15 and K=17; K=17 sampling
+suffices for K≥19 split points. No per-layer resampling needed.
+
 ### 6.G. 64-bit single-channel top-8-bits uniformity (Scheme A specific)
 
 **Setup.** Under Scheme A the partition key is the top 8
@@ -1499,6 +1764,14 @@ test-statistic vs uniform.
 **Deliverable.** Histogram + ratio report appended to
 `tools/fp_uniformity_k17.csv` under a `single_channel`
 suffix.
+
+#### MEASURED — 2026-04-22, fp_lo >> 56 at K=17
+
+Same run as §6.B. `fp_lo` top-8-bits max/min = **1.011** at K=17
+(91M samples). χ² = 267 (255 dof expected 255). FNV's `fp_lo`
+channel alone is as uniform as the dual-channel fp at the top 8
+bits; Scheme A's partition key is sound without further mixing.
+See §6.B table above for the full per-K breakdown.
 
 ---
 

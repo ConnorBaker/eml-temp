@@ -78,8 +78,12 @@ File references throughout:
   — `KindTraitsFor<Kinds, K>`, `KindOf<Kinds, K>`, `index_of_v`.
 - Kernel entry signatures: `/home/connorbaker/eml-temp/crates/gpu-search/src/kernel_frontier.cuh`
   — `fingerprints_lo_out`, `fingerprints_hi_out`, `valid_out`, `form_class_out`.
-- Scale: K=17 ~1.6×10⁸ forms (2.6 GB at 16 B fp), K=19 ~10⁹ (16 GB),
-  projected K=21 ~10¹⁰ (160 GB).
+- Scale (measured 2026-04-22, RTX 4090): **K=17 = 9.14×10⁷ forms**
+  (**1.46 GB at 16 B fp**); K=19/K=21/K=23 projected at 10⁹/10¹⁰/10¹¹
+  under ~10× per 2-layer growth (UNMEASURED above K=17). See
+  `streaming_frontier.md` §0 for the full measured |R_k| table (k ≤ 17)
+  and the corrected projections. Earlier drafts of this doc quoted
+  "|R_17| ~1.6×10⁸" — retracted; the measured value is 1.75× smaller.
 - Node layout: `Node { uint8_t _disc, _c1, _c2, _pad }` (4 B per pool
   slot), `POOL_SIZE = 128` → ~512 B raw pool per form.
 
