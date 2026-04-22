@@ -1,0 +1,28 @@
+[package]
+name = "encoding-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone microbench for witness_arena_streaming §7 Experiment 4:
+# random-access latency of three witness representations for the K=17
+# arena (vec baseline, bit-packed shape_rank+leaves, lazy recursive).
+#
+# Deliberately keeps its dependency footprint minimal — no workspace
+# crate imports — so the binary builds regardless of the state of
+# crates/gpu-search/src. The only input it consumes is the K=17 dump
+# written by `cargo test --release -p gpu-search --test dump_k17_frontier
+# -- --ignored --nocapture` (~1.55 GB at /tmp/eml_k17_dump/).
+
+[lib]
+name = "encoding_bench"
+path = "src/lib.rs"
+
+[[bin]]
+name = "encoding-bench"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+anyhow = { workspace = true }
+rustc-hash = "2"
