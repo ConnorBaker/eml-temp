@@ -53,9 +53,18 @@
 //! ### Fingerprint width
 //!
 //! Fingerprints are 128-bit (two independent FNV-1a channels with
-//! distinct init/prime constants). At K=19 with ~10⁹ forms the
-//! probability of a form-to-form collision is ~5 × 10⁻¹²; with
-//! single-channel 64-bit it was ~2.7%.
+//! distinct init/prime constants). Expected collisions under
+//! ideal-independence hashing at N forms is ~N² / 2¹²⁹:
+//!
+//! | Forms N | 64-bit single | 128-bit dual |
+//! |---------|---------------|--------------|
+//! | 10⁸     | ~0.03%        | ~1.5 × 10⁻²³ |
+//! | 10⁹ (K=19) | ~2.7%      | ~1.5 × 10⁻²¹ |
+//! | 10¹⁰ (K=21) | essentially certain | ~1.5 × 10⁻¹⁹ |
+//!
+//! FNV-1a is not a cryptographic hash and the dual channels are
+//! not rigorously proven independent, so treat these as
+//! ideal-case upper bounds on the collision rate.
 //!
 //! Costs that came with the width doubling (post-change ncu
 //! measurements at K=17 on RTX 4090, sm_89):
@@ -77,12 +86,17 @@
 //!
 //! Other costs:
 //!
-//! * **Output memory grew ~89%**: 8+1 bytes per thread → 16+1
-//!   bytes per thread. At K=19 (~1.17 B pairs) the kernel output
-//!   buffer is ~20 GB (was ~10 GB); combined with ~19 GB of
-//!   R_17 witnesses on-device, K=19 is now ~39 GB peak on
-//!   24 GB VRAM — must be processed layer-at-a-time with the
-//!   witness arena on host, not simultaneously resident.
+//! * **Output memory doubled**: from 9 B per thread (8 B fp +
+//!   1 B valid, single-channel) to 18 B per thread after the
+//!   128-bit hash + form_class additions. The kernel's
+//!   JoinOutputs struct now emits four parallel buffers:
+//!   `fingerprints_lo` (8 B) + `fingerprints_hi` (8 B) +
+//!   `valid` (1 B) + `form_class` (1 B). At K=19 (~1.17 B
+//!   pairs in the largest decomp) the output buffer is ~21 GB
+//!   (was ~10 GB); combined with ~19 GB of R_17 witnesses on-
+//!   device, K=19 is now ~40 GB peak on 24 GB VRAM — must be
+//!   processed layer-at-a-time with the witness arena on host,
+//!   not simultaneously resident.
 //! * **Host memory doubled**: `fps: Vec<u128>` is 16 B/entry vs
 //!   8 B. `all_fps` at K=19 reaches ~16 GB host RAM.
 //! * **Binary search is ~2× slower**: u128 comparisons compile to
@@ -111,6 +125,31 @@ pub const LEAF_NEGINF: u8 = 3;
 /// OP_EML: pop two, combine.
 pub const OP_EML_WITNESS: u8 = 255;
 
+// ---------- Form-class byte ----------
+//
+// Six-bucket classification of a retained frontier form's root. Kept
+// in lockstep with the `FORM_CLASS_*` macros in `kernel_frontier.cuh`
+// — they are the single source of truth for `BasisFrontierHooks` and
+// the Implementation-0 histogram.
+//
+// `COMPOUND` covers any non-nullary root (Mul / Sub / Add / Ln / Exp
+// / Recip in EML); that's the common case. The three Rat sub-buckets
+// distinguish sign because `ln(Rat)` is Undef for non-positive inputs
+// — a distinction the right-child filter (Implementation 3) uses.
+pub const FORM_CLASS_COMPOUND: u8 = 0;
+pub const FORM_CLASS_POS_RAT: u8 = 1;
+pub const FORM_CLASS_ZERO: u8 = 2;
+pub const FORM_CLASS_NEG_RAT: u8 = 3;
+pub const FORM_CLASS_NEGINF: u8 = 4;
+pub const FORM_CLASS_POSINF: u8 = 5;
+pub const NUM_FORM_CLASSES: usize = 6;
+
+/// Human-readable names for the six form-class buckets, indexed by the
+/// class byte. Used by the histogram emitter and any debug/report
+/// tooling that wants stable textual output.
+pub const FORM_CLASS_NAMES: [&str; NUM_FORM_CLASSES] =
+    ["compound", "pos_rat", "zero", "neg_rat", "neginf", "posinf"];
+
 /// Canonical forms discovered at a single size k. Witnesses are packed
 /// into `arena` with fixed `stride` bytes per entry; `fps[i]` is the
 /// fingerprint of the witness at arena offset `i * stride`. The `fps`
@@ -133,9 +172,17 @@ pub struct FrontierLevel {
     /// Bytes per witness (== k for layer k).
     pub stride: u32,
     /// Fingerprints parallel to arena rows, sorted ascending.
-    /// 128-bit: collision probability at K=19 (10⁹ forms) drops from
-    /// ~2.7% (single 64-bit FNV) to ~5×10⁻¹² (dual 64-bit FNVs).
+    /// 128-bit: expected-collision at K=19 (10⁹ forms) drops from
+    /// ~2.7% (single 64-bit FNV) to ~1.5×10⁻²¹ (dual 64-bit FNVs
+    /// treated as ideal-independent, N²/2¹²⁹).
     pub fps: Vec<u128>,
+    /// Per-form root classification byte, parallel to `fps`. Populated
+    /// by the frontier kernel; consumed by the histogram emitter and
+    /// by the `BasisFrontierHooks::is_undef_as_child_at` filter. See
+    /// `FORM_CLASS_*` constants for the bucket definitions. Empty
+    /// (zero-length) for seed layers that don't run through the
+    /// kernel — those leaves are classified host-side at seed time.
+    pub form_classes: Vec<u8>,
 }
 
 impl FrontierLevel {
@@ -147,6 +194,30 @@ impl FrontierLevel {
     pub fn witness(&self, i: usize) -> &[u8] {
         let s = self.stride as usize;
         &self.arena[i * s..i * s + s]
+    }
+
+    /// Histogram of form classes in this layer. `counts[c]` is the
+    /// number of forms whose root classifies to bucket `c`. Returns an
+    /// all-zero array if `form_classes` is empty (e.g., a legacy layer
+    /// constructed before the instrumentation landed).
+    ///
+    /// Out-of-range bytes are a bug — the kernel should only ever emit
+    /// bytes in `[0, NUM_FORM_CLASSES)`. Debug builds assert; release
+    /// builds clamp to `NUM_FORM_CLASSES - 1` (POSINF bucket) to avoid
+    /// an index-out-of-bounds panic while loudly mis-attributing so
+    /// the drift is noticeable in the histogram output.
+    pub fn form_class_histogram(&self) -> [u64; NUM_FORM_CLASSES] {
+        let mut h = [0u64; NUM_FORM_CLASSES];
+        for &c in &self.form_classes {
+            debug_assert!(
+                (c as usize) < NUM_FORM_CLASSES,
+                "form_class byte {c} out of range [0, {NUM_FORM_CLASSES}); \
+                 GPU kernel emitted a bad bucket"
+            );
+            let idx = (c as usize).min(NUM_FORM_CLASSES - 1);
+            h[idx] += 1;
+        }
+        h
     }
 }
 
@@ -178,18 +249,47 @@ impl Default for FrontierIndex {
 }
 
 impl FrontierIndex {
-    /// Seed R_1 with the basis's leaves.
+    /// Seed R_1 with the basis's leaves, using EML's leaf→class
+    /// mapping. Callers with a non-EML basis should use
+    /// [`seed_from_leaves_classified`] and supply the per-leaf class
+    /// bytes directly, which avoids the EML-specific `LEAF_*`
+    /// constants here.
     pub fn seed_from_leaves(&mut self, leaves: &[(u8, u128)]) {
-        let mut arena = Vec::with_capacity(leaves.len());
-        let mut fps_with_leaf: Vec<(u128, u8)> =
-            leaves.iter().map(|&(leaf, fp)| (fp, leaf)).collect();
-        fps_with_leaf.sort_unstable_by_key(|(fp, _)| *fp);
-        for &(_, leaf) in &fps_with_leaf {
-            arena.push(leaf);
-        }
-        let fps: Vec<u128> = fps_with_leaf.into_iter().map(|(fp, _)| fp).collect();
-        // `fps` is already sorted (we sorted `fps_with_leaf` by fp),
-        // so all_fps is a direct copy. No need to re-sort.
+        // Map EML leaf-byte → form class inline. Kept explicit so the
+        // EML-specific dispatch is isolated to this one entry point;
+        // `seed_from_leaves_classified` below is the basis-neutral
+        // version. If this loop ever handles a basis with a different
+        // leaf alphabet, it will silently misclassify — prefer
+        // `seed_from_leaves_classified` for non-EML callers.
+        let classified: Vec<(u8, u128, u8)> = leaves
+            .iter()
+            .map(|&(leaf, fp)| {
+                let class = match leaf {
+                    LEAF_ONE => FORM_CLASS_POS_RAT,
+                    LEAF_NEGINF => FORM_CLASS_NEGINF,
+                    _ => FORM_CLASS_COMPOUND, // Var0 / Var1 fall here
+                };
+                (leaf, fp, class)
+            })
+            .collect();
+        self.seed_from_leaves_classified(&classified);
+    }
+
+    /// Basis-neutral seed: each leaf carries its own form-class byte,
+    /// so the frontier driver doesn't have to know the basis's leaf
+    /// alphabet. Use this for non-EML bases.
+    ///
+    /// `classified` is `(leaf_byte, fingerprint, form_class)` per
+    /// leaf. The seed layer is built in fingerprint-sorted order.
+    pub fn seed_from_leaves_classified(&mut self, classified: &[(u8, u128, u8)]) {
+        let mut entries: Vec<(u128, u8, u8)> = classified
+            .iter()
+            .map(|&(leaf, fp, class)| (fp, leaf, class))
+            .collect();
+        entries.sort_unstable_by_key(|(fp, _, _)| *fp);
+        let arena: Vec<u8> = entries.iter().map(|(_, leaf, _)| *leaf).collect();
+        let fps: Vec<u128> = entries.iter().map(|(fp, _, _)| *fp).collect();
+        let form_classes: Vec<u8> = entries.iter().map(|(_, _, class)| *class).collect();
         self.all_fps = fps.clone();
         self.levels.insert(
             1,
@@ -197,6 +297,7 @@ impl FrontierIndex {
                 arena,
                 stride: 1,
                 fps,
+                form_classes,
             },
         );
     }
@@ -224,6 +325,10 @@ pub struct JoinOutputs {
     fp_lo: Option<CudaSlice<u64>>,
     fp_hi: Option<CudaSlice<u64>>,
     valid: Option<CudaSlice<u8>>,
+    /// Per-pair form-class byte, parallel to `valid`. Populated by the
+    /// frontier kernel at the same emission point as the fingerprint;
+    /// meaningful only when `valid == 1`.
+    form_class: Option<CudaSlice<u8>>,
     capacity: usize,
 }
 
@@ -233,6 +338,7 @@ impl JoinOutputs {
             fp_lo: None,
             fp_hi: None,
             valid: None,
+            form_class: None,
             capacity: 0,
         }
     }
@@ -245,12 +351,20 @@ impl JoinOutputs {
 /// [`FrontierWorkspace::default()`] to construct.
 pub struct FrontierWorkspace {
     pub outputs: JoinOutputs,
+    /// If false, the Implementation 3 right-child Undef filter is
+    /// bypassed even when the basis's `BasisFrontierHooks` declares
+    /// filter positions. Used by the filter-invariance tests in
+    /// `tests/frontier_filter_invariance.rs` to verify that enabling
+    /// the filter does not change the retained `R_k` set (only the
+    /// work done to produce it). Default: true (filter active).
+    pub filter_enabled: bool,
 }
 
 impl Default for FrontierWorkspace {
     fn default() -> Self {
         Self {
             outputs: JoinOutputs::new(),
+            filter_enabled: true,
         }
     }
 }
@@ -294,12 +408,16 @@ impl JoinOutputs {
         let new_valid = stream
             .alloc_zeros::<u8>(needed)
             .map_err(|e| format!("JoinOutputs valid alloc: {e}"))?;
-        // All three succeeded — install. The old Option<CudaSlice>s
+        let new_form_class = stream
+            .alloc_zeros::<u8>(needed)
+            .map_err(|e| format!("JoinOutputs form_class alloc: {e}"))?;
+        // All four succeeded — install. The old Option<CudaSlice>s
         // drop at the end of this block, implicitly freeing their
         // device memory.
         self.fp_lo = Some(new_fp_lo);
         self.fp_hi = Some(new_fp_hi);
         self.valid = Some(new_valid);
+        self.form_class = Some(new_form_class);
         self.capacity = needed;
         Ok(())
     }
@@ -325,7 +443,7 @@ fn launch_frontier_join(
     witnesses_b: &[u8],
     witness_len_b: u32,
     num_b_full: u64,
-) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, u32), String> {
+) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
     // Guard at the lowest level: if num_a or num_b exceeds u32 the
     // kernel would silently truncate, producing wrong indices. Every
     // caller of this function benefits from the check.
@@ -345,7 +463,7 @@ fn launch_frontier_join(
     let stream = ctx.default_stream();
     let total = num_a as u64 * num_b as u64;
     if total == 0 {
-        return Ok((Vec::new(), Vec::new(), Vec::new(), 0));
+        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0));
     }
 
     // Same-layer optimization: when ka == kb the two witness slices
@@ -388,6 +506,10 @@ fn launch_frontier_join(
         .valid
         .as_mut()
         .expect("ensure_capacity post-invariant");
+    let d_form_class = outputs
+        .form_class
+        .as_mut()
+        .expect("ensure_capacity post-invariant");
     let mut d_overflow: CudaSlice<u32> = stream
         .alloc_zeros(1)
         .map_err(|e| format!("overflow counter alloc: {e}"))?;
@@ -423,6 +545,7 @@ fn launch_frontier_join(
             .arg(&mut *d_fp_lo)
             .arg(&mut *d_fp_hi)
             .arg(&mut *d_valid)
+            .arg(&mut *d_form_class)
             .arg(&mut d_overflow)
             .launch(cfg)
             .map_err(|e| format!("frontier_join launch: {e}"))?;
@@ -435,6 +558,7 @@ fn launch_frontier_join(
     let fp_lo_view = d_fp_lo.slice(..total_usize);
     let fp_hi_view = d_fp_hi.slice(..total_usize);
     let valid_view = d_valid.slice(..total_usize);
+    let form_class_view = d_form_class.slice(..total_usize);
     let fp_lo = stream
         .memcpy_dtov(&fp_lo_view)
         .map_err(|e| format!("fp_lo D→H: {e}"))?;
@@ -444,10 +568,13 @@ fn launch_frontier_join(
     let valid = stream
         .memcpy_dtov(&valid_view)
         .map_err(|e| format!("valid D→H: {e}"))?;
+    let form_class = stream
+        .memcpy_dtov(&form_class_view)
+        .map_err(|e| format!("form_class D→H: {e}"))?;
     let overflow = stream
         .memcpy_dtov(&d_overflow)
         .map_err(|e| format!("overflow D→H: {e}"))?;
-    Ok((fp_lo, fp_hi, valid, overflow[0]))
+    Ok((fp_lo, fp_hi, valid, form_class, overflow[0]))
 }
 
 // ---------- CPU-side 128-bit fingerprint computation ----------
@@ -475,10 +602,12 @@ fn launch_frontier_join(
 //     by the xxHash literature as unrelated to FNV's 0x100000001b3.
 //
 // Independence is not rigorously proven — FNV is not a cryptographic
-// hash. Practical collision probability at K=19 (10⁹ forms) with the
-// full 128-bit key is ~(10⁹)² / 2¹²⁹ ≈ 5×10⁻¹². The kernel-hash
-// cross-check test verifies bit-exact agreement between CPU and GPU
-// implementations of these constants.
+// hash. Under the ideal-independence assumption, collision rate at
+// K=19 (10⁹ forms) is ~(10⁹)² / 2¹²⁹ ≈ 1.5×10⁻²¹; at K=21 (10¹⁰
+// forms) ~1.5×10⁻¹⁹. The kernel-hash cross-check test verifies
+// bit-exact agreement between CPU and GPU implementations of these
+// constants; hash quality under adversarial inputs is a separate
+// question that would require measurement.
 //
 // Endianness: the `fp128(lo, hi)` packing is
 // `((hi as u128) << 64) | (lo as u128)`. This is
@@ -651,6 +780,12 @@ pub struct LayerTiming {
     pub arena_ms: u64,
     pub merge_ms: u64,
     pub new_forms: u32,
+    /// Per-bucket count of this layer's surviving forms, indexed by
+    /// the `FORM_CLASS_*` constants. Computed from the kernel's
+    /// per-pair form-class byte after dedup, so it reflects only
+    /// retained (valid, unique) forms. Parallel to
+    /// `FORM_CLASS_NAMES` for readable display.
+    pub form_class_histogram: [u64; NUM_FORM_CLASSES],
 }
 
 /// Drive the frontier DP up to `max_k` with a fresh workspace.
@@ -777,8 +912,75 @@ pub fn run_frontier_search_with(
         }
         let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
 
-        // (fp128, decomp_idx, pair_idx)
-        let mut candidates: Vec<(u128, u16, u32)> = Vec::new();
+        // Implementation 3: pre-compute packed witness arenas for each
+        // unique `kb` that appears in this layer's decomps. A kb is
+        // packed ONCE even if it shows up in multiple decomps (e.g.
+        // kb=5 is used by both (1,5) and (5,5) at K=11). Packing
+        // before the decomp loop gives `sources` a stable storage to
+        // borrow from — the arenas don't move while the decomp loop
+        // builds its `DecompSrc` references.
+        //
+        // Short-circuits:
+        //   (a) if `rb.form_classes` is empty (legacy layer), skip.
+        //   (b) if the filter position set doesn't include 1 (e.g., a
+        //       future basis whose combine is symmetric), skip.
+        //   (c) if the layer's form-class histogram reports zero
+        //       Undef-producing forms at pos 1, skip — no need to
+        //       iterate ~|R_k| class bytes to discover the all-zero
+        //       outcome. At K=19 this saves a pass over 10⁹ bytes
+        //       per kb when NegInf/Zero/NegRat counts are all zero.
+        let mut layer_pairs_skipped = 0u64;
+        // One entry per unique `kb` that required packing; key is kb.
+        // Value is `(packed_bytes, num_kept_u64)`. Missing kbs use
+        // the unpacked rb.arena.
+        let packed_b_for_kb: std::collections::HashMap<u32, (Vec<u8>, u64)> = {
+            let mut out: std::collections::HashMap<u32, (Vec<u8>, u64)> =
+                std::collections::HashMap::new();
+            for &(_, kb) in &decomps {
+                if out.contains_key(&kb) {
+                    continue;
+                }
+                let Some(rb) = index.level(kb) else {
+                    continue;
+                };
+                if rb.num_forms() == 0 {
+                    continue;
+                }
+                if rb.form_classes.is_empty() {
+                    continue; // legacy layer, no filter info
+                }
+                if !EmlFrontierHooks::filter_positions().contains(&1) {
+                    continue;
+                }
+                if !workspace.filter_enabled {
+                    // Runtime-disabled (test harness for filter
+                    // invariance); skip packing — the decomp loop
+                    // falls back to rb.arena directly.
+                    continue;
+                }
+                // Short-circuit (c): histogram-level check before
+                // paying O(|R_k|) to walk form_classes PACKING. The
+                // histogram build itself is O(|R_k|) — same cost as
+                // the pack walk — but if the check returns 0 we skip
+                // the subsequent PACK cost (arena copy of ~stride
+                // bytes per form). Net saving at K=19 with zero
+                // Undef-producing forms is ~1 pass over 10⁹ bytes of
+                // form_classes vs. ~2 passes (histogram + pack) + an
+                // arena allocation & shrink_to_fit. The histogram
+                // also feeds the per-layer log.
+                let hist = rb.form_class_histogram();
+                if EmlFrontierHooks::undef_count_in_histogram(1, &hist) == 0 {
+                    continue;
+                }
+                let (packed, num_kept, _skip) =
+                    pack_filtered_level_fused::<EmlFrontierHooks>(rb, 1);
+                out.insert(kb, (packed, num_kept));
+            }
+            out
+        };
+
+        // (fp128, decomp_idx, pair_idx, form_class)
+        let mut candidates: Vec<(u128, u16, u32, u8)> = Vec::new();
 
         for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
             // Explicit u16 conversion on decomp index — `as u16`
@@ -801,8 +1003,30 @@ pub fn run_frontier_search_with(
             if ra.num_forms() == 0 || rb.num_forms() == 0 {
                 continue;
             }
+
+            // Implementation 3: pre-filter witnesses_b by
+            // EmlFrontierHooks::is_undef_as_child_at(1, class). Pairs
+            // where the right-child is Undef-producing are elided
+            // before kernel launch — saves launch work + downstream
+            // dedup proportional to the skip fraction. Packing is
+            // done once per kb in the pre-loop above; here we just
+            // look up and reference.
+            let (witnesses_b_slice, num_b_u64): (&[u8], u64) =
+                if let Some((packed, kept_n)) = packed_b_for_kb.get(&kb) {
+                    // This decomp contributes `ra.num_forms() * (rb.num_forms() - kept_n)`
+                    // skipped pairs.
+                    let skip_per_decomp = (ra.num_forms() as u64)
+                        .saturating_mul((rb.num_forms() as u64).saturating_sub(*kept_n));
+                    layer_pairs_skipped += skip_per_decomp;
+                    (packed.as_slice(), *kept_n)
+                } else {
+                    (&rb.arena[..], rb.num_forms() as u64)
+                };
+
             let num_a_u64 = ra.num_forms() as u64;
-            let num_b_u64 = rb.num_forms() as u64;
+            if num_b_u64 == 0 {
+                continue;
+            }
             // Local num_b for pair_idx → (i, j) reconstruction in
             // `sources`. The u32 overflow guard lives in
             // launch_frontier_join; this cast is safe because the
@@ -816,28 +1040,36 @@ pub fn run_frontier_search_with(
             sources.push(DecompSrc {
                 witnesses_a: &ra.arena,
                 stride_a: ra.stride as usize,
-                witnesses_b: &rb.arena,
+                witnesses_b: witnesses_b_slice,
                 stride_b: rb.stride as usize,
                 num_b,
             });
             let pairs = num_a_u64 * num_b_u64;
             layer_pairs += pairs;
 
-            // Packed witnesses are just ra.arena and rb.arena — already
-            // laid out at the right stride.
+            // Packed arenas (or unpacked ra.arena) laid out at the
+            // right stride for the kernel's contiguous reads.
             let kernel_start = std::time::Instant::now();
-            let (fp_lo, fp_hi, valid, overflow) = launch_frontier_join(
-                &ctx, &func, outputs, &ra.arena, ra.stride, num_a_u64, &rb.arena, rb.stride,
+            let (fp_lo, fp_hi, valid, form_class, overflow) = launch_frontier_join(
+                &ctx,
+                &func,
+                outputs,
+                &ra.arena,
+                ra.stride,
+                num_a_u64,
+                witnesses_b_slice,
+                rb.stride,
                 num_b_u64,
             )?;
             kernel_ms += kernel_start.elapsed().as_millis() as u64;
             layer_overflow += overflow as u64;
 
-            // Defense-in-depth: all three parallel output buffers
+            // Defense-in-depth: all four parallel output buffers
             // must agree in length; the host dedup's .zip() would
             // otherwise silently truncate to the shortest one.
             assert_eq!(fp_lo.len(), fp_hi.len());
             assert_eq!(fp_lo.len(), valid.len());
+            assert_eq!(fp_lo.len(), form_class.len());
 
             let dedup_start = std::time::Instant::now();
             // Phase 1: parallel filter against the global sorted fp
@@ -846,9 +1078,9 @@ pub fn run_frontier_search_with(
             // already in `all_fps`. The explicit valid array removes
             // sentinel-collision risk; the 128-bit fp makes
             // form-to-form collisions astronomically unlikely at
-            // scale (~5e-12 at K=19).
+            // scale (~1.5e-21 at K=19 under ideal-independence).
             let all_fps = &index.all_fps;
-            let mut new_candidates: Vec<(u128, u16, u32)> = (0..fp_lo.len())
+            let mut new_candidates: Vec<(u128, u16, u32, u8)> = (0..fp_lo.len())
                 .into_par_iter()
                 .filter_map(|idx| {
                     if valid[idx] == 0 {
@@ -858,7 +1090,7 @@ pub fn run_frontier_search_with(
                     if all_fps.binary_search(&fp).is_ok() {
                         return None;
                     }
-                    Some((fp, d_idx_u16, idx as u32))
+                    Some((fp, d_idx_u16, idx as u32, form_class[idx]))
                 })
                 .collect();
             dedup_ms += dedup_start.elapsed().as_millis() as u64;
@@ -879,8 +1111,8 @@ pub fn run_frontier_search_with(
         // a fingerprint. Unstable would scramble ties across runs and
         // make debugging spurious witness divergence painful.
         let dedup_start = std::time::Instant::now();
-        candidates.par_sort_by_key(|(fp, _, _)| *fp);
-        let mut unique: Vec<(u128, u16, u32)> = Vec::with_capacity(candidates.len());
+        candidates.par_sort_by_key(|(fp, _, _, _)| *fp);
+        let mut unique: Vec<(u128, u16, u32, u8)> = Vec::with_capacity(candidates.len());
         let mut prev: Option<u128> = None;
         for c in &candidates {
             if prev != Some(c.0) {
@@ -893,8 +1125,8 @@ pub fn run_frontier_search_with(
         // Target hit check.
         if let Some(target_fp) = target_fingerprint {
             if target_k.is_none() {
-                if let Some((_, d_idx, pair_idx)) =
-                    unique.iter().find(|(fp, _, _)| *fp == target_fp)
+                if let Some((_, d_idx, pair_idx, _)) =
+                    unique.iter().find(|(fp, _, _, _)| *fp == target_fp)
                 {
                     target_k = Some(k);
                     // Reconstruct witness for the first target hit.
@@ -926,7 +1158,7 @@ pub fn run_frontier_search_with(
             .par_chunks_mut(stride)
             .enumerate()
             .for_each(|(out_idx, out_slice)| {
-                let (_, d_idx, pair_idx) = unique[out_idx];
+                let (_, d_idx, pair_idx, _) = unique[out_idx];
                 let src = &sources[d_idx as usize];
                 let i = (pair_idx as usize) / src.num_b as usize;
                 let j = (pair_idx as usize) % src.num_b as usize;
@@ -945,7 +1177,12 @@ pub fn run_frontier_search_with(
         // is ~10 GB; reallocating every layer was measurable host
         // churn.
         let merge_start = std::time::Instant::now();
-        let fps_sorted: Vec<u128> = unique.iter().map(|(fp, _, _)| *fp).collect();
+        let fps_sorted: Vec<u128> = unique.iter().map(|(fp, _, _, _)| *fp).collect();
+        // Form classes travel with their fps in the same sort order.
+        // Populated in lockstep with the witness arena so `fps[i]`,
+        // `form_classes[i]`, and the i-th witness row all describe
+        // the same retained form.
+        let form_classes_sorted: Vec<u8> = unique.iter().map(|(_, _, _, c)| *c).collect();
         let need = index.all_fps.len() + fps_sorted.len();
         index.merge_scratch.clear();
         index.merge_scratch.reserve(need);
@@ -981,8 +1218,19 @@ pub fn run_frontier_search_with(
                 arena,
                 stride: k,
                 fps: fps_sorted,
+                form_classes: form_classes_sorted,
             },
         );
+
+        // Form-class histogram — computed directly from the layer's
+        // `form_classes` vector. Always available on the result; also
+        // surfaced in the per-layer log so a terminal-watching user
+        // sees the distribution live.
+        let form_class_histogram: [u64; NUM_FORM_CLASSES] = index
+            .levels
+            .get(&k)
+            .map(|level| level.form_class_histogram())
+            .unwrap_or([0; NUM_FORM_CLASSES]);
 
         per_level_sizes.push((k, n_new as u32));
         per_layer_timing.push(LayerTiming {
@@ -993,6 +1241,7 @@ pub fn run_frontier_search_with(
             arena_ms,
             merge_ms,
             new_forms: n_new as u32,
+            form_class_histogram,
         });
         total_pairs += layer_pairs;
         total_overflow += layer_overflow;
@@ -1000,7 +1249,8 @@ pub fn run_frontier_search_with(
         let layer_elapsed = layer_start.elapsed();
         eprintln!(
             "  frontier K={k}: {} pairs → {} new forms \
-             (kernel {}ms, dedup {}ms, arena {}ms, merge {}ms, total {}ms, overflow {})",
+             (kernel {}ms, dedup {}ms, arena {}ms, merge {}ms, total {}ms, \
+              overflow {}, skipped-by-filter {})",
             layer_pairs,
             n_new,
             kernel_ms,
@@ -1008,8 +1258,23 @@ pub fn run_frontier_search_with(
             arena_ms,
             merge_ms,
             layer_elapsed.as_millis(),
-            layer_overflow
+            layer_overflow,
+            layer_pairs_skipped,
         );
+
+        // Kind-class line alongside the timing — always on, since the
+        // data is already computed and it's six numbers. Downstream
+        // tools read the same histogram from
+        // `LayerTiming::form_class_histogram` if they want to
+        // consume it programmatically.
+        let total_forms: u64 = form_class_histogram.iter().sum();
+        if total_forms > 0 {
+            let mut line = format!("    class k={k} total={total_forms}");
+            for (i, &c) in form_class_histogram.iter().enumerate() {
+                line.push_str(&format!(" {}={}", FORM_CLASS_NAMES[i], c));
+            }
+            eprintln!("{line}");
+        }
     }
 
     Ok(FrontierSearchResult {
@@ -1021,6 +1286,317 @@ pub fn run_frontier_search_with(
         total_overflow,
         index,
     })
+}
+
+// ============================================================
+// Implementation 3: right-child Undef annotation
+// ============================================================
+//
+// Per-basis hook declaring which (position, form_class) pairs are
+// guaranteed to produce Undef under the basis combine function. The
+// frontier driver consults this at each pair-join decomposition to
+// skip b-witnesses that would trivially produce Undef, saving both
+// kernel-launch cycles and downstream dedup work.
+//
+// For EML: combine(x, y) = exp(x) - ln(y). `ln(y)` is Undef when y is
+// NegInf, Zero, or a negative rational; `exp(x)` is Undef only when
+// x is Undef (which never appears in R_k by construction, since the
+// frontier already filters Undef results during layer build).
+//
+// Gating: this module is a no-op until Implementation 0's histogram
+// shows enough Undef-producing roots to justify the filter (threshold
+// ≥3% at K=15). Running with the filter disabled is always correct
+// — it just skips the optimization.
+
+/// Per-basis predicate: does placing a form with the given root class
+/// at child position `pos` of the basis combine function guarantee the
+/// combine's output is Undef?
+pub trait BasisFrontierHooks {
+    /// Combine-function arity. 2 for EML; 3 for TT; N for an N-ary
+    /// basis. Used to bound `pos`.
+    const ARITY: u8;
+
+    /// Returns true iff `classify_form(form) == form_class` and using
+    /// that form as the `pos`-th child of the combine guarantees Undef.
+    fn is_undef_as_child_at(pos: u8, form_class: u8) -> bool;
+
+    /// Positions where pre-filtering actually saves work. A position
+    /// where `is_undef_as_child_at` always returns false (i.e., no
+    /// valid form-class trips the combine to Undef) is not worth
+    /// iterating over host-side. EML returns `&[1]` (only the right
+    /// child matters — `exp(x)` is non-Undef for every valid form).
+    fn filter_positions() -> &'static [u8];
+
+    /// Sum of a histogram's counts over the classes that `is_undef_as_child_at`
+    /// rejects at `pos`. Zero means the filter would reject nothing; the
+    /// caller can skip mask construction entirely. Default: iterate every
+    /// class byte via `is_undef_as_child_at`. Impls can override for a
+    /// constant-time variant if their filter set is small.
+    fn undef_count_in_histogram(pos: u8, histogram: &[u64; NUM_FORM_CLASSES]) -> u64 {
+        (0..NUM_FORM_CLASSES as u8)
+            .filter(|&c| Self::is_undef_as_child_at(pos, c))
+            .map(|c| histogram[c as usize])
+            .sum()
+    }
+}
+
+/// EML's frontier hook. `eml(x, y) = exp(x) - ln(y)`:
+///   pos 0 (x): `exp(x)` is Undef only on Undef inputs, which never
+///              appear as retained forms in `R_k` by construction.
+///              No form class filters out.
+///   pos 1 (y): `ln(y)` is Undef only on NegInf and on strictly
+///              negative rationals. `ln(Zero)` → NegInf (NOT Undef)
+///              per rule `ln_zero`; the outer Sub then rewrites
+///              `Sub(Exp(x), NegInf)` → PosInf via `sub_x_neginf`,
+///              which is a valid non-Undef form. Including Zero in
+///              the rejected set was a bug — it dropped the
+///              PosInf-rooted forms reached via eml(_, Zero). The
+///              filter-invariance test at `tests/frontier_filter_invariance.rs`
+///              is specifically designed to catch this class of
+///              regression.
+///
+/// The filter is a pure function of the pre-computed form_class byte —
+/// no additional pool walks at filter time.
+pub struct EmlFrontierHooks;
+
+impl BasisFrontierHooks for EmlFrontierHooks {
+    const ARITY: u8 = 2;
+
+    fn is_undef_as_child_at(pos: u8, form_class: u8) -> bool {
+        if pos != 1 {
+            return false;
+        }
+        // Only NegInf and strictly-negative Rat trip Ln to Undef.
+        // Zero maps to NegInf (propagates to PosInf outer), so it's
+        // NOT in this set — see doc comment above.
+        matches!(form_class, FORM_CLASS_NEGINF | FORM_CLASS_NEG_RAT)
+    }
+
+    fn filter_positions() -> &'static [u8] {
+        &[1]
+    }
+
+    /// Constant-time specialization: for EML, pos=1 rejects exactly
+    /// two classes (NegInf, NegRat). The default impl would iterate
+    /// every class and branch; this direct sum is O(1).
+    fn undef_count_in_histogram(pos: u8, histogram: &[u64; NUM_FORM_CLASSES]) -> u64 {
+        if pos != 1 {
+            return 0;
+        }
+        histogram[FORM_CLASS_NEGINF as usize] + histogram[FORM_CLASS_NEG_RAT as usize]
+    }
+}
+
+/// Apply a basis's filter to a `FrontierLevel`, producing a Boolean
+/// keep-mask parallel to the level's forms. `keep[i]` is true iff form
+/// `i` is safe to use as the `pos`-th child.
+///
+/// Exposed primarily for tests. Hot-path callers should prefer
+/// [`pack_filtered_level_fused`], which fuses mask construction with
+/// arena packing and avoids the intermediate 1-bit-per-form `Vec<bool>`
+/// (at K=19 that vector would be ~1 GB).
+pub fn compute_filter_mask<H: BasisFrontierHooks>(level: &FrontierLevel, pos: u8) -> Vec<bool> {
+    level
+        .form_classes
+        .iter()
+        .map(|&c| !H::is_undef_as_child_at(pos, c))
+        .collect()
+}
+
+/// Given a keep-mask, return the packed witness arena containing only
+/// the retained rows plus a mapping from packed-index back to the
+/// original level-index. Exposed for tests; prefer
+/// [`pack_filtered_level_fused`] in hot paths.
+pub fn pack_filtered_level(level: &FrontierLevel, keep: &[bool]) -> (Vec<u8>, Vec<u32>) {
+    assert_eq!(level.num_forms(), keep.len());
+    let stride = level.stride as usize;
+    let kept: Vec<u32> = keep
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &k)| if k { Some(i as u32) } else { None })
+        .collect();
+    let mut arena = Vec::with_capacity(kept.len() * stride);
+    for &i in &kept {
+        let off = i as usize * stride;
+        arena.extend_from_slice(&level.arena[off..off + stride]);
+    }
+    (arena, kept)
+}
+
+/// Fused mask + pack — walks `level.form_classes` once, directly
+/// emitting the packed arena without an intermediate `Vec<bool>` keep
+/// mask. Returns `(packed_arena, num_kept, num_skipped)`.
+///
+/// The caller short-circuits the call entirely when the layer's
+/// histogram reports zero Undef-producing forms at `pos` via
+/// [`BasisFrontierHooks::undef_count_in_histogram`]; this function
+/// still runs safely in that case (num_skipped == 0, packed is a
+/// byte-for-byte copy of `level.arena`) but the skip saves ~one pass
+/// over `form_classes` at K=19's 10⁹ entries.
+pub fn pack_filtered_level_fused<H: BasisFrontierHooks>(
+    level: &FrontierLevel,
+    pos: u8,
+) -> (Vec<u8>, u64, u64) {
+    let stride = level.stride as usize;
+    let classes = &level.form_classes;
+    // Upper-bound the packed arena at the unfiltered size to skip
+    // reallocation. Over-allocation is shrunk at end via `shrink_to_fit`
+    // only if skips > 0.
+    let mut arena = Vec::with_capacity(classes.len() * stride);
+    let mut num_kept: u64 = 0;
+    let mut num_skipped: u64 = 0;
+    for (i, &c) in classes.iter().enumerate() {
+        if H::is_undef_as_child_at(pos, c) {
+            num_skipped += 1;
+            continue;
+        }
+        let off = i * stride;
+        arena.extend_from_slice(&level.arena[off..off + stride]);
+        num_kept += 1;
+    }
+    // Only shrink when the excess is material. At K=19 with ~5%
+    // skips, `shrink_to_fit` would memcpy ~950 MB for a ~50 MB
+    // "savings" on a buffer that's consumed by `memcpy_stod` and
+    // dropped seconds later. The 50% threshold avoids that copy in
+    // the common case; at >50% skip, the copy is a net win because
+    // the buffer is about to be uploaded over PCIe.
+    if num_skipped > 0 && num_kept > 0 && num_skipped > num_kept {
+        arena.shrink_to_fit();
+    }
+    (arena, num_kept, num_skipped)
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+
+    #[test]
+    fn eml_hook_rejects_negative_right() {
+        // Rejects NegInf and negative rationals (ln gives Undef).
+        assert!(EmlFrontierHooks::is_undef_as_child_at(1, FORM_CLASS_NEGINF));
+        assert!(EmlFrontierHooks::is_undef_as_child_at(
+            1,
+            FORM_CLASS_NEG_RAT
+        ));
+        // NOT Zero: ln(Zero) → NegInf, Sub(Exp(x), NegInf) → PosInf.
+        // Including Zero would drop valid PosInf-rooted forms.
+        assert!(!EmlFrontierHooks::is_undef_as_child_at(1, FORM_CLASS_ZERO));
+        assert!(!EmlFrontierHooks::is_undef_as_child_at(
+            1,
+            FORM_CLASS_POS_RAT
+        ));
+        assert!(!EmlFrontierHooks::is_undef_as_child_at(
+            1,
+            FORM_CLASS_POSINF
+        ));
+        assert!(!EmlFrontierHooks::is_undef_as_child_at(
+            1,
+            FORM_CLASS_COMPOUND
+        ));
+    }
+
+    #[test]
+    fn eml_hook_never_rejects_left() {
+        for c in 0..NUM_FORM_CLASSES as u8 {
+            assert!(!EmlFrontierHooks::is_undef_as_child_at(0, c));
+        }
+    }
+
+    #[test]
+    fn eml_filter_positions_is_right_only() {
+        assert_eq!(EmlFrontierHooks::filter_positions(), &[1]);
+    }
+
+    #[test]
+    fn eml_histogram_short_circuit() {
+        // If the histogram shows zero NegInf/NegRat (Zero does NOT
+        // filter — see doc comment on EmlFrontierHooks), the hook's
+        // undef_count_in_histogram returns 0 and the main pipeline
+        // skips mask construction.
+        let empty_hist: [u64; NUM_FORM_CLASSES] = [100, 50, 10, 0, 0, 0];
+        assert_eq!(
+            EmlFrontierHooks::undef_count_in_histogram(1, &empty_hist),
+            0,
+            "Zero-bucket count should not trigger the filter"
+        );
+        // With NegInf + NegRat, the count matches (Zero's 5 is NOT added).
+        let hist: [u64; NUM_FORM_CLASSES] = [100, 50, 5, 7, 3, 0];
+        assert_eq!(
+            EmlFrontierHooks::undef_count_in_histogram(1, &hist),
+            7 + 3,
+            "Only NegInf + NegRat buckets contribute"
+        );
+        // At pos 0, always zero — EML's left child never filters.
+        assert_eq!(EmlFrontierHooks::undef_count_in_histogram(0, &hist), 0);
+    }
+
+    #[test]
+    fn pack_filtered_level_fused_matches_separate() {
+        // Fused path must produce byte-identical output to the
+        // mask + pack path.
+        let level = FrontierLevel {
+            arena: vec![10, 11, 12, 20, 21, 22, 30, 31, 32, 40, 41, 42],
+            stride: 3,
+            fps: vec![100, 200, 300, 400],
+            form_classes: vec![
+                FORM_CLASS_POS_RAT,  // keep
+                FORM_CLASS_NEG_RAT,  // drop
+                FORM_CLASS_NEGINF,   // drop
+                FORM_CLASS_COMPOUND, // keep
+            ],
+        };
+        let mask = compute_filter_mask::<EmlFrontierHooks>(&level, 1);
+        let (sep_packed, sep_kept_idx) = pack_filtered_level(&level, &mask);
+        let (fused_packed, fused_kept, fused_skip) =
+            pack_filtered_level_fused::<EmlFrontierHooks>(&level, 1);
+        assert_eq!(sep_packed, fused_packed);
+        assert_eq!(sep_kept_idx.len() as u64, fused_kept);
+        assert_eq!((level.num_forms() - sep_kept_idx.len()) as u64, fused_skip);
+    }
+
+    #[test]
+    fn seed_from_leaves_classified_basis_neutral() {
+        // Explicit classification per leaf — the caller knows its
+        // basis's leaf alphabet. Proves the basis-neutral entry
+        // point stores fps + classes in matching order after
+        // fp-sort.
+        let mut index = FrontierIndex::default();
+        let classified = vec![
+            (LEAF_VAR0, 0x55u128, FORM_CLASS_COMPOUND),
+            (LEAF_ONE, 0x10u128, FORM_CLASS_POS_RAT),
+            (LEAF_NEGINF, 0x99u128, FORM_CLASS_NEGINF),
+        ];
+        index.seed_from_leaves_classified(&classified);
+        let level = index.level(1).unwrap();
+        // Sorted ascending by fp.
+        assert_eq!(level.fps, vec![0x10, 0x55, 0x99]);
+        assert_eq!(
+            level.form_classes,
+            vec![FORM_CLASS_POS_RAT, FORM_CLASS_COMPOUND, FORM_CLASS_NEGINF]
+        );
+        assert_eq!(level.arena, vec![LEAF_ONE, LEAF_VAR0, LEAF_NEGINF]);
+    }
+
+    #[test]
+    fn pack_filtered_level_preserves_witnesses() {
+        // Use NEG_RAT as the filtered class — Zero is no longer
+        // filtered since `eml(_, Zero) → PosInf` is a valid form.
+        let level = FrontierLevel {
+            arena: vec![10, 11, 12, 20, 21, 22, 30, 31, 32],
+            stride: 3,
+            fps: vec![100, 200, 300],
+            form_classes: vec![
+                FORM_CLASS_POS_RAT,  // keep
+                FORM_CLASS_NEG_RAT,  // drop (Ln(neg) → Undef)
+                FORM_CLASS_COMPOUND, // keep
+            ],
+        };
+        let keep = compute_filter_mask::<EmlFrontierHooks>(&level, 1);
+        assert_eq!(keep, vec![true, false, true]);
+        let (packed, kept_idx) = pack_filtered_level(&level, &keep);
+        assert_eq!(packed, vec![10, 11, 12, 30, 31, 32]);
+        assert_eq!(kept_idx, vec![0, 2]);
+    }
 }
 
 #[cfg(test)]

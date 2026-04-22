@@ -14,6 +14,12 @@ struct EmlSearchBasis {
     using runtime    = backend::gpu::eml::EmlRuntime;
     using state_type = typename runtime::state_type;
     using expr_type  = typename runtime::expr_type;
+    /// Tag the generic runtime layer (BasisTraits, classify_form)
+    /// keys on. Declared here so kernels parameterized on `Basis`
+    /// can reach it via `Basis::tag` rather than naming `eml_tag`
+    /// directly. A TT search basis would set
+    /// `using tag = backend::gpu::tt::tt_tag;`.
+    using tag        = backend::gpu::eml::eml_tag;
 
     // Arity of the search-basis operator. EML's `eml(x, y)` is binary,
     // so children arrive in an `expr_type[2]`. Future ternary bases (TT)

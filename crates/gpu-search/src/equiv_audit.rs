@@ -676,6 +676,7 @@ mod tests {
             arena: vec![0u8; (DEFAULT_AUDIT_SIZE_LIMIT as usize + 1) * 3],
             stride: 3,
             fps: vec![0u128; DEFAULT_AUDIT_SIZE_LIMIT as usize + 1],
+            form_classes: vec![0u8; DEFAULT_AUDIT_SIZE_LIMIT as usize + 1],
         };
         let cfg = AuditConfig::default();
         let result = audit_layer_with(5, &fake, "", &cfg);
@@ -697,6 +698,7 @@ mod tests {
             arena: Vec::new(),
             stride: 0,
             fps: Vec::new(),
+            form_classes: Vec::new(),
         };
         let cfg = AuditConfig {
             max_forms: 100,

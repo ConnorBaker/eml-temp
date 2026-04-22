@@ -28,8 +28,9 @@ namespace backend::gpu {
 // Dual-channel 128-bit FNV-1a. Two independent hashes computed with
 // different init/prime pairs produce an effective 128-bit
 // fingerprint when concatenated. Collision probability at N forms
-// is ~N² / 2¹²⁹ — at K=19 with 10⁹ forms that's ~5 × 10⁻¹², vs
-// ~2.7% for single 64-bit FNV.
+// is ~N² / 2¹²⁹ — at K=19 with 10⁹ forms that's ~1.5 × 10⁻²¹
+// (at K=21 with 10¹⁰ forms, ~1.5 × 10⁻¹⁹), vs ~2.7% for single
+// 64-bit FNV at 10⁹ forms.
 //
 // Deterministic across threads — the whole point is that two
 // threads producing the same canonical form must produce the same

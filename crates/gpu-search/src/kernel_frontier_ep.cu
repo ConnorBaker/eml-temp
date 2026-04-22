@@ -23,10 +23,12 @@ extern "C" __global__ void frontier_join_kernel_binary(
     uint64_t*      fingerprints_lo_out,
     uint64_t*      fingerprints_hi_out,
     uint8_t*       valid_out,
+    uint8_t*       form_class_out,
     uint32_t*      overflow_count
 ) {
     frontier_join_kernel_impl<EmlSearchBasis>(
         witnesses_a, witness_len_a, num_a,
         witnesses_b, witness_len_b, num_b,
-        fingerprints_lo_out, fingerprints_hi_out, valid_out, overflow_count);
+        fingerprints_lo_out, fingerprints_hi_out,
+        valid_out, form_class_out, overflow_count);
 }
