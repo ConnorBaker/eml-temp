@@ -1,0 +1,17 @@
+[package]
+name = "trie-analysis"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "trie_analysis"
+path = "src/lib.rs"
+
+[[bin]]
+name = "trie-analysis"
+path = "src/main.rs"
+
+[dependencies]
+rustc-hash = "2"
+clap = { workspace = true }
+anyhow = { workspace = true }

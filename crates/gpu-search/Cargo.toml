@@ -19,3 +19,6 @@ rayon = { workspace = true }
 
 [dev-dependencies]
 egglog = { workspace = true }
+trie-analysis = { path = "tools/trie_analysis" }
+rustc-hash = "2"
+anyhow = { workspace = true }

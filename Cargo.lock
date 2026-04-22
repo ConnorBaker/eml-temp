@@ -500,11 +500,13 @@ dependencies = [
 name = "gpu-search"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "cudarc",
  "egglog",
  "expr-dag",
  "rayon",
  "rustc-hash",
+ "trie-analysis",
 ]
 
 [[package]]
@@ -1079,6 +1081,15 @@ dependencies = [
  "gungraun",
  "mimalloc",
  "rayon",
+]
+
+[[package]]
+name = "trie-analysis"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rustc-hash",
 ]
 
 [[package]]
