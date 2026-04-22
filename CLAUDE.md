@@ -475,3 +475,107 @@ symbolic constructors. Most EML lowering uses this layer.
 | x/y | 17 | 105 | 17 |
 
 NegInf as terminal gives K=5 for neg/inv. Expanded to pure {1,eml}: K=15.
+
+## Research briefs (`docs/research/`)
+
+Four long-form briefs cover how to push the frontier-DP driver past
+K=17 where the canonical-form registry, witness arena, and kernel
+output collectively exceed the target host's 94 GB RAM:
+
+- `streaming_frontier.md` — range-partitioned external merge sort
+  (Candidate A) + alternatives (UVM, sparse-indexing, LSM-SSTables)
+- `smaller_fingerprints.md` — Scheme A (64-bit fp + witness recheck)
+  as the storage-reduction primary path
+- `radix_partitioning.md` — P=256 partitioning by `fp_hi >> 56`,
+  scatter kernel, per-partition streaming
+- `witness_arena_streaming.md` — compression + bit-packing +
+  shared-suffix trie alternatives for the witness bytecode arena
+
+Each brief has a §Measurement plan / §Experiments section with
+experiments (E1-E6 style) + explicit acceptance criteria.
+
+### `STATUS.md` — the index of pending work
+
+**`docs/research/STATUS.md` is the source of truth for "what's
+pending"** across the four briefs. It consolidates:
+
+1. Known bugs (shipping code that compiles but is known-broken,
+   with file pointers + test gate + fix-effort estimate)
+2. Pending measurements grouped by blocker (hardware /
+   implementation / design / quick-wins)
+3. Per-doc status tables keyed on experiment ID
+   (MEASURED / BLOCKED / PENDING + the specific blocker)
+4. A "done milestone" section listing the ~4 criteria that
+   together close the major pending work
+
+**Always consult STATUS.md before starting research-brief work.**
+It tells you what's already measured, what's blocked, and what
+quick wins are available.
+
+### Bookkeeping rules
+
+When working on any research-brief experiment, update the relevant
+files in this order:
+
+1. **Run the measurement / land the fix.** Commit the code,
+   harness, or data.
+2. **Add a `#### MEASURED — YYYY-MM-DD, <hardware>` block**
+   under the matching §Experiment section in the relevant brief.
+   Include: measured values, acceptance-criteria verdict,
+   implications for upstream sections, and bench file location
+   for reproduction. Don't retroactively edit the original
+   "**Setup.**" / "**Acceptance criteria.**" paragraphs — they
+   are the hypothesis of record.
+3. **Flip the corresponding row in `STATUS.md` §3** from
+   BLOCKED/PENDING to MEASURED. If the measurement resolves a
+   blocker, also remove that blocker from §2.
+4. **If the measurement unblocks other experiments**, update
+   STATUS.md §2 to reflect the new dependency graph. Example:
+   fixing the Scheme A pool-mirror recheck (bug #1) unblocks
+   Exp 2, Exp 3, and 6.E simultaneously — edit all four rows.
+5. **If the measurement contradicts a brief's Recommendation**,
+   add a `SUPERSEDED by §N MEASURED on YYYY-MM-DD` banner at
+   the top of the affected Recommendation section. Don't
+   silently rewrite the Recommendation — the contradiction
+   itself is historical signal.
+6. **If you find a new bug** (shipping code that compiles but
+   misbehaves), add a row to STATUS.md §1 with file pointer +
+   test gate + fix effort. Prefer gating with `#[should_panic]`
+   or `#[ignore]` + explanatory doc comment over letting the
+   bug rot silently.
+7. **Do NOT add numbers to a brief without a `MEASURED` label.**
+   Projections must carry `(UNMEASURED)` or `(projection, X×)`.
+   Mixing measured + projected values in the same table without
+   labels caused most of the doc churn in earlier sessions.
+
+### Cross-doc consistency anchors
+
+These values are cross-referenced across the four briefs; when
+any of them gets re-measured or superseded, propagate the change
+everywhere:
+
+- `|R_17| = 9.14×10⁷` (measured 2026-04-22) — the only `|R_k|`
+  specific value that should appear in any brief. Do NOT cite
+  `|R_k|` for k ∈ {7, 9, 11, 13, 15}; earlier drafts did and the
+  numbers turned out to be wrong.
+- u128 rayon sort throughput: `4.42 GB/s` on the target i9-13900K + DDR5
+- u128 FNV-1a birthday-collision rate: `~1.5×10⁻²¹` at K=19
+  (`N²/2¹²⁹`, where the formula is the standard birthday bound,
+  NOT `N²/2¹³⁰` which earlier drafts used)
+- Expected 64-bit collision pairs (Scheme A): `~0.03` K=19 /
+  `~2.7` K=21 / `~270` K=23 — also from the standard birthday
+  bound. Earlier drafts mis-applied `N²/2⁶⁵` as a per-form hit
+  rate; it's a total-pair count across the run
+- Host RAM budget: 94 GB (not 128 GB; the target host has less
+  headroom than early projections assumed)
+- Partition count: `P = 256` for K ≥ 19
+- Kernel output width: `18 B/pair` (fp_lo + fp_hi + valid +
+  form_class)
+- Witness arena zstd-3 compression ratio: `3.24×` (measured;
+  near entropy knee for the 5-symbol alphabet)
+- Subtree-sharing density at K=13/15/17: `100.00% EXACT` (per
+  frontier construction, not a statistical claim)
+
+When a new measurement invalidates one of these anchors, update
+all four briefs + STATUS.md + this CLAUDE.md section in the same
+commit. The anchor list is small enough to keep in sync by hand.
