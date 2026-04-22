@@ -16,6 +16,7 @@
 // when it lands, it reads properties_of<Prim>.
 
 #include <cstdint>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 
@@ -111,6 +112,26 @@ auto rat_arith_result(StateT* s, int v)
 // as a type-equality failure with the offending Prim+Other spelled out
 // in the compile trace.
 
+// Each primitive exposes `egglog_form` + `egglog_respects_overflow`
+// for the `EgglogGenerator` renderer:
+//   * `egglog_form` — the egg function name the rendered rule calls
+//     when this Compute primitive is the RHS. Names an egglog
+//     BigRat built-in (`+`, `-`, `*`, `neg`). The renderer wraps
+//     the call in the theory's `Rat` constructor: for
+//     `RatMul_(Ref<0>, Ref<1>)` with Rat-extracted payloads
+//     `?r0`/`?r1`, the emitted RHS is `(Rat (* ?r0 ?r1))`.
+//   * `egglog_respects_overflow` — does egglog's unbounded-rational
+//     arithmetic match the kernel's int8 clamp? The kernel returns
+//     Undef on |result| > 127; egglog's `BigRat` keeps going. For
+//     inputs in-range this is a non-issue; on overflow, egglog
+//     derives a value the kernel has collapsed to Undef — egg
+//     finds FEWER equivalences than the kernel, not more (kernel
+//     unifies everything with Undef; egg leaves distinct values
+//     distinct). Conservative classification: keep `false` so
+//     these rules land on `kernel-approximate` and the faithful
+//     bucket's missed-merge signal stays clean. Tightening to
+//     `true` requires bounding the rule's input rationals.
+
 template <class Rat> struct RatAdd_;
 template <class Rat> struct RatSub_;
 template <class Rat> struct RatMul_;
@@ -121,6 +142,8 @@ struct RatNeg_ {
     using rat_kind    = Rat;
     using input_kinds = std::tuple<Rat>;
     using output_kind = Rat;
+    static constexpr std::string_view egglog_form = "neg";
+    static constexpr bool egglog_respects_overflow = false;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a) {
@@ -134,6 +157,8 @@ struct RatAdd_ {
     using input_kinds  = std::tuple<Rat, Rat>;
     using output_kind  = Rat;
     using inverse_prim = RatNeg_<Rat>;
+    static constexpr std::string_view egglog_form = "+";
+    static constexpr bool egglog_respects_overflow = false;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a, ExprT b) {
@@ -147,6 +172,8 @@ struct RatSub_ {
     using rat_kind    = Rat;
     using input_kinds = std::tuple<Rat, Rat>;
     using output_kind = Rat;
+    static constexpr std::string_view egglog_form = "-";
+    static constexpr bool egglog_respects_overflow = false;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a, ExprT b) {
@@ -160,6 +187,8 @@ struct RatMul_ {
     using rat_kind    = Rat;
     using input_kinds = std::tuple<Rat, Rat>;
     using output_kind = Rat;
+    static constexpr std::string_view egglog_form = "*";
+    static constexpr bool egglog_respects_overflow = false;
     template <class StateT, class ExprT>
     [[nodiscard]] __forceinline__ __device__
     static ExprT apply(StateT* s, ExprT a, ExprT b) {

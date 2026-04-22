@@ -21,24 +21,58 @@
 // runtime contracts. Sharing kind STRUCTS via aliasing would make
 // a single `Mul` ambiguous between two theories' Pool layouts.
 
+#include <string_view>
+
 #include "../core.cuh"
 #include "../kind_traits.cuh"
 
 namespace syntax::tt {
 
-struct Undef  : NullaryKind<nonfinite_t> {};
-struct NegInf : NullaryKind<nonfinite_t> {};
-struct PosInf : NullaryKind<nonfinite_t> {};
-struct Var0   : NullaryKind<finite_t> {};
-struct Var1   : NullaryKind<finite_t> {};
-struct Var2   : NullaryKind<finite_t> {};
-struct Rat    : ValueKind<finite_t> {};
-struct Exp    : UnaryKind<finite_t> {};
-struct Ln     : UnaryKind<finite_t> {};
-struct Recip  : UnaryKind<finite_t> {};
-struct Sub    : BinaryKind<finite_t> {};
-struct Add    : BinaryKind<finite_t, commutative_t> {};
-struct Mul    : BinaryKind<finite_t, commutative_t> {};
+// Kind tags carry an `egglog_name` member so the `EgglogGenerator`
+// renderer can emit rule patterns without naming per-basis strings.
+// TT shares EML's kind names for the overlapping kinds (Mul, Ln, …)
+// — their semantics match and the emitted `.egg` uses the same
+// constructor names — and adds a name for `Var2`.
+
+struct Undef  : NullaryKind<nonfinite_t> {
+    static constexpr std::string_view egglog_name = "Undef";
+};
+struct NegInf : NullaryKind<nonfinite_t> {
+    static constexpr std::string_view egglog_name = "NegInf";
+};
+struct PosInf : NullaryKind<nonfinite_t> {
+    static constexpr std::string_view egglog_name = "PosInf";
+};
+struct Var0   : NullaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Var0";
+};
+struct Var1   : NullaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Var1";
+};
+struct Var2   : NullaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Var2";
+};
+struct Rat    : ValueKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Rat";
+};
+struct Exp    : UnaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Exp";
+};
+struct Ln     : UnaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Ln";
+};
+struct Recip  : UnaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Recip";
+};
+struct Sub    : BinaryKind<finite_t> {
+    static constexpr std::string_view egglog_name = "Sub";
+};
+struct Add    : BinaryKind<finite_t, commutative_t> {
+    static constexpr std::string_view egglog_name = "Add";
+};
+struct Mul    : BinaryKind<finite_t, commutative_t> {
+    static constexpr std::string_view egglog_name = "Mul";
+};
 
 using Kinds = std::tuple<Undef, NegInf, PosInf, Var0, Var1, Var2,
                          Rat, Exp, Ln, Recip, Sub, Add, Mul>;

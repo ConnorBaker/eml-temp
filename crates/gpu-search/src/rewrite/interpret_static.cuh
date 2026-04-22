@@ -44,21 +44,32 @@ struct InterpretForStatic<Renderer, Theory, Terminal<Op>> {
 };
 
 // Scoped / Guarded: render the wrapper plus the inner walk.
+//
+// Sequencing is explicit (statement-at-a-time) so renderers that
+// track state across `render_scoped_open` / `render_scoped_close`
+// (e.g. EgglogRuleRenderer's thread-local scope stack) observe
+// open-before-inner-before-close. An earlier `a + b + c` form
+// left argument order unspecified, so a compiler that evaluated
+// the trailing `close` call before `open` would corrupt the
+// state — a real miscompile surface on g++/clang for calls with
+// side effects in the `+` operands.
 template <class Renderer, class Theory, class D, class Inner>
 struct InterpretForStatic<Renderer, Theory, Scoped<D, Inner>> {
     static std::string run() {
-        return Renderer::template render_scoped_open<D>()
-             + InterpretForStatic<Renderer, Theory, Inner>::run()
-             + Renderer::template render_scoped_close<D>();
+        std::string out = Renderer::template render_scoped_open<D>();
+        out += InterpretForStatic<Renderer, Theory, Inner>::run();
+        out += Renderer::template render_scoped_close<D>();
+        return out;
     }
 };
 
 template <class Renderer, class Theory, class G, class Inner>
 struct InterpretForStatic<Renderer, Theory, Guarded<G, Inner>> {
     static std::string run() {
-        return Renderer::template render_guarded_open<G>()
-             + InterpretForStatic<Renderer, Theory, Inner>::run()
-             + Renderer::template render_guarded_close<G>();
+        std::string out = Renderer::template render_guarded_open<G>();
+        out += InterpretForStatic<Renderer, Theory, Inner>::run();
+        out += Renderer::template render_guarded_close<G>();
+        return out;
     }
 };
 

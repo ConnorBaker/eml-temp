@@ -4,6 +4,7 @@
 // Each domain declares a `tag` and a constexpr `covers<Arity, Kinds>` that
 // decides applicability given an (Arity, ChildKinds) tuple.
 
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 
@@ -22,10 +23,16 @@ template <class T, class Tuple>
 inline constexpr bool contains_v = contains<T, Tuple>::value;
 }  // namespace detail
 
+// Egglog-renderer annotations mirror theory::eml::domain. See
+// theory/eml/domains.cuh for the semantics of each field.
+
 struct HasUndef {
     using tag = HasUndef;
     template <class Arity, class Kinds>
     static constexpr bool covers = detail::contains_v<syntax::tt::Undef, Kinds>;
+    static constexpr bool egglog_decidable_from_kinds = true;
+    static constexpr std::string_view egglog_predicate = "has-undef";
+    static constexpr bool egglog_is_conjunction = false;
 };
 
 struct FiniteDomain {
@@ -35,6 +42,9 @@ struct FiniteDomain {
         !detail::contains_v<syntax::tt::NegInf, Kinds> &&
         !detail::contains_v<syntax::tt::PosInf, Kinds> &&
         !detail::contains_v<syntax::tt::Undef,  Kinds>;
+    static constexpr bool egglog_decidable_from_kinds = true;
+    static constexpr std::string_view egglog_predicate = "finite-kind";
+    static constexpr bool egglog_is_conjunction = true;
 };
 
 struct HasOneInfinite {
@@ -43,6 +53,9 @@ struct HasOneInfinite {
     static constexpr bool covers =
         detail::contains_v<syntax::tt::NegInf, Kinds> ||
         detail::contains_v<syntax::tt::PosInf, Kinds>;
+    static constexpr bool egglog_decidable_from_kinds = true;
+    static constexpr std::string_view egglog_predicate = "has-one-infinite";
+    static constexpr bool egglog_is_conjunction = false;
 };
 
 }  // namespace theory::tt::domain

@@ -18,3 +18,4 @@ rustc-hash = "2"
 rayon = { workspace = true }
 
 [dev-dependencies]
+egglog = { workspace = true }

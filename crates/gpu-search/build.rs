@@ -1,3 +1,48 @@
+/// Parse the `#define FORM_CLASS_*` constants from
+/// `src/kernel_frontier.cuh` and check them against the hard-coded
+/// values the Rust side uses (`launch_frontier::FORM_CLASS_*`).
+/// Build fails if the two drift — catches the "change one side,
+/// forget the other" failure that would otherwise manifest as
+/// silent misclassification at runtime.
+///
+/// Kept in lockstep with `pub const FORM_CLASS_*` in
+/// `src/launch_frontier.rs`. The Rust side is the "source of truth"
+/// for the ordering convention; the C++ side must match.
+fn check_form_class_constants() {
+    let src = std::fs::read_to_string("src/kernel_frontier.cuh")
+        .expect("src/kernel_frontier.cuh not found");
+    // Canonical values — match the `pub const FORM_CLASS_*` in
+    // launch_frontier.rs. These are the Rust-side source of truth.
+    let expected: &[(&str, u8)] = &[
+        ("FORM_CLASS_COMPOUND", 0),
+        ("FORM_CLASS_POS_RAT", 1),
+        ("FORM_CLASS_ZERO", 2),
+        ("FORM_CLASS_NEG_RAT", 3),
+        ("FORM_CLASS_NEGINF", 4),
+        ("FORM_CLASS_POSINF", 5),
+    ];
+    for &(name, expected_val) in expected {
+        let needle = format!("#define {name} ");
+        let pos = src
+            .find(&needle)
+            .unwrap_or_else(|| panic!("{name} not defined in kernel_frontier.cuh"));
+        let after = &src[pos + needle.len()..];
+        let eol = after
+            .find(|c: char| c == '\n' || c == '/')
+            .unwrap_or(after.len());
+        let val_str = after[..eol].trim();
+        let val: u8 = val_str
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} value '{val_str}' is not a u8"));
+        assert_eq!(
+            val, expected_val,
+            "form-class constant drift: C++ has {name}={val}, Rust expects {expected_val}. \
+             Update either kernel_frontier.cuh or launch_frontier.rs so the two agree."
+        );
+    }
+    println!("cargo:rerun-if-changed=src/kernel_frontier.cuh");
+}
+
 /// Parse the count of types in `using library_primitives = std::tuple<...>;`
 /// from src/rewrite/computes.cuh. Used by the Rust-side test coverage
 /// manifest so adding a primitive to C++ without updating Rust fails
@@ -73,6 +118,10 @@ fn main() {
     let lib_prim_count = library_primitive_count();
     println!("cargo:rustc-env=LIBRARY_PRIMITIVE_COUNT={lib_prim_count}");
     println!("cargo:rerun-if-changed=src/rewrite/computes.cuh");
+
+    // Cross-check form-class constants between kernel_frontier.cuh and
+    // launch_frontier.rs. Fails the build if they drift.
+    check_form_class_constants();
 
     // Opt-in device-side rule tracing. Each fired declarative rule
     // printf's its Meta::name. Slow; for debugging only.

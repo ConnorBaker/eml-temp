@@ -501,6 +501,7 @@ name = "gpu-search"
 version = "0.1.0"
 dependencies = [
  "cudarc",
+ "egglog",
  "expr-dag",
  "rayon",
  "rustc-hash",

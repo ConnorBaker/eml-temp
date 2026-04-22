@@ -8,6 +8,7 @@
 #include "../../rewrite/interpret_static.cuh"
 #include "../../rewrite/plan.cuh"
 #include "../../rewrite/renderers.cuh"
+#include "../../rewrite/renderers_egglog.cuh"
 #include "../../rewrite/shape.cuh"
 #include "../../rewrite/algebra_laws.cuh"
 #include "../../backend/gpu/eml/handlers.cuh"
@@ -264,6 +265,31 @@ static_assert(std::is_same_v<
                   decltype(StaticCostProbe::run()),
                   std::string>,
               "CostReport InterpretForStatic::run must return std::string");
+
+// Egglog renderer probes (Implementation 1): the rule and fidelity
+// renderers are `InterpretForStatic` consumers that emit `.egg` text
+// and fidelity JSON respectively. These probes only prove they
+// compile for this theory — the actual `.egg` artifact is emitted by
+// a standalone host binary outside the kernel build.
+using StaticEgglogRuleProbe =
+    rewrite::InterpretForStatic<
+        rewrite::renderers::EgglogRuleRenderer,
+        EmlTheory,
+        EmlTheory::ProgramFor<syntax::eml::Mul>::type>;
+static_assert(std::is_same_v<
+                  decltype(StaticEgglogRuleProbe::run()),
+                  std::string>,
+              "EgglogRuleRenderer InterpretForStatic::run must return std::string");
+
+using StaticEgglogFidelityProbe =
+    rewrite::InterpretForStatic<
+        rewrite::renderers::EgglogFidelityRenderer,
+        EmlTheory,
+        EmlTheory::ProgramFor<syntax::eml::Mul>::type>;
+static_assert(std::is_same_v<
+                  decltype(StaticEgglogFidelityProbe::run()),
+                  std::string>,
+              "EgglogFidelityRenderer InterpretForStatic::run must return std::string");
 #endif
 
 // Plan-stack audit: HYLO_STACK_SIZE must accommodate the deepest plan
