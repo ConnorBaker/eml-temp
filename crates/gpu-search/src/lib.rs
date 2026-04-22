@@ -98,6 +98,8 @@ mod launch_pilot;
 mod launch_rewrite;
 pub mod launch_scatter;
 pub mod rule_tracing;
+#[cfg(feature = "scheme-a")]
+pub mod scheme_a;
 
 /// PTX kernel entry-point names. One source of truth shared by
 /// every launcher (`launch_*.rs`) and every profiler / tester that
@@ -113,6 +115,12 @@ pub mod kernels {
     pub const PILOT_UNARY: &str = "pilot_fingerprint_kernel_unary_batched";
     pub const PILOT_BINARY: &str = "pilot_fingerprint_kernel_binary_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
+    /// Scheme A 64-bit-fingerprint frontier kernel entry point. Only
+    /// present when the `scheme-a` feature is active; the kernel is
+    /// compiled from `src/kernel_scheme_a.cu` with `-DSCHEME_A` and
+    /// ships alongside the default 128-bit frontier PTX.
+    #[cfg(feature = "scheme-a")]
+    pub const FRONTIER_BINARY_SCHEME_A: &str = "frontier_join_kernel_binary_scheme_a";
 }
 
 pub use equiv_audit::{

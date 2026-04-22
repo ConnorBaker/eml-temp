@@ -62,6 +62,18 @@ struct Fp128 {
     uint64_t hi;
 };
 
+// Scheme A (64-bit fingerprint) — see
+// `docs/research/smaller_fingerprints.md` §2A. When this kernel TU is
+// compiled with `-DSCHEME_A` (via the `scheme-a` cargo feature and
+// `build.rs`), the kernel emits only the low FNV-1a channel and the
+// recheck path in `src/scheme_a/` picks up rare collisions on the host.
+// The hi channel struct and helpers stay in the header so downstream
+// tests that want to compare both paths in one test binary can reach
+// in via `fnv1a_hi_*`.
+#ifdef SCHEME_A
+using Fp64 = uint64_t;
+#endif
+
 // Structural 128-bit hash of `root`'s subtree. Walks the pool in
 // index order: every node's children (by pool index) were interned
 // earlier, so h[c1] / h[c2] are already populated by the time we
@@ -130,6 +142,55 @@ __device__ Fp128 pool_subtree_hash(const syntax::eml::Node* pool,
     }
     return h[root.idx()];
 }
+
+// ---------- Scheme A: single-channel 64-bit variant ----------
+//
+// `pool_subtree_hash_fp64` is bit-for-bit identical to the 128-bit
+// version above EXCEPT that only the `lo` channel is computed and
+// emitted. Commutative child sorting still runs — but over a u64 key
+// rather than a (hi, lo) pair — so two threads reaching the same
+// canonical form via different intern orders produce the same
+// fingerprint. Per `docs/research/smaller_fingerprints.md` §2A the
+// single-channel FNV's top-8-bit avalanche was measured indistinguishable
+// from the dual-channel at K=17 (max/min=1.011), so the commutative
+// sort stays sound at 64 bits.
+//
+// Memory: h[POOL_SIZE] = 1 KiB per thread (was 2 KiB) — the primary
+// kernel-side win of Scheme A beyond the host-side dedup speedups.
+#ifdef SCHEME_A
+__device__ Fp64 pool_subtree_hash_fp64(const syntax::eml::Node* pool,
+                                        uint8_t pool_size,
+                                        syntax::eml::Expr root) {
+    Fp64 h[POOL_SIZE];
+    for (uint8_t i = 0; i < pool_size; i++) {
+        syntax::eml::Node n = pool[i];
+        uint8_t d = n.disc();
+        uint64_t hash = fnv1a_lo_step(fnv1a_lo_init(), static_cast<uint64_t>(d));
+
+        if (d <= 4) {
+            // Nullary: disc alone identifies the kind uniquely.
+        } else if (d == 5) {
+            int8_t v = n.rat();
+            uint64_t vext = static_cast<uint64_t>(static_cast<int64_t>(v));
+            hash = fnv1a_lo_step(hash, vext);
+        } else if (d <= 8) {
+            hash = fnv1a_lo_step(hash, h[n.c1()]);
+        } else {
+            uint64_t a = h[n.c1()];
+            uint64_t b = h[n.c2()];
+            if (d >= 10) {
+                // Commutative: sort by the u64 hash. Single compare
+                // replaces the 128-bit (hi, lo) tuple compare.
+                if (a > b) { uint64_t t = a; a = b; b = t; }
+            }
+            hash = fnv1a_lo_step(hash, a);
+            hash = fnv1a_lo_step(hash, b);
+        }
+        h[i] = hash;
+    }
+    return h[root.idx()];
+}
+#endif  // SCHEME_A
 
 }  // namespace backend::gpu
 
