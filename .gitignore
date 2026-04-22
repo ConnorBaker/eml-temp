@@ -8,5 +8,9 @@
 *.so
 *.dylib
 
+# Standalone CUDA microbench binaries (built next to their .cu source)
+/crates/gpu-search/tools/misalign_bench/misalign_bench
+/crates/gpu-search/tools/uvm_bench/uvm_bench
+
 # macOS
 .DS_Store
