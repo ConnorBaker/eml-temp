@@ -1,5 +1,6 @@
 //! Rewrite tools — reduce and smoke using egglog directly.
 
+mod basis_design;
 mod reduce;
 mod smoke;
 mod survey;
@@ -69,6 +70,47 @@ enum Commands {
         #[arg(long, default_value = "sm_89")]
         gpu_arch: String,
     },
+    /// Verify a candidate basis covers a target-operation set via
+    /// egglog saturation. See `basis_design.rs` for details.
+    BasisDesign {
+        /// Base function (currently: "eml")
+        #[arg(long, default_value = "eml")]
+        base: String,
+        /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast. Ignored
+        /// when `--prefer-basis` is set (which constructs a
+        /// dedicated basis-preferring model).
+        #[arg(long, default_value = "uniform")]
+        cost: String,
+        /// Build a cost model that makes basis ops / basis leaves /
+        /// `Var` / `BigRat` cheap and everything else expensive.
+        /// Egglog's extractor then prefers all-basis extractions
+        /// whenever an e-class contains any — which is the
+        /// definition of "covers" the tool wants. Strongly
+        /// recommended for coverage checks; without it, the default
+        /// cost model's extraction can prefer a short non-basis
+        /// form over a long basis-only form in the SAME e-class,
+        /// misreporting "covered" bases as uncovered.
+        #[arg(long)]
+        prefer_basis: bool,
+        /// Rule files to load (in order). Defaults to EML's standard
+        /// trio: reduce_common.egg, reduce_herbie_safe.egg,
+        /// bases/eml/rules.egg.
+        #[arg(long, num_args = 1..)]
+        rules: Vec<String>,
+        /// JSON target list: `{"targets": [{"name": "exp", "defn": "(Exp (Var 0))"}, …]}`.
+        #[arg(long)]
+        targets: String,
+        /// Basis operators that may appear in a covering extraction.
+        /// Defaults to EML's search atom.
+        #[arg(long, num_args = 1.., default_values = ["EML"])]
+        basis_ops: Vec<String>,
+        /// Basis leaves that may appear in a covering extraction.
+        #[arg(long, num_args = 1.., default_values = ["One", "NegInf"])]
+        basis_leaves: Vec<String>,
+        /// Output path for the JSON report. Defaults to stdout.
+        #[arg(long)]
+        out: Option<String>,
+    },
 }
 
 pub fn run_egglog(program: &str) -> Result<(EGraph, Vec<String>)> {
@@ -104,5 +146,34 @@ fn main() -> Result<()> {
             out,
             gpu_arch,
         } => survey::cmd_survey(*target, out, gpu_arch),
+        Commands::BasisDesign {
+            base,
+            cost,
+            prefer_basis,
+            rules,
+            targets,
+            basis_ops,
+            basis_leaves,
+            out,
+        } => {
+            let base = resolve_base(base);
+            let cost_model = if *prefer_basis {
+                basis_design::prefer_basis_cost_model(basis_ops, basis_leaves)
+            } else {
+                expr_dag::cost::resolve_cost_model(cost).map_err(|e| anyhow::anyhow!(e))?
+            };
+            let targets_path = std::path::PathBuf::from(targets);
+            let out_path = out.as_ref().map(std::path::PathBuf::from);
+            let params = basis_design::BasisDesignParams {
+                base: base.as_ref(),
+                cost_model: &cost_model,
+                rule_files: rules,
+                targets_path: &targets_path,
+                basis_ops,
+                basis_leaves,
+                out_path: out_path.as_deref(),
+            };
+            basis_design::cmd_basis_design(&params)
+        }
     }
 }
