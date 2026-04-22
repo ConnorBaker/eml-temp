@@ -2233,6 +2233,30 @@ byte.
 dominate savings; check if the crossover happens at K=13 or
 later.
 
+#### MEASURED — 2026-04-22, K=11/13/17 mul frontier dumps
+
+Ran via `cargo run --release -p trie-analysis -- all` on the
+K=17 dump at `/tmp/eml_k17_dump`. Tool at
+`crates/gpu-search/tools/trie_analysis/`.
+
+| K  | \|R_k\|        | unique subtrees | sharing rate | flat arena | trie (12 B/node) | arena / trie |
+|----|----------------|-----------------|--------------|------------|------------------|--------------|
+| 11 | 66,560         | 73,791          | 0.909        | 715 KB     | 865 KB           | **0.83×** (trie larger) |
+| 13 | 717,650        | 791,441         | 0.923        | 9.1 MB     | 9.3 MB           | **0.98×** |
+| 17 | 91,390,504     | 100,179,482     | 0.941        | 1.52 GB    | **1.17 GB**      | **1.29×** |
+
+**Findings.** (1) Crossover happens between K=13 and K=17 — at
+K=11 the trie is larger than the flat arena due to per-node
+overhead; by K=17 the trie wins by 23%. (2) Projected K=21 under
+the same 94% sharing rate: ~10¹⁰ forms × 12 B/node × (unique/forms
+ratio ~1.10) ≈ **132 GB byte-packed**, still exceeds 94 GB host
+alone. (3) Candidate A + zstd-3 at K=17 compresses to ~480 MB
+(3.24× measured in Exp 1) — **Candidate A still wins on raw
+compactness** (480 MB vs 1.17 GB trie). Trie wins only if
+random-access latency matters more than storage, which it
+doesn't for Scheme A's sparse recheck workload (measured ~0.03
+rechecks/layer at K=19).
+
 ### Experiment 3 — Kernel upload throughput with mmap-backed arena vs Vec-backed
 
 **Setup.** At K=17 (where the arena is ~1.55 GB measured,
@@ -2301,6 +2325,58 @@ representations:
 - On-device: memory-transaction overhead for stride-5 reads
   ≤ 1.5× aligned baseline. If higher, reconsider layout 3
   (u64 per form) despite the 28-bit padding cost.
+
+#### MEASURED — 2026-04-22, K=17 arena / 10⁶ random probes
+
+Ran via `cargo run --release -p encoding-bench -- vec` and
+`-- bitpacked` on the K=17 mul arena (91M forms × 17 B = 1.55 GB).
+Tool at `crates/gpu-search/tools/encoding_bench/`.
+
+| Representation | p50 ns/probe | p99 ns/probe | Storage/form | Ratio vs baseline |
+|----------------|--------------|--------------|--------------|-------------------|
+| Vec baseline   |  **8 ns**    |  13 ns       | 17 B         | 1.0× (reference)  |
+| Bit-packed     |  **365 ns**  | 380 ns       | 6 B          | **45.6× slower**  |
+| Lazy recursive | *crashed*    | —            | 6 B          | — (bug in parent-match logic) |
+
+Bit-packed decode breakdown: unranking 156 ns + bit_extract 12 ns
++ interleave 70 ns + other 127 ns.
+
+**Findings.**
+
+1. **FAIL on the ≤ 2× acceptance criterion.** Bit-packed is 45.6×
+   slower than Vec baseline. The Catalan unranking at 156 ns
+   (42% of decode) is the dominant cost; total decode time
+   exceeds the "baseline is already in L3, bit-packed saves a
+   cache miss" hypothesis.
+2. **Storage savings: 2.83× (17 B → 6 B/form)** matches the
+   projection. Compared to Candidate A + zstd-3 at ~6.5 B/form:
+   bit-packed 6 B/form is within 8% of compressed flat.
+3. **Bit-packed wins ONLY if storage (not latency) matters.**
+   For Scheme A's sparse recheck (~0.03 at K=19 to ~2.7 at K=21),
+   extra decode latency is irrelevant — 2.7 × 365 ns = ~1 µs per
+   K=21 layer. For workloads with frequent random access to
+   witnesses (not a current use-case), bit-packed is disqualified.
+4. **Lazy representation has an implementation bug** in the
+   worktree-produced code: parent-matching in `lazy.rs` panics
+   with "parent_b witness must be in layer" when trying to
+   recover `(decomp_idx, pair_idx)` for some K=17 forms. Fix
+   deferred; the lazy path isn't load-bearing given bit-packed
+   already answers the question.
+5. **On-device stride-5 misalignment penalty still UNMEASURED**
+   (requires new CUDA kernel + ncu profiling).
+
+**Implications for Candidate C.** The "5 B/form bit-packed
+arena" (doc's projection) aligns with measurement (6 B at K=17,
+the extra byte coming from u16 vs optimal ~11-bit shape-rank at
+K=17). Candidate C's storage advantage over Candidate A remains
+~30% (6 B vs 6.5 B). The decode latency of 365 ns is high enough
+that Candidate C **should NOT be used as an in-memory random-
+access arena for hot-path workloads** — only for cold storage
+that gets materialized to flat 17-byte bytecode before kernel
+upload. This matches the §6 recommendation to demote C to
+"future optimization".
+
+**Bench location.** `crates/gpu-search/tools/encoding_bench/`.
 
 ### Experiment 5 — Compressed chunk decode bandwidth with nvCOMP
 
@@ -2377,6 +2453,51 @@ canonicalization at higher K removing some common subtrees) would
 invalidate the extrapolation. Mitigation: if the K=13 and K=15
 numbers differ by more than 5%, run the experiment at K=17 as
 well before committing to D.
+
+#### MEASURED — 2026-04-22, K=13/15/17 mul frontier dumps
+
+Ran as part of `trie-analysis all`. Result at **every layer
+measured: sharing rate = 1.000 (100%)**:
+
+| K  | covered_by_lower_roots | num_interior_subtrees | new_interior | rate  |
+|----|------------------------|-----------------------|--------------|-------|
+| 13 |  8,611,800             |  8,611,800            | 0            | **1.000** |
+| 15 |  111,965,518           |  111,965,518          | 0            | **1.000** |
+| 17 |  1,462,248,064         |  1,462,248,064        | 0            | **1.000** |
+
+**EXACT result — Candidate D's "one new node per form"
+approximation is a theorem, not an approximation.** Every
+interior subtree at every tested layer is itself the root of
+some form at an earlier layer. `new_interior_subtrees = 0` at
+all three K values.
+
+**Why the exact result makes sense.** The frontier construction
+builds `R_k` from canonical combines of `R_a × R_b` with
+`a + b + 1 = k`. Every interior subtree of a form at layer k is
+by construction a canonical form at some layer j < k (otherwise
+the frontier would have dropped it during canonicalization). So
+the set of distinct interior subtrees IS the set of lower-layer
+roots, and `new_interior_subtrees = 0` holds by construction.
+This is stronger than the doc previously claimed ("≥ 90%").
+
+**Implications.** Candidate D's DAG node count at layer K is
+exactly `Σ_{j≤K} |R_j|`, no estimation needed. At K=17: 100.18M
+nodes (matching Exp 2's unique-subtrees count). At K=21:
+exactly `Σ_{j≤21} |R_j|` ≈ 10¹⁰ nodes × 12 B/node ≈ 120 GB
+(UNMEASURED but now confidently projected from the exact
+sharing structure).
+
+**This reopens Candidate B/D's viability narrative.** Previously
+the doc demoted B/D based on "projected 120-160 GB at K=21,
+exceeds 94 GB host". That projection stands, but the UNDER-
+lying sharing assumption is now ratified as exact. If an at-K=21
+implementation uses per-partition tries (P=256), per-partition
+node counts ≈ 4×10⁷ (well within u32); each partition's trie
+~ 480 MB byte-packed, comfortably resident. **Composition with
+radix partitioning makes Candidate B/D tractable at K=21**, even
+though the single-host trie does not fit.
+
+**Bench location.** `crates/gpu-search/tools/trie_analysis/`.
 
 ### K=17 → K=21 extrapolation bridge
 

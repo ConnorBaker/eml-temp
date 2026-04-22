@@ -2137,6 +2137,49 @@ beats naive by the expected 10-100×; if warp-aggregated loses
 (unlikely, but possible if the warp-level primitives are
 mis-issued), fall back to CUB histogram.
 
+#### MEASURED — 2026-04-22, RTX 4090 / 10⁸ keys / P=256
+
+Ran via `cargo test --release -p gpu-search --test bench_scatter
+-- --ignored --nocapture`. Kernel in
+`crates/gpu-search/src/kernel_scatter_ep.cu`; launcher in
+`src/launch_scatter.rs`.
+
+| Strategy             | Wall (includes H→D + kernel + D→H) | Relative |
+|----------------------|------------------------------------|----------|
+| **CUB histogram**    | **782 ms**                         | **1.00×** (winner) |
+| Naive atomicAdd      | 1221 ms                            | 1.56×    |
+| Warp-aggregated      | 1765 ms                            | 2.26×    |
+
+Per-partition balance ratio (min/max counts): 1.009 across
+256 bins, consistent with E1's uniformity measurement.
+`overflow_count = 0` — bin capacity sized at 1.25× slack
+over Chernoff bound was sufficient.
+
+**Verdict — the doc's prediction is WRONG.** Warp-aggregated
+was projected to win; instead it's the SLOWEST, ~2.3× worse
+than CUB histogram. Possible causes (UNMEASURED — ncu profiling
+would pin):
+
+1. At P=256 with uniform distribution, most warps have 32
+   distinct partitions among their 32 threads → the warp-vote
+   primitive finds ~32 unique votes and still issues one
+   atomic per partition per warp (no aggregation win).
+2. Warp-level `__ballot_sync` + popcount overhead per partition
+   decision exceeds the saved atomics at these scales.
+
+Naive at 1.56× CUB is expected: L2-line contention for 10⁸
+atomics serializes but isn't catastrophic at P=256 (each
+line serves ~400K atomics over the full run).
+
+**Commit decision: switch the design's scatter primitive to
+CUB DeviceHistogram two-pass.** The `launch_scatter.rs`
+`ScatterStrategy::WarpAggregated` default should be changed
+to `CubHistogram` (TODO for the main agent). Engineering-
+wise, CUB histogram is also simpler — no warp-primitive
+correctness concerns, no per-partition tuning.
+
+**Bench location.** `crates/gpu-search/tests/bench_scatter.rs`.
+
 **E3: Fingerprint-registry compression ratio (K=11/13/15/17).**
 This doc's E3 covers **only** compression of the
 sorted-`u128`/`u64` fingerprint stream. The companion
@@ -2243,6 +2286,33 @@ the original total, (b) every emitted fp has
 (c) no valid fp is lost. Measure wall time; project to K=21
 at 10¹⁰ pairs. Expected: at 10⁷ pairs, ~2 ms kernel; at 10¹⁰
 pairs, ~2 s raw scatter (single data-point extrapolation).
+
+#### MEASURED — 2026-04-22, K=13 mul frontier dump
+
+Ran via `scatter_e5_k13_correctness` test. Loads 717,650 K=13
+fingerprints from `/tmp/eml_k17_dump/fps_u128_k13.bin`, runs the
+default strategy (WarpAggregated — pending update to CUB after
+E2 result), validates all three correctness invariants.
+
+| Metric                           | Result            |
+|----------------------------------|-------------------|
+| N (K=13 forms)                   | 717,650           |
+| Scatter wall-clock (warp-agg)    | **132.5 ms**      |
+| Per-partition counts sum         | 717,650 (PASS)    |
+| Every fp's partition assignment  | (a)+(b)+(c) PASS  |
+| Partition balance min/max        | 2650 / 2945 (1.111 ratio) |
+
+**Extrapolation to K=21.** K=21 ≈ 10¹⁰ pairs is 14,000× the K=13
+scale. Under CUB-histogram (E2 winner) at 782 ms for 10⁸ pairs,
+linear scaling gives **~78 s at K=21 for the scatter phase
+alone**. Under warp-aggregated (measured here at K=13) scaling
+would give ~2 s for K=21 — but this has been superseded by
+E2's CUB-is-actually-faster finding. The K=21 scatter is
+~78 s single-kernel-launch, but in the partitioned pipeline
+this is split across tiles (§5) so per-tile cost is
+~782 ms × (5×10⁸ / 10⁸) ≈ ~4 s per K=21 tile, tractable.
+
+**Bench location.** `crates/gpu-search/tests/bench_scatter.rs`.
 
 **E6: Rule-out experiment — Candidate A vs Candidate-Ext
 (Graefe external sort, streaming_frontier.md's Candidate E)

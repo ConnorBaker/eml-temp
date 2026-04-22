@@ -1830,6 +1830,65 @@ Wall time: K=7 runs are seconds each; K=17 runs under the
 existing pipeline are ~2 minutes; full experiment fits in an
 hour including implementation of the sub-test 1a override.
 
+#### MEASURED — 2026-04-22, `scheme-a` feature branch
+
+Ran via `cargo test --release -p gpu-search --features scheme-a
+-- --ignored --test-threads=1`. Feature branch + CPU recheck
+code landed in `src/scheme_a/`.
+
+| Sub-test                       | Result    | Notes |
+|--------------------------------|-----------|-------|
+| `scheme_a_set_identity_k7`     | **PASS**  | Collision-injection at K=7 correctly caught; both forms survive. |
+| `scheme_a_set_identity_k17`    | **FAIL**  | Scheme A's \|R_17\| = 92,077,525 vs 128-bit \|R_17\| = 91,390,504. Scheme A has **687,021 EXTRA forms**. |
+
+**Failure is informative — it reveals a design bug in the
+initial recheck implementation.** The worktree agent's recheck
+compares WITNESS BYTES on a probe-hit. This is sound for the
+"different witness bytes = different canonical form" direction,
+but FAILS the critical direction: different witnesses CAN
+canonicalize to the same form (that's the entire point of the
+frontier dedup). At K=17 the pipeline observed **2,022,702
+rechecks** (vastly above the ~0.03 birthday-expected count),
+consistent with the recheck firing on every legitimate 64-bit
+hash match, not just birthday collisions.
+
+Root cause: witness-byte recheck treats canonical-form
+collisions (common — every form has multiple witnesses) as
+"distinct forms", keeping both. Scheme A ends up retaining
+~687K duplicates at K=17 that 128-bit correctly dedupes. The
+687K / 92M = 0.75% duplicate-retention rate compounds with K.
+
+**Correct recheck design (TODO for next branch):** compare POOL
+bytes (the canonical form), not witness bytes. The recheck must
+rebuild the pool from each witness via the CPU mirror of
+`Basis::combine`, then memcmp pool bytes. This matches the 128-
+bit fingerprint's semantics (it hashes the canonical pool, not
+the witness).
+
+The worktree agent flagged this as TODO #1 in its commit body;
+the test suite caught it exactly as designed.
+
+**Scheme A wall-clock impact (MEASURED, under buggy recheck).**
+K=17 full layer: 15.1 s Scheme A vs 7.0 s 128-bit baseline.
+The 2× slowdown is dominated by dedup (13.3 s Scheme A vs 4.2 s
+128-bit) — likely because the recheck fires on every hash match
+and rebuilds witnesses unnecessarily. Under correct pool-mirror
+recheck the dedup cost should drop dramatically (measured
+aggregate-recheck budget at K=19 is ~500 ns total per §Aggregate
+recheck cost table), making Scheme A's storage win net-positive.
+
+**Verdict.** Scheme A's architecture is sound; the worktree
+implementation's witness-byte recheck shortcut is a correctness
+bug. Correct recheck requires a CPU pool evaluator (per-basis
+`combine` mirror). This is pending implementation. The K=7
+injection test confirms the recheck path is wired; the K=17
+comparison catches exactly the design gap that motivates the
+pool-mirror recheck.
+
+**Bench location.** `crates/gpu-search/tests/scheme_a_integration.rs`,
+`crates/gpu-search/src/scheme_a/recheck.rs` (the file with the
+byte-comparison bug).
+
 ### Experiment 2 — Recheck cost benchmark
 
 **Status: still UNMEASURED.** Reframed from a gating experiment
