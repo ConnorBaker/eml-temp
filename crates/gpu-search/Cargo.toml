@@ -10,6 +10,16 @@ edition = "2024"
 # counts. Enables the KERNEL_TRACE_RULES preprocessor define in the
 # kernel compile.
 rule-tracing = []
+# Scheme A: replace the 128-bit dual-channel FNV-1a fingerprint with a
+# single 64-bit channel + a CPU witness-recheck path. Detects the rare
+# 64-bit collisions (expected ~0.03 at K=19, ~2.7 at K=21 per
+# `docs/research/smaller_fingerprints.md` §2A) by re-evaluating the
+# candidate's witness bytes against the pre-existing witness and
+# comparing them bytewise. See `src/scheme_a/` for details and
+# `tests/scheme_a_integration.rs` for the set-identity verification
+# harness. When disabled (default) the crate compiles the 128-bit path
+# verbatim and no scheme-a machinery is linked in.
+scheme-a = []
 
 [dependencies]
 expr-dag = { path = "../dag" }

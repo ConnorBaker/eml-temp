@@ -1023,6 +1023,687 @@ pub fn run_frontier_search_with(
     })
 }
 
+// ============================================================
+// Scheme A — 64-bit fingerprint path
+// ============================================================
+//
+// Guarded on the `scheme-a` feature. Everything below mirrors the
+// 128-bit `run_frontier_search_with` structurally but (a) uses a
+// single-channel u64 fingerprint throughout and (b) invokes the
+// Scheme A CPU recheck on every `all_fps` probe hit, retaining
+// genuine collisions as distinct forms rather than dropping them.
+//
+// The two code paths coexist so the set-identity integration test
+// can run both on the same input and diff the retained `R_k`.
+
+#[cfg(feature = "scheme-a")]
+pub use scheme_a_impl::*;
+
+#[cfg(feature = "scheme-a")]
+mod scheme_a_impl {
+    use super::*;
+    use crate::scheme_a::recheck::{
+        RecheckOutcome, WitnessLocator, WitnessLocatorEntry, recheck_collision,
+    };
+    use crate::scheme_a::{SchemeAConfig, SchemeAFingerprint, default_binary_seeds_scheme_a};
+
+    /// Frontier level specialised to Scheme A's 64-bit fingerprint
+    /// space. Parallel to [`super::FrontierLevel`] modulo the fp
+    /// type; the witness arena + stride semantics are identical so
+    /// downstream tools that walk witnesses (e.g., the recheck)
+    /// don't need to branch on the path.
+    #[derive(Default)]
+    pub struct FrontierLevelSchemeA {
+        pub arena: Vec<u8>,
+        pub stride: u32,
+        pub fps: Vec<SchemeAFingerprint>,
+    }
+
+    impl FrontierLevelSchemeA {
+        pub fn num_forms(&self) -> usize {
+            self.fps.len()
+        }
+
+        pub fn witness(&self, i: usize) -> &[u8] {
+            let s = self.stride as usize;
+            &self.arena[i * s..i * s + s]
+        }
+    }
+
+    /// Scheme A frontier index. Parallel to [`super::FrontierIndex`]
+    /// but carrying both the 64-bit registry and a witness locator
+    /// (the latter maps each sorted-fp position back to its originating
+    /// `(layer_k, row_offset)` pair so the recheck can retrieve the
+    /// stored witness bytes).
+    pub struct FrontierIndexSchemeA {
+        pub all_fps: Vec<SchemeAFingerprint>,
+        pub all_fps_witness: WitnessLocator,
+        pub levels: std::collections::HashMap<u32, FrontierLevelSchemeA>,
+        merge_scratch: Vec<SchemeAFingerprint>,
+        merge_scratch_witness: Vec<WitnessLocatorEntry>,
+    }
+
+    impl Default for FrontierIndexSchemeA {
+        fn default() -> Self {
+            Self {
+                all_fps: Vec::new(),
+                all_fps_witness: WitnessLocator::new(),
+                levels: std::collections::HashMap::new(),
+                merge_scratch: Vec::new(),
+                merge_scratch_witness: Vec::new(),
+            }
+        }
+    }
+
+    impl FrontierIndexSchemeA {
+        pub fn seed_from_leaves(&mut self, leaves: &[(u8, SchemeAFingerprint)]) {
+            let mut entries: Vec<(SchemeAFingerprint, u8)> =
+                leaves.iter().map(|&(leaf, fp)| (fp, leaf)).collect();
+            entries.sort_unstable_by_key(|(fp, _)| *fp);
+            let arena: Vec<u8> = entries.iter().map(|(_, leaf)| *leaf).collect();
+            let fps: Vec<SchemeAFingerprint> = entries.iter().map(|(fp, _)| *fp).collect();
+            self.all_fps = fps.clone();
+            // Seed-layer locators: every leaf lives at layer 1 in
+            // row-offset position 0..N.
+            let locator_entries: Vec<WitnessLocatorEntry> = (0..entries.len() as u32)
+                .map(|row| WitnessLocatorEntry {
+                    layer_k: 1,
+                    row_offset: row,
+                })
+                .collect();
+            self.all_fps_witness = WitnessLocator::from_iter(locator_entries);
+            self.levels.insert(
+                1,
+                FrontierLevelSchemeA {
+                    arena,
+                    stride: 1,
+                    fps,
+                },
+            );
+        }
+
+        pub fn level(&self, k: u32) -> Option<&FrontierLevelSchemeA> {
+            self.levels.get(&k)
+        }
+
+        /// Retrieve a witness by locator. Returns `None` when the
+        /// locator points at a layer that no longer exists (layer
+        /// eviction is not currently implemented, so this is
+        /// defensive).
+        pub fn witness_at(&self, loc: WitnessLocatorEntry) -> Option<&[u8]> {
+            self.levels.get(&loc.layer_k).and_then(|lvl| {
+                let row = loc.row_offset as usize;
+                if row < lvl.num_forms() {
+                    Some(lvl.witness(row))
+                } else {
+                    None
+                }
+            })
+        }
+    }
+
+    /// Scheme A join-kernel output pool. Differs from the 128-bit
+    /// [`super::JoinOutputs`] in having a single fingerprint buffer
+    /// rather than a (lo, hi) pair — exactly the 50% output-memory
+    /// reduction Scheme A targets on the kernel side.
+    pub struct JoinOutputsSchemeA {
+        fp: Option<CudaSlice<u64>>,
+        valid: Option<CudaSlice<u8>>,
+        capacity: usize,
+    }
+
+    impl JoinOutputsSchemeA {
+        pub fn new() -> Self {
+            Self {
+                fp: None,
+                valid: None,
+                capacity: 0,
+            }
+        }
+
+        fn ensure_capacity(
+            &mut self,
+            stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+            needed: usize,
+        ) -> Result<(), String> {
+            if self.capacity >= needed && self.fp.is_some() {
+                return Ok(());
+            }
+            let new_fp = stream
+                .alloc_zeros::<u64>(needed)
+                .map_err(|e| format!("JoinOutputsSchemeA fp alloc: {e}"))?;
+            let new_valid = stream
+                .alloc_zeros::<u8>(needed)
+                .map_err(|e| format!("JoinOutputsSchemeA valid alloc: {e}"))?;
+            self.fp = Some(new_fp);
+            self.valid = Some(new_valid);
+            self.capacity = needed;
+            Ok(())
+        }
+    }
+
+    impl Default for JoinOutputsSchemeA {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// Scheme A workspace. Analogue of [`FrontierWorkspace`] with the
+    /// additional `SchemeAConfig` knob set (defaults to
+    /// recheck-enabled, trace-off — production-ready).
+    pub struct FrontierWorkspaceSchemeA {
+        pub outputs: JoinOutputsSchemeA,
+        pub config: SchemeAConfig,
+    }
+
+    impl Default for FrontierWorkspaceSchemeA {
+        fn default() -> Self {
+            Self {
+                outputs: JoinOutputsSchemeA::new(),
+                config: SchemeAConfig::default(),
+            }
+        }
+    }
+
+    /// Scheme A result structure. Parallel to
+    /// [`FrontierSearchResult`] but carries the 64-bit
+    /// [`FrontierIndexSchemeA`] instead of the 128-bit index.
+    pub struct FrontierSearchResultSchemeA {
+        pub per_level_sizes: Vec<(u32, u32)>,
+        pub per_layer_timing: Vec<LayerTiming>,
+        pub target_k: Option<u32>,
+        pub target_witness: Option<Vec<u8>>,
+        pub total_pairs: u64,
+        pub total_overflow: u64,
+        pub index: FrontierIndexSchemeA,
+        /// Total number of recheck invocations across the whole run.
+        /// Non-zero only when `config.trace_collisions == true`.
+        pub total_rechecks: u64,
+        /// Rechecks that decided to keep the candidate (i.e., genuine
+        /// 64-bit collisions between distinct forms).
+        pub total_kept_collisions: u64,
+    }
+
+    /// Default seeds for a Scheme A binary EML run — Var0/Var1/One/NegInf
+    /// under the 64-bit fp space.
+    pub fn default_binary_seeds_sa() -> Vec<(u8, SchemeAFingerprint)> {
+        default_binary_seeds_scheme_a()
+    }
+
+    /// Drive the frontier DP under Scheme A with a fresh workspace.
+    /// For single-shot callers this is all you need.
+    pub fn run_frontier_search_scheme_a(
+        seed_leaves: &[(u8, SchemeAFingerprint)],
+        target_fingerprint: Option<SchemeAFingerprint>,
+        max_k: u32,
+    ) -> Result<FrontierSearchResultSchemeA, String> {
+        let mut workspace = FrontierWorkspaceSchemeA::default();
+        run_frontier_search_scheme_a_with(seed_leaves, target_fingerprint, max_k, &mut workspace)
+    }
+
+    /// Drive the frontier DP up to `max_k` under Scheme A, reusing the
+    /// given workspace. Mirrors [`run_frontier_search_with`] — see
+    /// that function's doc for the dedup-phase semantics; the only
+    /// difference is the fingerprint width and the recheck step on
+    /// probe-hits.
+    pub fn run_frontier_search_scheme_a_with(
+        seed_leaves: &[(u8, SchemeAFingerprint)],
+        target_fingerprint: Option<SchemeAFingerprint>,
+        max_k: u32,
+        workspace: &mut FrontierWorkspaceSchemeA,
+    ) -> Result<FrontierSearchResultSchemeA, String> {
+        if max_k < 3 || max_k % 2 != 1 {
+            return Err(format!("max_k must be odd and ≥ 3, got {max_k}"));
+        }
+        let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
+
+        unsafe {
+            use cudarc::driver::sys::{CUlimit::CU_LIMIT_STACK_SIZE, cuCtxSetLimit};
+            let result = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 1536);
+            if result != cudarc::driver::sys::CUresult::CUDA_SUCCESS {
+                return Err(format!("set stack size failed: {result:?}"));
+            }
+        }
+
+        // Scheme A PTX — dedicated TU at src/kernel_scheme_a.cu.
+        let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_SCHEME_A") {
+            let src = std::fs::read_to_string(&path)
+                .map_err(|e| format!("KERNEL_PTX_SCHEME_A read: {e}"))?;
+            Ptx::from_src(src)
+        } else {
+            // The env var is set by build.rs when the feature is active.
+            let ptx_path = env!("GPU_SEARCH_KERNEL_SCHEME_A_PTX");
+            let src = std::fs::read_to_string(ptx_path)
+                .map_err(|e| format!("GPU_SEARCH_KERNEL_SCHEME_A_PTX read: {e}"))?;
+            Ptx::from_src(src)
+        };
+        let module = ctx.load_module(ptx).map_err(|e| format!("PTX load: {e}"))?;
+        let func = module
+            .load_function(crate::kernels::FRONTIER_BINARY_SCHEME_A)
+            .map_err(|e| {
+                format!(
+                    "{} not found: {e}",
+                    crate::kernels::FRONTIER_BINARY_SCHEME_A
+                )
+            })?;
+
+        let mut index = FrontierIndexSchemeA::default();
+        index.seed_from_leaves(seed_leaves);
+
+        let outputs = &mut workspace.outputs;
+        let config = workspace.config;
+
+        let mut per_level_sizes = vec![(1, seed_leaves.len() as u32)];
+        let mut per_layer_timing = Vec::new();
+        let mut target_k = None;
+        let mut target_witness: Option<Vec<u8>> = None;
+        let mut total_pairs = 0u64;
+        let mut total_overflow = 0u64;
+        let mut total_rechecks = 0u64;
+        let mut total_kept_collisions = 0u64;
+
+        if let Some(fp) = target_fingerprint {
+            if index.all_fps.binary_search(&fp).is_ok() {
+                target_k = Some(1);
+                for (leaf, leaf_fp) in seed_leaves {
+                    if *leaf_fp == fp {
+                        target_witness = Some(vec![*leaf]);
+                        break;
+                    }
+                }
+            }
+        }
+
+        for k in (3..=max_k).step_by(2) {
+            let layer_start = std::time::Instant::now();
+            let mut layer_pairs = 0u64;
+            let mut layer_overflow = 0u64;
+            let mut kernel_ms = 0u64;
+            let mut dedup_ms = 0u64;
+            let mut arena_ms = 0u64;
+
+            let mut decomps: Vec<(u32, u32)> = Vec::new();
+            let mut a = 1u32;
+            while 2 * a + 1 <= k {
+                let b = k - a - 1;
+                decomps.push((a, b));
+                if a != b {
+                    decomps.push((b, a));
+                }
+                a += 2;
+            }
+
+            struct DecompSrc<'a> {
+                witnesses_a: &'a [u8],
+                stride_a: usize,
+                witnesses_b: &'a [u8],
+                stride_b: usize,
+                num_b: u32,
+            }
+            let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
+
+            // (fp, decomp_idx, pair_idx) — mirrors 128-bit but u64 fp.
+            let mut candidates: Vec<(SchemeAFingerprint, u16, u32)> = Vec::new();
+
+            for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
+                let d_idx_u16: u16 = u16::try_from(d_idx)
+                    .map_err(|_| format!("decomp index {d_idx} exceeds u16"))?;
+                let Some(ra) = index.level(ka) else { continue };
+                let Some(rb) = index.level(kb) else { continue };
+                if ra.num_forms() == 0 || rb.num_forms() == 0 {
+                    continue;
+                }
+                let num_a_u64 = ra.num_forms() as u64;
+                let num_b_u64 = rb.num_forms() as u64;
+                let num_b: u32 = num_b_u64
+                    .try_into()
+                    .map_err(|_| format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"))?;
+
+                sources.push(DecompSrc {
+                    witnesses_a: &ra.arena,
+                    stride_a: ra.stride as usize,
+                    witnesses_b: &rb.arena,
+                    stride_b: rb.stride as usize,
+                    num_b,
+                });
+                let pairs = num_a_u64 * num_b_u64;
+                layer_pairs += pairs;
+
+                let kernel_start = std::time::Instant::now();
+                let (fp, valid, overflow) = launch_frontier_join_scheme_a(
+                    &ctx, &func, outputs, &ra.arena, ra.stride, num_a_u64, &rb.arena, rb.stride,
+                    num_b_u64,
+                )?;
+                kernel_ms += kernel_start.elapsed().as_millis() as u64;
+                layer_overflow += overflow as u64;
+
+                assert_eq!(fp.len(), valid.len());
+
+                let dedup_start = std::time::Instant::now();
+                // Serialised dedup — the recheck path needs read
+                // access to the witness arenas (via `index.levels`)
+                // plus the sorted fp registry and locator side-table.
+                // Rather than thread three separate borrows through a
+                // rayon closure, the Scheme A loop is sequential.
+                // At the scales where Scheme A's host-side win
+                // matters most (K ≥ 17), dedup is already dominated
+                // by the sort+unique pass below, so the linear scan
+                // here is not the bottleneck (`streaming_frontier.md`
+                // §3.E). A future pass can project a
+                // `witnesses_view` snapshot and re-parallelise — see
+                // TODO in the crate-level module doc.
+                let mut new_candidates: Vec<(SchemeAFingerprint, u16, u32)> =
+                    Vec::with_capacity(fp.len() / 2);
+                for idx in 0..fp.len() {
+                    if valid[idx] == 0 {
+                        continue;
+                    }
+                    let fp_val = SchemeAFingerprint(fp[idx]);
+                    match index.all_fps.binary_search(&fp_val) {
+                        Err(_) => {
+                            new_candidates.push((fp_val, d_idx_u16, idx as u32));
+                        }
+                        Ok(pos) => {
+                            if !config.recheck_enabled {
+                                // Drop — matches the 128-bit path's
+                                // behaviour. Under Scheme A this is the
+                                // "naive 64-bit" regression baseline.
+                                continue;
+                            }
+                            // Reconstruct the candidate's witness
+                            // from the pair-join decomposition. Mirrors
+                            // the arena-fill logic below.
+                            let src = &sources[d_idx];
+                            let i = (idx as usize) / src.num_b as usize;
+                            let j = (idx as usize) % src.num_b as usize;
+                            let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                            let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                            let mut candidate_w = Vec::with_capacity(wa.len() + wb.len() + 1);
+                            candidate_w.extend_from_slice(wa);
+                            candidate_w.extend_from_slice(wb);
+                            candidate_w.push(OP_EML_WITNESS);
+
+                            // Resolve the locator → stored witness
+                            // through the FrontierIndexSchemeA's
+                            // `witness_at`, which holds the cross-
+                            // layer map from `(layer_k, row_offset)`
+                            // to the arena slice. `loc_opt` must be
+                            // copied out BEFORE calling `witness_at`
+                            // because the locator `as_slice()`
+                            // borrow would otherwise conflict with
+                            // the method's `&self.levels` borrow.
+                            let loc_opt = index.all_fps_witness.get(pos);
+                            let Some(loc) = loc_opt else { continue };
+                            let Some(stored_w) = index.witness_at(loc) else {
+                                continue;
+                            };
+                            match recheck_collision(&candidate_w, stored_w, config.trace_collisions)
+                            {
+                                RecheckOutcome::DropDuplicate => { /* drop */ }
+                                RecheckOutcome::KeepCollision => {
+                                    new_candidates.push((fp_val, d_idx_u16, idx as u32));
+                                    total_kept_collisions += 1;
+                                }
+                            }
+                            total_rechecks += 1;
+                        }
+                    }
+                }
+                dedup_ms += dedup_start.elapsed().as_millis() as u64;
+
+                candidates.append(&mut new_candidates);
+            }
+
+            let dedup_start = std::time::Instant::now();
+            candidates.par_sort_by_key(|(fp, _, _)| *fp);
+            let mut unique: Vec<(SchemeAFingerprint, u16, u32)> =
+                Vec::with_capacity(candidates.len());
+            let mut prev: Option<SchemeAFingerprint> = None;
+            for c in &candidates {
+                if prev != Some(c.0) {
+                    unique.push(*c);
+                    prev = Some(c.0);
+                }
+            }
+            dedup_ms += dedup_start.elapsed().as_millis() as u64;
+
+            if let Some(target_fp) = target_fingerprint {
+                if target_k.is_none() {
+                    if let Some((_, d_idx, pair_idx)) =
+                        unique.iter().find(|(fp, _, _)| *fp == target_fp)
+                    {
+                        target_k = Some(k);
+                        let src = &sources[*d_idx as usize];
+                        let i = (*pair_idx as usize) / src.num_b as usize;
+                        let j = (*pair_idx as usize) % src.num_b as usize;
+                        let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                        let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                        let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
+                        w.extend_from_slice(wa);
+                        w.extend_from_slice(wb);
+                        w.push(OP_EML_WITNESS);
+                        target_witness = Some(w);
+                    }
+                }
+            }
+
+            let arena_start = std::time::Instant::now();
+            let stride = k as usize;
+            let n_new = unique.len();
+            let mut arena: Vec<u8> = vec![0u8; n_new * stride];
+            arena
+                .par_chunks_mut(stride)
+                .enumerate()
+                .for_each(|(out_idx, out_slice)| {
+                    let (_, d_idx, pair_idx) = unique[out_idx];
+                    let src = &sources[d_idx as usize];
+                    let i = (pair_idx as usize) / src.num_b as usize;
+                    let j = (pair_idx as usize) % src.num_b as usize;
+                    let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                    let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                    out_slice[..wa.len()].copy_from_slice(wa);
+                    out_slice[wa.len()..wa.len() + wb.len()].copy_from_slice(wb);
+                    out_slice[wa.len() + wb.len()] = OP_EML_WITNESS;
+                });
+            arena_ms += arena_start.elapsed().as_millis() as u64;
+
+            // Merge sorted fps AND their locators into the global
+            // registries. Locators for the new forms all point at
+            // this layer's row within `arena`.
+            let merge_start = std::time::Instant::now();
+            let fps_sorted: Vec<SchemeAFingerprint> = unique.iter().map(|(fp, _, _)| *fp).collect();
+            let new_locators: Vec<WitnessLocatorEntry> = (0..n_new as u32)
+                .map(|row| WitnessLocatorEntry {
+                    layer_k: k,
+                    row_offset: row,
+                })
+                .collect();
+
+            let need = index.all_fps.len() + fps_sorted.len();
+            index.merge_scratch.clear();
+            index.merge_scratch.reserve(need);
+            index.merge_scratch_witness.clear();
+            index.merge_scratch_witness.reserve(need);
+
+            let (mut i_glob, mut i_new) = (0usize, 0usize);
+            let glob = &index.all_fps;
+            let glob_w = index.all_fps_witness.as_slice();
+            while i_glob < glob.len() && i_new < fps_sorted.len() {
+                if glob[i_glob] <= fps_sorted[i_new] {
+                    index.merge_scratch.push(glob[i_glob]);
+                    index.merge_scratch_witness.push(glob_w[i_glob]);
+                    i_glob += 1;
+                } else {
+                    index.merge_scratch.push(fps_sorted[i_new]);
+                    index.merge_scratch_witness.push(new_locators[i_new]);
+                    i_new += 1;
+                }
+            }
+            while i_glob < glob.len() {
+                index.merge_scratch.push(glob[i_glob]);
+                index.merge_scratch_witness.push(glob_w[i_glob]);
+                i_glob += 1;
+            }
+            while i_new < fps_sorted.len() {
+                index.merge_scratch.push(fps_sorted[i_new]);
+                index.merge_scratch_witness.push(new_locators[i_new]);
+                i_new += 1;
+            }
+            std::mem::swap(&mut index.all_fps, &mut index.merge_scratch);
+            let new_locator_vec = std::mem::take(&mut index.merge_scratch_witness);
+            index.all_fps_witness.install(new_locator_vec);
+            let merge_ms = merge_start.elapsed().as_millis() as u64;
+
+            index.levels.insert(
+                k,
+                FrontierLevelSchemeA {
+                    arena,
+                    stride: k,
+                    fps: fps_sorted,
+                },
+            );
+
+            per_level_sizes.push((k, n_new as u32));
+            per_layer_timing.push(LayerTiming {
+                k,
+                pairs: layer_pairs,
+                kernel_ms,
+                dedup_ms,
+                arena_ms,
+                merge_ms,
+                new_forms: n_new as u32,
+            });
+            total_pairs += layer_pairs;
+            total_overflow += layer_overflow;
+
+            let layer_elapsed = layer_start.elapsed();
+            eprintln!(
+                "  frontier-A K={k}: {} pairs → {} new forms \
+                 (kernel {}ms, dedup {}ms, arena {}ms, merge {}ms, total {}ms, \
+                  overflow {}, rechecks {}/{})",
+                layer_pairs,
+                n_new,
+                kernel_ms,
+                dedup_ms,
+                arena_ms,
+                merge_ms,
+                layer_elapsed.as_millis(),
+                layer_overflow,
+                total_kept_collisions,
+                total_rechecks,
+            );
+        }
+
+        Ok(FrontierSearchResultSchemeA {
+            per_level_sizes,
+            per_layer_timing,
+            target_k,
+            target_witness,
+            total_pairs,
+            total_overflow,
+            index,
+            total_rechecks,
+            total_kept_collisions,
+        })
+    }
+
+    /// Scheme A kernel launch — single fp buffer, no hi channel.
+    fn launch_frontier_join_scheme_a(
+        ctx: &std::sync::Arc<CudaContext>,
+        func: &cudarc::driver::CudaFunction,
+        outputs: &mut JoinOutputsSchemeA,
+        witnesses_a: &[u8],
+        witness_len_a: u32,
+        num_a_full: u64,
+        witnesses_b: &[u8],
+        witness_len_b: u32,
+        num_b_full: u64,
+    ) -> Result<(Vec<u64>, Vec<u8>, u32), String> {
+        if num_a_full > u32::MAX as u64 || num_b_full > u32::MAX as u64 {
+            return Err("scheme-a launch: num exceeds u32".into());
+        }
+        let num_a = num_a_full as u32;
+        let num_b = num_b_full as u32;
+        let stream = ctx.default_stream();
+        let total = num_a as u64 * num_b as u64;
+        if total == 0 {
+            return Ok((Vec::new(), Vec::new(), 0));
+        }
+
+        let same_buffer = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
+            && witnesses_a.len() == witnesses_b.len()
+            && witness_len_a == witness_len_b;
+        let d_witnesses_a = stream
+            .memcpy_stod(witnesses_a)
+            .map_err(|e| format!("witnesses_a upload: {e}"))?;
+        let d_witnesses_b_owned: Option<CudaSlice<u8>> = if same_buffer {
+            None
+        } else {
+            Some(
+                stream
+                    .memcpy_stod(witnesses_b)
+                    .map_err(|e| format!("witnesses_b upload: {e}"))?,
+            )
+        };
+        let d_witnesses_b_ref: &CudaSlice<u8> = if let Some(ref b) = d_witnesses_b_owned {
+            b
+        } else {
+            &d_witnesses_a
+        };
+
+        outputs.ensure_capacity(&stream, total as usize)?;
+        let d_fp = outputs.fp.as_mut().expect("ensure_capacity post-invariant");
+        let d_valid = outputs
+            .valid
+            .as_mut()
+            .expect("ensure_capacity post-invariant");
+        let mut d_overflow: CudaSlice<u32> = stream
+            .alloc_zeros(1)
+            .map_err(|e| format!("overflow counter alloc: {e}"))?;
+
+        let block_size = 256u32;
+        let grid = (total + block_size as u64 - 1) / block_size as u64;
+        if grid > u32::MAX as u64 {
+            return Err(format!("grid {grid} > u32::MAX"));
+        }
+        let cfg = LaunchConfig {
+            grid_dim: (grid as u32, 1, 1),
+            block_dim: (block_size, 1, 1),
+            shared_mem_bytes: 0,
+        };
+
+        unsafe {
+            stream
+                .launch_builder(func)
+                .arg(&d_witnesses_a)
+                .arg(&witness_len_a)
+                .arg(&num_a)
+                .arg(d_witnesses_b_ref)
+                .arg(&witness_len_b)
+                .arg(&num_b)
+                .arg(&mut *d_fp)
+                .arg(&mut *d_valid)
+                .arg(&mut d_overflow)
+                .launch(cfg)
+                .map_err(|e| format!("scheme-a join launch: {e}"))?;
+        }
+
+        let total_usize = total as usize;
+        let fp_view = d_fp.slice(..total_usize);
+        let valid_view = d_valid.slice(..total_usize);
+        let fp = stream
+            .memcpy_dtov(&fp_view)
+            .map_err(|e| format!("fp D→H: {e}"))?;
+        let valid = stream
+            .memcpy_dtov(&valid_view)
+            .map_err(|e| format!("valid D→H: {e}"))?;
+        let overflow = stream
+            .memcpy_dtov(&d_overflow)
+            .map_err(|e| format!("overflow D→H: {e}"))?;
+        Ok((fp, valid, overflow[0]))
+    }
+}
+
 #[cfg(test)]
 mod fp_tests {
     use super::*;

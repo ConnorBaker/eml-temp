@@ -89,11 +89,20 @@ fn main() {
     // doesn't also pay the JIT cost of the pilot and frontier
     // kernels (whose 2 KiB-per-thread Fp128 hash arrays are
     // expensive to compile). Launchers load their specific PTX.
-    let kernel_sources: [(&str, &str); 3] = [
-        ("src/kernel_search.cu", "kernel_search.ptx"),
-        ("src/kernel_pilot.cu", "kernel_pilot.ptx"),
-        ("src/kernel_frontier_ep.cu", "kernel_frontier.ptx"),
+    //
+    // `scheme-a` feature adds a fourth: a 64-bit fingerprint variant
+    // of the frontier kernel (see `docs/research/smaller_fingerprints.md`
+    // §2A). Compiled with `-DSCHEME_A` so `kernel_pilot_fingerprint.cuh`
+    // exposes its `pool_subtree_hash_fp64` helper.
+    let mut kernel_sources: Vec<(&str, &str, bool)> = vec![
+        ("src/kernel_search.cu", "kernel_search.ptx", false),
+        ("src/kernel_pilot.cu", "kernel_pilot.ptx", false),
+        ("src/kernel_frontier_ep.cu", "kernel_frontier.ptx", false),
     ];
+    if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
+        kernel_sources.push(("src/kernel_scheme_a.cu", "kernel_scheme_a.ptx", true));
+    }
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_SCHEME_A");
     // Integration tests read the PTX paths via rustc-env vars
     // rather than re-deriving OUT_DIR at test time. One var per
     // kernel, matching the runtime KERNEL_PTX_{SEARCH,PILOT,FRONTIER}
@@ -104,6 +113,10 @@ fn main() {
     println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SEARCH_PTX={search_ptx}");
     println!("cargo:rustc-env=GPU_SEARCH_KERNEL_PILOT_PTX={pilot_ptx}");
     println!("cargo:rustc-env=GPU_SEARCH_KERNEL_FRONTIER_PTX={frontier_ptx}");
+    if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
+        let scheme_a_ptx = format!("{out_dir}/kernel_scheme_a.ptx");
+        println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SCHEME_A_PTX={scheme_a_ptx}");
+    }
 
     // Parallelize nvcc: each kernel TU is a ~2 min single-threaded
     // template instantiation, so running them concurrently roughly
@@ -114,7 +127,7 @@ fn main() {
     let serial = std::env::var("GPU_SEARCH_SERIAL_NVCC").is_ok();
     println!("cargo:rerun-if-env-changed=GPU_SEARCH_SERIAL_NVCC");
     if serial {
-        for (src_rel, ptx_name) in &kernel_sources {
+        for (src_rel, ptx_name, scheme_a) in &kernel_sources {
             let ptx_path = format!("{out_dir}/{ptx_name}");
             compile_kernel(
                 src_rel,
@@ -123,16 +136,18 @@ fn main() {
                 &compiler,
                 rule_tracing,
                 &max_hits_flag,
+                *scheme_a,
             );
         }
     } else {
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(kernel_sources.len());
-            for (src_rel, ptx_name) in &kernel_sources {
+            for (src_rel, ptx_name, scheme_a) in &kernel_sources {
                 let ptx_path = format!("{out_dir}/{ptx_name}");
                 let arch_ref = &arch;
                 let compiler_ref = &compiler;
                 let max_hits_flag_ref = &max_hits_flag;
+                let scheme_a_flag = *scheme_a;
                 handles.push(scope.spawn(move || {
                     compile_kernel(
                         src_rel,
@@ -141,6 +156,7 @@ fn main() {
                         compiler_ref,
                         rule_tracing,
                         max_hits_flag_ref,
+                        scheme_a_flag,
                     );
                 }));
             }
@@ -190,6 +206,7 @@ fn compile_kernel(
     compiler: &str,
     rule_tracing: bool,
     max_hits_flag: &str,
+    scheme_a: bool,
 ) {
     let status = if compiler == "clang" {
         // Clang CUDA: LLVM NVPTX backend. Requires CUDA_PATH pointing to a
@@ -199,6 +216,9 @@ fn compile_kernel(
         let mut cmd = std::process::Command::new("clang++");
         if rule_tracing {
             cmd.arg("-DKERNEL_TRACE_RULES");
+        }
+        if scheme_a {
+            cmd.arg("-DSCHEME_A");
         }
         cmd.arg(&max_hits_flag);
         cmd.args([
@@ -297,6 +317,9 @@ fn compile_kernel(
         let mut cmd = std::process::Command::new("nvcc");
         if rule_tracing {
             cmd.arg("-DKERNEL_TRACE_RULES");
+        }
+        if scheme_a {
+            cmd.arg("-DSCHEME_A");
         }
         cmd.arg(&max_hits_flag);
         cmd.args([
