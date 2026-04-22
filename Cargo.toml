@@ -4,6 +4,7 @@ members = [
     "crates/*",
     "crates/gpu-search/tools/trie_analysis",
     "crates/gpu-search/tools/encoding_bench",
+    "crates/gpu-search/tools/recheck_bench",
 ]
 
 [workspace.dependencies]

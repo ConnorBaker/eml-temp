@@ -17,7 +17,7 @@ Updated: 2026-04-22.
 
 ## 1. Known bugs (code that compiles and ships but is known-broken)
 
-No open bugs. Four bugs have been fixed on 2026-04-22 (RTX 4090, sm_89) — the three originally tracked here (witness-byte recheck, within-layer dedup, encoding-bench lazy panic) plus a latent cross-layer WitnessLocator issue surfaced during adversarial review. See §6 for the fix summaries.
+No open bugs. **Bug 5** (Scheme A serial cross-layer filter) was discovered during §7 Exp 3 measurement on 2026-04-22 and fixed the same day — see §6 fix log. Bugs 1–4 were fixed earlier on 2026-04-22. After bug 5 fix, Scheme A end-to-end is **1.61× faster** than baseline at K=17 (5484 ms vs 8846 ms 3-run median), matching the §2A projection.
 
 ---
 
@@ -34,10 +34,7 @@ No open bugs. Four bugs have been fixed on 2026-04-22 (RTX 4090, sm_89) — the 
 
 | Measurement | What needs building | Effort | Unlocks |
 |-------------|---------------------|--------|---------|
-| **Scheme A Exp 2** — per-collision recheck cost benchmark | Scheduling time on the target host. Recheck machinery (bug 1) is MEASURED; the per-collision microbench is the remaining task. | ~200 LOC harness | `smaller_fingerprints.md` §7 Exp 2 |
-| **Scheme A Exp 3** — kernel register/spill/occupancy via ncu under scheme-a feature | ncu profile run on the now-valid kernel output | ~30 min | `smaller_fingerprints.md` §7 Exp 3 |
-| **radix E6** — Candidate A (partitioned scatter) vs Candidate-Ext (Graefe external sort) side-by-side at K=17 | Candidate-Ext pipeline does not exist. Requires in-memory B-tree with early aggregation + spill + k-way merge against historical `all_fps` registry | Multi-day (~2000+ LOC) | `radix_partitioning.md` §10 E6 (rejection-or-accept gate for the whole partitioning design) |
-| **On-device bit-packed misalignment penalty** (Candidate C layout-2 stride-5) | New CUDA microbench + ncu instrumentation | ~200-300 LOC | `witness_arena_streaming.md` §7 Exp 4 on-device subsection |
+| **Candidate A full build** (per-partition disk + per-partition registry merge + arena-build-from-partitions on top of the existing scatter-kernel surface) | Per-partition spill files, per-partition `all_fps_sorted.run` update, and the partitioned arena assembly that composes the scatter kernel output into a `FrontierLevel`. | ~2000 LOC | `radix_partitioning.md` §10 E6 side-by-side at K=17 (wall-clock + LOC) against Candidate-Ext, which is the decision rule for the partitioning design |
 
 ### 2.3 Blocked on design decision (would produce a useful number but we haven't chosen the design)
 
@@ -54,7 +51,6 @@ These could land without blockers:
 |-------------|--------|-------|
 | Scatter kernel ncu on warp-aggregated's *surprising* 2.26× slowdown — pin the L2/ atomic metric that explains why it loses to naive | ~30 min re-running ncu with `--section MemoryWorkloadAnalysis` | Explanatory; confirms the ncu-profile narrative already in `radix_partitioning.md` §10 E2 |
 | rayon-parallel k-way merge micro-benchmark vs the single-threaded 2 GB/s measured baseline | ~200 LOC Rust | Validates the 10-15 GB/s projected rayon-parallel merge in `streaming_frontier.md` §6.D.1 |
-| Cold-cache NVMe with `zfs set primarycache=none` (requires sudo) | ~5 min | Validates whether ZFS ARC is masking any of the measured 9.5 GB/s O_DIRECT throughput |
 
 ---
 
@@ -79,8 +75,8 @@ These could land without blockers:
 |------------|--------|
 | §7 Exp 1a — K=7 collision injection | **MEASURED PASS** — the scaffold test demonstrates the recheck path fires |
 | §7 Exp 1b — K=17 set-identity baseline-vs-scheme-a | **MEASURED PASS** (2026-04-22). After the canonical-pool recheck landed (bug 1 fix), the Scheme A path produces exactly the same \|all_fps\|=100,179,482 and per-layer sizes as the 128-bit baseline; `total_kept_collisions=0`. The 687K extra forms observed before the fix were witness-byte-distinct rewrite paths to the same R_k element, which the new pool-canonical recheck collapses. |
-| §7 Exp 2 — per-collision recheck cost | PENDING — unblocked 2026-04-22; awaits scheduled microbench run |
-| §7 Exp 3 — kernel ncu register/spill measurement | PENDING — unblocked 2026-04-22; awaits ncu profile |
+| §7 Exp 2 — per-collision recheck cost | **MEASURED PASS** (2026-04-22). Serial 0.86 µs/coll (K=17), 0.88 µs/coll (K=19 synthetic). 32-thread rayon 0.04 µs. Well under §2A's 2–17 µs prediction. |
+| §7 Exp 3 — kernel ncu register/spill measurement | **MEASURED + BUG FIXED** (2026-04-22). ncu outcome (E) "no recovery" per classifier on kernel alone; the measurement flagged host-side bug 5 (serial filter in Scheme A); after bug 5 fix Scheme A end-to-end is **1.61× FASTER** than baseline at K=17 (5484 ms vs 8846 ms). Kernel: regs 42→40, occupancy 83→100%, DRAM write sectors −45%. See §7 Exp 3 MEASURED + follow-up blocks. |
 | Forward-looking four-rung cost ladder | Documented as dormant; reactivates only if hash quality or workload change raises collision count 4-5 orders of magnitude |
 
 ### `radix_partitioning.md`
@@ -92,7 +88,7 @@ These could land without blockers:
 | §10 E3 — Fingerprint-registry compression | **MEASURED** via general-purpose compressors (u128 fp stream 1.00-1.05×, essentially incompressible). Elias-Fano projected ~1.24× u128 / ~1.62× u64 — integration pending under §2.3. |
 | §10 E4 — Per-partition sort wall time | Effectively covered by `streaming_frontier.md §6.C` MEASURED (u128 4.42 GB/s). |
 | §10 E5 — Scatter kernel end-to-end correctness at K=13 | **MEASURED PASS** (113.7 ms for 717,650 K=13 pairs, all three invariants hold) |
-| §10 E6 — Candidate A vs Candidate-Ext rule-out | **BLOCKED on implementation** (§2.2 above) — multi-day task, deferred |
+| §10 E6 — Candidate A vs Candidate-Ext rule-out | **PARTIAL MEASURED** (2026-04-22). Candidate-Ext landed (2524 LOC + 572 LOC tests). K=17 wall-clock: Ext 13.9 s vs in-memory 8.9 s (1.56×). Set-identity passes. Candidate A comparison STILL pending (A only partially built). |
 | K=21 pilot checkpoint | **BLOCKED on hardware** (§2.1) |
 
 ### `witness_arena_streaming.md`
@@ -209,6 +205,30 @@ rewrite chains). Added `rat_arith_sub` / `rat_arith_add` /
 `rat_arith_mul` helpers on `CanonPool` that check the i8 bound and
 return the pool's `Undef` singleton on overflow; the RatRat arms
 in `sub` / `add` / `mul` now route through them.
+
+**Bug 5 (Scheme A cross-layer filter is serial, erasing the dedup-throughput
+win).** Discovered 2026-04-22 during §7 Exp 3 measurement; fixed same day.
+Symptom: `launch_frontier::scheme_a_impl`'s cross-layer fp filter was a
+`for idx in 0..fp.len()` loop, while the 128-bit path uses
+`par_iter().filter_map()`. At K=17 the ~100 M binary-search probes +
+per-match witness reconstruct + recheck inline was ~10 s single-threaded;
+after the fix the total Scheme A dedup phase (cross-layer filter +
+within-layer par_sort + serial unique pass) runs in ~2.5 s — a ~5×
+speedup over the pre-fix 12.5 s. Scaling is memory-bandwidth-limited
+(binary search into the ~800 MB `all_fps` Vec), not compute-limited,
+so 24 cores deliver ~5× speedup on this pass, not 24×. Pre-fix this
+drove **Scheme A K=17 end-to-end wall-clock to 17.2 s vs baseline 8.5 s
+(2.02× slower)**. Fix: rewrote the loop as
+`(0..fp.len()).into_par_iter().filter_map(|idx| { ... }).collect()` with
+`AtomicU64::fetch_add(_, Relaxed)` on the per-layer `rechecks_delta` /
+`kept_delta` counters; the closure only uses shared `&`-borrows on
+`index.all_fps`, `index.all_fps_witness`, and the captured `sources[d_idx]`
+(immutable slices) so there's no cross-thread mutable state. The recheck
+itself builds its `CanonPool` in thread-local scratch.  Verified:
+`scheme_a_set_identity_k17` still passes (0 kept collisions, exact set
+match); 3-run median drops from 17.2 s to **5.5 s**, which is **1.61× faster
+than the 128-bit baseline's 8.8 s**. Matches the §2A "~45 % dedup-throughput
+improvement" projection.
 
 ---
 

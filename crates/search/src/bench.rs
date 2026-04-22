@@ -4,9 +4,18 @@
 //! launch per run), CSV metric extraction, formatted output, and
 //! optional baseline comparison.
 //!
-//! Covers all three kernels — `search`, `pilot`, `frontier` — via
-//! the [`KernelKind`] selector. Kernel entry-point names come from
-//! [`gpu_search::kernels`] (the single source of truth).
+//! Covers three kernels by default — `search`, `pilot`, `frontier`
+//! — via the [`KernelKind`] selector. Kernel entry-point names come
+//! from [`gpu_search::kernels`] (the single source of truth).
+//!
+//! With `--features scheme-a` a fourth kernel — `frontier-scheme-a`
+//! — becomes available; it's the 64-bit single-channel fingerprint
+//! frontier kernel (see `docs/research/smaller_fingerprints.md` §2A).
+//! The bench subcommand can profile that kernel and — when passed
+//! a 128-bit baseline `.ncu-rep` via `--baseline` — emit the
+//! §7 Exp 3 diff table (registers, local memory, output bandwidth,
+//! tensor/issue activity) and a mechanistic classification of the
+//! outcome.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -38,14 +47,55 @@ const METRICS: &[(&str, &str)] = &[
     ("Occupancy", "Achieved Occupancy"),
 ];
 
+/// Raw ncu metric names needed for the §7 Experiment 3 diagnostic
+/// (`docs/research/smaller_fingerprints.md` lines 1959-1971). These
+/// are "raw" counters that don't appear in the per-section CSV
+/// export — they're pulled via a second `ncu --import --metrics`
+/// invocation. Names may drift between CUDA toolkit versions; when
+/// a name is stale ncu silently omits it, so the downstream
+/// diff table prints `—` for any missing entry rather than panic.
+///
+/// Keep this list aligned with the brief's Steps §3. When adding
+/// or renaming a metric here, update `classify_scheme_a_outcome`
+/// as well (some classification rules index specific names).
+const SCHEME_A_RAW_METRICS: &[&str] = &[
+    "launch__registers_per_thread",
+    "launch__local_memory_per_thread_bytes",
+    "smsp__inst_executed_op_ldl.sum",
+    "smsp__inst_executed_op_stl.sum",
+    "smsp__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed",
+    "smsp__issue_active.avg.pct_of_peak_sustained_elapsed",
+    "gpu__compute_memory_access_type_st_global.sum.pct_of_peak_sustained_elapsed",
+    "lts__t_bytes_op_write.sum.per_second",
+];
+
 /// Which kernel to profile. Each variant maps to a tree-search
 /// subcommand, an ncu `--kernel-name`, and a launch-selection rule
 /// (skip + count) that picks a single representative launch.
+///
+/// `FrontierSchemeA` is gated on `--features scheme-a` because the
+/// Scheme A kernel's `extern "C"` entry-point name is only compiled
+/// into the PTX when that feature is active (see `build.rs`). With
+/// the feature off, referring to the Scheme A name at all would
+/// leave the `bench` subcommand advertising a kernel the binary
+/// cannot invoke; feature-gating the variant avoids that UX pitfall.
+///
+/// NOTE: there is no `PilotSchemeA` variant because there is no
+/// separate Scheme A pilot kernel — the 128-bit pilot kernel
+/// (`pilot_fingerprint_kernel_binary_batched`) is still used under
+/// `--features scheme-a`. To profile the pilot under Scheme A, build
+/// with `--features scheme-a` and run the `pilot` kernel; the pilot
+/// kernel's SCHEME_A conditional path in `kernel_pilot_fingerprint.cuh`
+/// is switched on by the cargo-feature propagation alone.
 #[derive(Copy, Clone, Debug)]
 pub enum KernelKind {
     Search,
     Pilot,
     Frontier,
+    /// Scheme A 64-bit-fingerprint frontier kernel. Only available
+    /// when `gpu-search` is built with `--features scheme-a`.
+    #[cfg(feature = "scheme-a")]
+    FrontierSchemeA,
 }
 
 impl KernelKind {
@@ -54,9 +104,15 @@ impl KernelKind {
             "search" => Ok(Self::Search),
             "pilot" => Ok(Self::Pilot),
             "frontier" => Ok(Self::Frontier),
-            other => Err(format!(
-                "unknown kernel '{other}'; expected search | pilot | frontier"
-            )),
+            #[cfg(feature = "scheme-a")]
+            "frontier-scheme-a" => Ok(Self::FrontierSchemeA),
+            other => {
+                #[cfg(feature = "scheme-a")]
+                let expected = "search | pilot | frontier | frontier-scheme-a";
+                #[cfg(not(feature = "scheme-a"))]
+                let expected = "search | pilot | frontier";
+                Err(format!("unknown kernel '{other}'; expected {expected}"))
+            }
         }
     }
 
@@ -65,6 +121,8 @@ impl KernelKind {
             Self::Search => "search",
             Self::Pilot => "pilot",
             Self::Frontier => "frontier",
+            #[cfg(feature = "scheme-a")]
+            Self::FrontierSchemeA => "frontier-scheme-a",
         }
     }
 
@@ -75,6 +133,8 @@ impl KernelKind {
             Self::Search => gpu_search::kernels::SEARCH_BINARY,
             Self::Pilot => gpu_search::kernels::PILOT_BINARY,
             Self::Frontier => gpu_search::kernels::FRONTIER_BINARY,
+            #[cfg(feature = "scheme-a")]
+            Self::FrontierSchemeA => gpu_search::kernels::FRONTIER_BINARY_SCHEME_A,
         }
     }
 
@@ -82,6 +142,14 @@ impl KernelKind {
     ///
     /// `target` is used by search and frontier; pilot ignores it.
     /// `max_k` controls depth everywhere.
+    ///
+    /// The `FrontierSchemeA` variant shares the `frontier` subcommand
+    /// arg list — when the tree-search binary is built with
+    /// `--features scheme-a`, `Commands::Frontier` dispatches to
+    /// `run_frontier_search_scheme_a` instead of `run_frontier_search`
+    /// (see `main.rs`). The two paths produce identical launch-count
+    /// structure so `launch_skip` can stay shared with
+    /// [`Self::Frontier`].
     fn subcommand_args(&self, target: &str, max_k: u32) -> Vec<String> {
         match self {
             Self::Search => vec![
@@ -94,6 +162,13 @@ impl KernelKind {
             ],
             Self::Pilot => vec!["pilot".into(), "--k-list".into(), max_k.to_string()],
             Self::Frontier => vec![
+                "frontier".into(),
+                target.into(),
+                "--max-k".into(),
+                max_k.to_string(),
+            ],
+            #[cfg(feature = "scheme-a")]
+            Self::FrontierSchemeA => vec![
                 "frontier".into(),
                 target.into(),
                 "--max-k".into(),
@@ -115,12 +190,29 @@ impl KernelKind {
     ///   asymmetric). The last launch (the final decomp at max_k) is
     ///   the one with the most pair-work; that's the interesting one
     ///   to profile.
+    /// * FrontierSchemeA — identical decomposition structure to
+    ///   `Frontier`; the only difference is fingerprint width.
     fn launch_skip(&self, max_k: u32) -> u32 {
         match self {
             Self::Search => (max_k + 1) / 2 - 1,
             Self::Pilot => 0,
             Self::Frontier => frontier_total_launches(max_k).saturating_sub(1),
+            #[cfg(feature = "scheme-a")]
+            Self::FrontierSchemeA => frontier_total_launches(max_k).saturating_sub(1),
         }
+    }
+
+    /// True for kernels that want the §7 Exp 3 diagnostic output —
+    /// currently just the Scheme A frontier variant. Separated from
+    /// `as_str` so callers don't have to match on the enum twice.
+    #[cfg(feature = "scheme-a")]
+    fn wants_scheme_a_diagnostics(&self) -> bool {
+        matches!(self, Self::FrontierSchemeA)
+    }
+    #[cfg(not(feature = "scheme-a"))]
+    #[allow(dead_code)]
+    fn wants_scheme_a_diagnostics(&self) -> bool {
+        false
     }
 }
 
@@ -211,6 +303,374 @@ impl NcuMetrics {
     }
 }
 
+/// Raw-metrics payload: flat metric-name → (value_str, unit_str)
+/// map produced by `ncu --import <rep> --metrics <csv-list> --csv`.
+/// Unlike [`NcuMetrics`] (which filters a section×name allowlist) this
+/// preserves every value ncu emitted, so the diff table can probe
+/// the §7 Exp 3 counters individually without forcing them through
+/// the section parser's schema.
+#[derive(Default, Debug, Clone)]
+pub struct RawNcuMetrics {
+    /// metric_name -> (value_string, unit_string). Value is kept as a
+    /// string because some counters ship as percentages ("12.3%"),
+    /// some as unit-suffixed numbers ("640 byte"), and some as bare
+    /// floats. Parsing to f64 happens on-demand via
+    /// [`parse_numeric_value`].
+    pub values: HashMap<String, (String, String)>,
+}
+
+impl RawNcuMetrics {
+    /// Parse the raw-metrics CSV produced by
+    /// `ncu --import ... --metrics <list> --csv`. The header row names
+    /// the column containing each metric by its raw name (e.g.
+    /// `"launch__registers_per_thread"`). A second "unit" row follows
+    /// header in some ncu versions — tolerant parsing ignores it.
+    ///
+    /// Missing metrics are omitted silently; callers are expected to
+    /// treat "not present" as "ncu couldn't collect this counter on
+    /// this toolkit version" and print `—` rather than fail.
+    fn parse(csv_output: &str, wanted: &[&str]) -> Self {
+        let mut values: HashMap<String, (String, String)> = HashMap::new();
+        let mut rdr = csv::ReaderBuilder::new()
+            .flexible(true)
+            .from_reader(csv_output.as_bytes());
+        let headers = match rdr.headers() {
+            Ok(h) => h.clone(),
+            Err(_) => return Self::default(),
+        };
+
+        // Column resolution: ncu's raw-metrics CSV has per-metric
+        // columns whose headers are the metric names themselves. We
+        // record the column index of every wanted metric, falling
+        // back to a substring match on the header to tolerate minor
+        // name drift (e.g. trailing unit suffixes).
+        let mut wanted_cols: Vec<(String, usize)> = Vec::new();
+        for name in wanted {
+            if let Some(idx) = headers.iter().position(|h| h == *name) {
+                wanted_cols.push(((*name).to_string(), idx));
+                continue;
+            }
+            if let Some(idx) = headers
+                .iter()
+                .position(|h| h.starts_with(name) || h.contains(name))
+            {
+                wanted_cols.push(((*name).to_string(), idx));
+            }
+        }
+
+        // Some ncu versions emit a "unit row" immediately after the
+        // header (holding the unit string for each metric). Track the
+        // first emitted row so we can capture units; subsequent rows
+        // carry values.
+        let mut units: HashMap<String, String> = HashMap::new();
+        let mut captured_units = false;
+        for result in rdr.records() {
+            let record = match result {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            if !captured_units {
+                // Heuristic: if none of the wanted columns parse as a
+                // number on this row, treat it as the unit row.
+                let mut any_numeric = false;
+                for (_, idx) in &wanted_cols {
+                    let v = record.get(*idx).unwrap_or("");
+                    if parse_numeric_value(v).is_some() {
+                        any_numeric = true;
+                        break;
+                    }
+                }
+                if !any_numeric {
+                    for (name, idx) in &wanted_cols {
+                        let u = record.get(*idx).unwrap_or("").trim();
+                        if !u.is_empty() {
+                            units.insert(name.clone(), u.to_string());
+                        }
+                    }
+                    captured_units = true;
+                    continue;
+                }
+                captured_units = true; // first row is a value row; no unit row emitted
+            }
+            for (name, idx) in &wanted_cols {
+                if values.contains_key(name) {
+                    continue;
+                }
+                let v = record.get(*idx).unwrap_or("").trim();
+                if v.is_empty() || v == "n/a" {
+                    continue;
+                }
+                let unit = units.get(name).cloned().unwrap_or_default();
+                values.insert(name.clone(), (v.to_string(), unit));
+            }
+        }
+        Self { values }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&(String, String)> {
+        self.values.get(name)
+    }
+
+    /// Format a metric value in "N unit" form (or just "N" when the
+    /// unit is empty). Missing metrics render as an em-dash so the
+    /// diff table lines up.
+    pub fn format(&self, name: &str) -> String {
+        match self.get(name) {
+            Some((val, unit)) if unit.is_empty() => val.clone(),
+            Some((val, unit)) => format!("{val} {unit}"),
+            None => "—".to_string(),
+        }
+    }
+
+    /// Extract the numeric value of a metric as f64, applying the
+    /// same unit-stripping heuristics as [`parse_numeric_value`].
+    /// Returns `None` when the metric is missing or unparseable.
+    pub fn numeric(&self, name: &str) -> Option<f64> {
+        self.get(name)
+            .and_then(|(v, _)| parse_numeric_value(v.as_str()))
+    }
+}
+
+/// Pull a flat list of raw metrics from an ncu report by post-hoc
+/// import. Avoids a second collection pass (`ncu --metrics` at
+/// profile time would double kernel launch time) at the cost of one
+/// extra `--csv` call per report. Tolerant of missing metrics.
+///
+/// Caveat: raw metric names change between CUDA toolkit versions.
+/// Verify with `ncu --query-metrics | grep <name>` before adding new
+/// entries to [`SCHEME_A_RAW_METRICS`]. Metrics this call can't find
+/// are omitted from the returned map rather than raised as errors.
+pub fn extract_raw_metrics(ncu_exe: &Path, report: &Path, names: &[&str]) -> Option<RawNcuMetrics> {
+    if names.is_empty() {
+        return Some(RawNcuMetrics::default());
+    }
+    let metrics_arg = names.join(",");
+    let out = Command::new(ncu_exe)
+        .args(["--import"])
+        .arg(report)
+        .args(["--metrics", metrics_arg.as_str(), "--csv", "--page", "raw"])
+        .output()
+        .ok()?;
+    let csv_str = String::from_utf8_lossy(&out.stdout);
+    Some(RawNcuMetrics::parse(&csv_str, names))
+}
+
+/// Strip trailing unit/percentage suffixes and parse the leading
+/// numeric portion of an ncu CSV cell. Tolerates thousands-separator
+/// commas ("1,234,567"), percentage signs ("12.3%"), and trailing
+/// unit tokens ("640 byte", "38 register/thread").
+///
+/// Scans left-to-right taking the longest valid numeric prefix;
+/// "192 byte" → 192.0 because scanning stops at the first whitespace.
+/// "7.2e8" → 7.2e8 because 'e' between two digits is accepted as
+/// scientific notation. A trailing '%' is stripped before scanning
+/// so "12.3%" → 12.3.
+fn parse_numeric_value(s: &str) -> Option<f64> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed == "n/a" {
+        return None;
+    }
+    let without_pct = trimmed.trim_end_matches('%').trim();
+
+    // Walk the bytes left-to-right; keep chars that can legally
+    // appear in a floating-point literal after prior context. 'e'
+    // and '-' / '+' are only valid in the respective positions
+    // (after the mantissa, or as the very first char). This greedy
+    // scan stops at the first byte that is neither a digit, nor a
+    // single '.', nor a valid exponent continuation, nor a thousands
+    // separator ','. Anything after that (including " byte",
+    // " register/thread", etc.) is dropped.
+    let bytes = without_pct.as_bytes();
+    let mut seen_dot = false;
+    let mut seen_e = false;
+    let mut end = 0usize;
+    for (i, &c) in bytes.iter().enumerate() {
+        let keep = if c.is_ascii_digit() {
+            true
+        } else if c == b',' {
+            // Thousands separator — allowed anywhere mid-mantissa.
+            !seen_e
+        } else if c == b'.' {
+            if seen_dot || seen_e {
+                false
+            } else {
+                seen_dot = true;
+                true
+            }
+        } else if c == b'-' || c == b'+' {
+            // Sign only at the start, or directly after an 'e'/'E'.
+            i == 0 || matches!(bytes.get(i - 1), Some(b'e') | Some(b'E'))
+        } else if c == b'e' || c == b'E' {
+            // 'e' is only a scientific-notation marker when preceded
+            // by a digit. Otherwise it's the start of a unit token
+            // like "byte"; stop scanning.
+            if seen_e {
+                false
+            } else if i > 0 && bytes[i - 1].is_ascii_digit() {
+                seen_e = true;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !keep {
+            break;
+        }
+        end = i + 1;
+    }
+    if end == 0 {
+        return None;
+    }
+    let numeric_part = &without_pct[..end];
+    let cleaned: String = numeric_part.chars().filter(|c| *c != ',').collect();
+    cleaned.parse::<f64>().ok()
+}
+
+/// Outcome classification per §7 Exp 3 lines 1983-2007. The
+/// classifier is purely advisory — it names the dominant mechanism
+/// observed in the metric diff; it is not a correctness gate. When
+/// metrics are missing the classifier falls back to the weakest
+/// verdict it can substantiate.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SchemeAOutcome {
+    /// (A) Register-pressure-dominated: regs drop ≥ 20%, occupancy
+    /// rises toward peak, duration recovers ≥ 50%.
+    RegisterPressureDominated,
+    /// (B) Local-memory-dominated: local-mem-per-thread drops
+    /// ≥ 1 KiB, local-load count drops comparably, duration recovers.
+    LocalMemoryDominated,
+    /// (C) Both (A) and (B) fire together.
+    Both,
+    /// (D) Output-bandwidth-dominated: L2 write bandwidth drops
+    /// ≥ 20% and duration tracks it.
+    OutputBandwidthDominated,
+    /// (E) None of the above substantiated; Scheme A still lands on
+    /// dedup-throughput grounds per §7 Exp 3 note on outcome (E).
+    NoRecovery,
+    /// Insufficient metric data to classify. Not one of §7 Exp 3's
+    /// advertised outcomes; emitted when a critical metric (e.g.
+    /// duration) is missing from either the baseline or the current
+    /// profile. Separated from `NoRecovery` so the caller can
+    /// distinguish "measured no effect" from "couldn't measure".
+    Unclassifiable,
+}
+
+impl SchemeAOutcome {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::RegisterPressureDominated => "(A) register-pressure-dominated",
+            Self::LocalMemoryDominated => "(B) local-memory-dominated",
+            Self::Both => "(C) register+local-memory both contribute",
+            Self::OutputBandwidthDominated => "(D) output-bandwidth-dominated",
+            Self::NoRecovery => "(E) no recovery — Scheme A lands on dedup-throughput alone",
+            Self::Unclassifiable => "(unclassifiable — missing baseline or profile metrics)",
+        }
+    }
+}
+
+/// Compute the §7 Exp 3 mechanism classification given baseline and
+/// current metric payloads (both are the merged details+raw views).
+///
+/// Inputs:
+/// - `dur_base_ns`, `dur_cur_ns` — kernel duration, same units.
+/// - `regs_base`, `regs_cur` — registers per thread.
+/// - `lmem_base_bytes`, `lmem_cur_bytes` — per-thread local memory
+///   bytes (`launch__local_memory_per_thread_bytes`).
+/// - `ldl_base`, `ldl_cur` — `smsp__inst_executed_op_ldl.sum`.
+/// - `occ_base_pct`, `occ_cur_pct` — achieved occupancy (0-100).
+/// - `write_bw_base`, `write_bw_cur` — `lts__t_bytes_op_write.sum.per_second`.
+///
+/// Missing metrics are treated as "neutral" — they neither confirm
+/// nor deny the corresponding rule. The classifier is deliberately
+/// simple; the brief's classification is coarse (A/B/C/D/E) and
+/// finer-grained analysis is meant for the commit message, not the
+/// automated verdict.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_scheme_a_outcome(
+    dur_base_ns: Option<f64>,
+    dur_cur_ns: Option<f64>,
+    regs_base: Option<f64>,
+    regs_cur: Option<f64>,
+    lmem_base_bytes: Option<f64>,
+    lmem_cur_bytes: Option<f64>,
+    ldl_base: Option<f64>,
+    ldl_cur: Option<f64>,
+    occ_base_pct: Option<f64>,
+    occ_cur_pct: Option<f64>,
+    write_bw_base: Option<f64>,
+    write_bw_cur: Option<f64>,
+) -> SchemeAOutcome {
+    let dur_delta_pct = match (dur_base_ns, dur_cur_ns) {
+        (Some(b), Some(c)) if b > 0.0 => Some((c - b) / b * 100.0),
+        _ => None,
+    };
+    // Duration "recovery" in the brief is measured against the
+    // baseline slowdown. We model §7 Exp 3's "recovers ≥ 50%" as
+    // "duration is at most 50% above the 128-bit baseline" — a proxy
+    // that avoids needing a pre-128-bit reference. The brief itself
+    // names the 91 ms / 28% recovery thresholds per kernel, but
+    // those are kernel-specific; at this layer we stick to a
+    // tolerant proxy that flags "the kernel got faster / recovered".
+    let dur_recovered = dur_delta_pct.map(|d| d <= 0.0).unwrap_or(false);
+
+    let regs_drop_pct = match (regs_base, regs_cur) {
+        (Some(b), Some(c)) if b > 0.0 => Some((b - c) / b * 100.0),
+        _ => None,
+    };
+    let occ_rose = match (occ_base_pct, occ_cur_pct) {
+        (Some(b), Some(c)) => c > b,
+        _ => false,
+    };
+    let a_fires = regs_drop_pct.map(|p| p >= 20.0).unwrap_or(false)
+        && dur_recovered
+        && (occ_rose || occ_cur_pct.is_none());
+
+    let lmem_drop_bytes = match (lmem_base_bytes, lmem_cur_bytes) {
+        (Some(b), Some(c)) => Some(b - c),
+        _ => None,
+    };
+    let ldl_drop_pct = match (ldl_base, ldl_cur) {
+        (Some(b), Some(c)) if b > 0.0 => Some((b - c) / b * 100.0),
+        _ => None,
+    };
+    // 1 KiB = 1024. Exp 3 says "drops by ~1 KiB", so treat ≥ 512 B
+    // as the lower bound for "B fires" — enough to distinguish
+    // from compiler noise while tolerating kernels that don't
+    // recover the full 1 KiB.
+    let b_fires = lmem_drop_bytes.map(|d| d >= 512.0).unwrap_or(false)
+        && ldl_drop_pct.map(|p| p >= 10.0).unwrap_or(false)
+        && dur_recovered;
+
+    let write_bw_drop_pct = match (write_bw_base, write_bw_cur) {
+        (Some(b), Some(c)) if b > 0.0 => Some((b - c) / b * 100.0),
+        _ => None,
+    };
+    let d_fires = write_bw_drop_pct.map(|p| p >= 20.0).unwrap_or(false) && dur_recovered;
+
+    // Classification precedence matches the brief: C > A / B > D > E.
+    // If we can't compute a duration delta at all, we emit
+    // Unclassifiable so the operator knows this isn't a measured
+    // "no effect".
+    if dur_base_ns.is_none() || dur_cur_ns.is_none() {
+        return SchemeAOutcome::Unclassifiable;
+    }
+    if a_fires && b_fires {
+        return SchemeAOutcome::Both;
+    }
+    if a_fires {
+        return SchemeAOutcome::RegisterPressureDominated;
+    }
+    if b_fires {
+        return SchemeAOutcome::LocalMemoryDominated;
+    }
+    if d_fires {
+        return SchemeAOutcome::OutputBandwidthDominated;
+    }
+    SchemeAOutcome::NoRecovery
+}
+
 /// Result of a full benchmark run.
 #[allow(dead_code)]
 pub struct BenchResult {
@@ -218,6 +678,12 @@ pub struct BenchResult {
     pub hits: u32,
     pub ncu_report_path: Option<PathBuf>,
     pub metrics: Option<NcuMetrics>,
+    /// Raw-metric payload for the §7 Exp 3 diagnostic, populated
+    /// only when `cfg.kernel.wants_scheme_a_diagnostics()` is true.
+    pub raw_metrics: Option<RawNcuMetrics>,
+    /// §7 Exp 3 mechanistic classification, set only when a baseline
+    /// was supplied and both profiles produced parseable metrics.
+    pub scheme_a_outcome: Option<SchemeAOutcome>,
 }
 
 fn find_self() -> PathBuf {
@@ -446,12 +912,153 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
         }
     }
 
+    // --- Scheme A diagnostic (§7 Exp 3) ---
+    // Pull the raw counter set from the current profile, and if a
+    // baseline was supplied, do the same for it and emit the diff
+    // + mechanistic classification.
+    let (raw_metrics, scheme_a_outcome) =
+        emit_scheme_a_diagnostics(&cfg, ncu_path.as_deref(), cfg.baseline_report);
+
     BenchResult {
         wall_times_ms,
         hits: last_hits,
         ncu_report_path: ncu_path,
         metrics,
+        raw_metrics,
+        scheme_a_outcome,
     }
+}
+
+/// Emit the §7 Exp 3 diagnostic block (raw-metric table + mechanism
+/// classification) when the configured kernel is a Scheme A variant.
+/// No-op for non-Scheme-A kernels.
+///
+/// Kept as a free function so the main `run_bench` body stays
+/// linear; returns the populated diagnostic fields so the caller
+/// can plumb them into the [`BenchResult`].
+fn emit_scheme_a_diagnostics(
+    cfg: &BenchConfig<'_>,
+    current_report: Option<&Path>,
+    baseline_report: Option<&Path>,
+) -> (Option<RawNcuMetrics>, Option<SchemeAOutcome>) {
+    if !cfg.kernel.wants_scheme_a_diagnostics() {
+        return (None, None);
+    }
+    let Some(ncu_exe) = find_ncu() else {
+        eprintln!("(ncu not found; skipping §7 Exp 3 raw-metric extraction)");
+        return (None, None);
+    };
+    let current_raw =
+        current_report.and_then(|p| extract_raw_metrics(&ncu_exe, p, SCHEME_A_RAW_METRICS));
+    let baseline_raw =
+        baseline_report.and_then(|p| extract_raw_metrics(&ncu_exe, p, SCHEME_A_RAW_METRICS));
+
+    eprintln!("== §7 Exp 3 metrics (Scheme A vs baseline) ==");
+    if current_raw.is_none() {
+        eprintln!("(ncu raw-metric extraction failed; ensure report exists)");
+    }
+    // Column widths: metric (62) + baseline (14) + current (14) +
+    // delta (14). Total ~104, aligned with the above table's width.
+    eprintln!(
+        "  {:<62} {:>14} {:>14} {:>16}",
+        "Metric", "Baseline", "Scheme A", "Delta"
+    );
+    eprintln!("  {}", "-".repeat(110));
+    for name in SCHEME_A_RAW_METRICS {
+        let base_str = baseline_raw
+            .as_ref()
+            .map(|r| r.format(name))
+            .unwrap_or_else(|| "—".to_string());
+        let curr_str = current_raw
+            .as_ref()
+            .map(|r| r.format(name))
+            .unwrap_or_else(|| "—".to_string());
+        let delta_str = match (
+            baseline_raw.as_ref().and_then(|r| r.numeric(name)),
+            current_raw.as_ref().and_then(|r| r.numeric(name)),
+        ) {
+            (Some(b), Some(c)) if b.abs() > 0.0 => {
+                let delta = c - b;
+                let pct = delta / b * 100.0;
+                format!("{delta:+.3e} ({pct:+.1}%)")
+            }
+            (Some(b), Some(c)) => {
+                let delta = c - b;
+                format!("{delta:+.3e}")
+            }
+            _ => "—".to_string(),
+        };
+        eprintln!(
+            "  {:<62} {:>14} {:>14} {:>16}",
+            name, base_str, curr_str, delta_str
+        );
+    }
+    eprintln!();
+
+    // Mechanism classification — only meaningful when we have both
+    // baseline and current raw-metric payloads plus duration from
+    // the standard details parse.
+    let outcome = if let (Some(cur), Some(base)) = (&current_raw, &baseline_raw) {
+        // Duration and achieved occupancy come from the details
+        // page (NcuMetrics) rather than the raw page; re-import
+        // each report here rather than threading the earlier parses
+        // through so emit_scheme_a_diagnostics stays self-contained.
+        let cur_details = current_report.and_then(|p| reparse_details(&ncu_exe, p));
+        let base_details = baseline_report.and_then(|p| reparse_details(&ncu_exe, p));
+        let dur_cur = cur_details
+            .as_ref()
+            .and_then(|m| parse_numeric_value(&m.format_value("Duration")));
+        let dur_base = base_details
+            .as_ref()
+            .and_then(|m| parse_numeric_value(&m.format_value("Duration")));
+        let occ_cur = cur_details
+            .as_ref()
+            .and_then(|m| parse_numeric_value(&m.format_value("Achieved Occupancy")));
+        let occ_base = base_details
+            .as_ref()
+            .and_then(|m| parse_numeric_value(&m.format_value("Achieved Occupancy")));
+
+        let verdict = classify_scheme_a_outcome(
+            dur_base,
+            dur_cur,
+            base.numeric("launch__registers_per_thread"),
+            cur.numeric("launch__registers_per_thread"),
+            base.numeric("launch__local_memory_per_thread_bytes"),
+            cur.numeric("launch__local_memory_per_thread_bytes"),
+            base.numeric("smsp__inst_executed_op_ldl.sum"),
+            cur.numeric("smsp__inst_executed_op_ldl.sum"),
+            occ_base,
+            occ_cur,
+            base.numeric("lts__t_bytes_op_write.sum.per_second"),
+            cur.numeric("lts__t_bytes_op_write.sum.per_second"),
+        );
+        eprintln!("Outcome classification: {}", verdict.label());
+        Some(verdict)
+    } else {
+        eprintln!(
+            "Outcome classification: (unavailable — run with --baseline \
+             <128-bit frontier .ncu-rep> to enable the §7 Exp 3 diff)"
+        );
+        None
+    };
+    eprintln!();
+
+    (current_raw, outcome)
+}
+
+/// Re-parse the details page of an ncu report. Helper for
+/// [`emit_scheme_a_diagnostics`] — kept as a standalone function so
+/// the single-responsibility factoring survives future changes to
+/// the CLI arg ordering in `ncu --import`.
+fn reparse_details(ncu_exe: &Path, report: &Path) -> Option<NcuMetrics> {
+    let csv_output = Command::new(ncu_exe)
+        .args(["--import"])
+        .arg(report)
+        .args(["--csv", "--page", "details"])
+        .output()
+        .ok()?;
+    let csv_str = String::from_utf8_lossy(&csv_output.stdout);
+    Some(NcuMetrics::parse(&csv_str))
 }
 
 #[cfg(test)]
@@ -503,5 +1110,155 @@ mod tests {
             KernelKind::Frontier.ncu_kernel_name(),
             gpu_search::kernels::FRONTIER_BINARY
         );
+    }
+
+    #[cfg(feature = "scheme-a")]
+    #[test]
+    fn kernel_kind_frontier_scheme_a_parse_and_name() {
+        // Feature-gated: verify the Scheme A frontier variant parses,
+        // maps to the right gpu_search constant, and produces the same
+        // subcommand args / launch-skip as the default frontier kernel
+        // (the feature flag does the compile-time dispatch in
+        // main.rs; the bench subcommand only needs to route the ncu
+        // kernel-name correctly).
+        let k = KernelKind::parse("frontier-scheme-a").unwrap();
+        assert!(matches!(k, KernelKind::FrontierSchemeA));
+        assert_eq!(
+            k.ncu_kernel_name(),
+            gpu_search::kernels::FRONTIER_BINARY_SCHEME_A
+        );
+        assert_eq!(k.as_str(), "frontier-scheme-a");
+        // launch_skip and subcommand_args mirror the 128-bit frontier.
+        assert_eq!(
+            k.launch_skip(17),
+            KernelKind::Frontier.launch_skip(17),
+            "Scheme A frontier must track the default frontier's \
+             launch-enumeration so a single --launch-skip derivation \
+             hits the final decomposition"
+        );
+        assert_eq!(
+            k.subcommand_args("mul", 17),
+            KernelKind::Frontier.subcommand_args("mul", 17),
+            "Scheme A frontier reuses the `frontier` subcommand; \
+             the scheme-a feature switches the dispatch in main.rs"
+        );
+        assert!(k.wants_scheme_a_diagnostics());
+        assert!(!KernelKind::Frontier.wants_scheme_a_diagnostics());
+    }
+
+    #[test]
+    fn parse_numeric_value_tolerates_units_and_commas() {
+        // Every value format ncu emits that our diff table needs to
+        // parse. Drift in ncu's CSV formatting should fail here first.
+        assert_eq!(parse_numeric_value("38"), Some(38.0));
+        assert_eq!(parse_numeric_value("192 byte"), Some(192.0));
+        assert_eq!(parse_numeric_value("1,234,567"), Some(1_234_567.0));
+        assert_eq!(parse_numeric_value("12.3%"), Some(12.3));
+        assert_eq!(parse_numeric_value("7.2e8"), Some(7.2e8));
+        assert_eq!(parse_numeric_value(" 2.5 ms "), Some(2.5));
+        assert_eq!(parse_numeric_value("n/a"), None);
+        assert_eq!(parse_numeric_value(""), None);
+    }
+
+    #[test]
+    fn classify_scheme_a_register_pressure_dominated() {
+        // Mimic the §7 Exp 3 outcome (A) signature: registers 38 → 28
+        // (~26% drop), occupancy 82 → 95, duration recovers.
+        let v = classify_scheme_a_outcome(
+            Some(100.0),  // dur_base_ns
+            Some(60.0),   // dur_cur_ns (40% faster)
+            Some(38.0),   // regs_base
+            Some(28.0),   // regs_cur (~26% drop)
+            Some(640.0),  // lmem_base
+            Some(640.0),  // lmem_cur — unchanged
+            Some(1.0e9),  // ldl_base
+            Some(1.0e9),  // ldl_cur — unchanged
+            Some(82.0),   // occ_base
+            Some(95.0),   // occ_cur (rose)
+            Some(5.0e11), // bw_base
+            Some(5.0e11), // bw_cur — unchanged
+        );
+        assert_eq!(v, SchemeAOutcome::RegisterPressureDominated);
+    }
+
+    #[test]
+    fn classify_scheme_a_local_memory_dominated() {
+        // Outcome (B): lmem drops ≥ 1 KiB, ldl drops comparably,
+        // registers stay flat, duration recovers.
+        let v = classify_scheme_a_outcome(
+            Some(100.0), // dur_base
+            Some(55.0),  // dur_cur
+            Some(38.0),
+            Some(37.0), // regs: only 2.6% drop — A does NOT fire
+            Some(2048.0),
+            Some(1024.0), // lmem: -1024 B (1 KiB)
+            Some(1.0e9),
+            Some(4.0e8), // ldl: -60%
+            Some(82.0),
+            Some(82.0),
+            Some(5.0e11),
+            Some(5.0e11),
+        );
+        assert_eq!(v, SchemeAOutcome::LocalMemoryDominated);
+    }
+
+    #[test]
+    fn classify_scheme_a_output_bandwidth_dominated() {
+        // Outcome (D): write bandwidth drops ≥ 20%, nothing else
+        // moves meaningfully, duration recovers.
+        let v = classify_scheme_a_outcome(
+            Some(100.0),
+            Some(70.0),
+            Some(38.0),
+            Some(38.0),
+            Some(640.0),
+            Some(640.0),
+            Some(1.0e9),
+            Some(1.0e9),
+            Some(82.0),
+            Some(82.0),
+            Some(5.0e11),
+            Some(3.0e11), // 40% drop
+        );
+        assert_eq!(v, SchemeAOutcome::OutputBandwidthDominated);
+    }
+
+    #[test]
+    fn classify_scheme_a_no_recovery() {
+        // Outcome (E): none of the rules fire; duration didn't recover.
+        let v = classify_scheme_a_outcome(
+            Some(100.0),
+            Some(115.0), // slower
+            Some(38.0),
+            Some(37.0),
+            Some(640.0),
+            Some(632.0),
+            Some(1.0e9),
+            Some(9.9e8),
+            Some(82.0),
+            Some(80.0),
+            Some(5.0e11),
+            Some(4.9e11),
+        );
+        assert_eq!(v, SchemeAOutcome::NoRecovery);
+    }
+
+    #[test]
+    fn classify_scheme_a_unclassifiable_without_duration() {
+        let v = classify_scheme_a_outcome(
+            None,
+            None,
+            Some(38.0),
+            Some(28.0),
+            Some(640.0),
+            Some(640.0),
+            Some(1.0e9),
+            Some(1.0e9),
+            Some(82.0),
+            Some(95.0),
+            Some(5.0e11),
+            Some(5.0e11),
+        );
+        assert_eq!(v, SchemeAOutcome::Unclassifiable);
     }
 }

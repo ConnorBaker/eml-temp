@@ -92,6 +92,8 @@
 //! `cargo test -p gpu-search --lib` with no flags.
 
 pub mod bytecode;
+#[cfg(feature = "candidate-ext")]
+pub mod candidate_ext;
 pub mod equiv_audit;
 pub mod launch_frontier;
 mod launch_pilot;

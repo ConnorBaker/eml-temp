@@ -61,7 +61,11 @@ enum Commands {
     Bench {
         /// Which kernel to profile: search | pilot | frontier.
         /// Each routes to the matching tree-search subcommand and
-        /// ncu --kernel-name.
+        /// ncu --kernel-name. When built with `--features scheme-a`
+        /// the `frontier-scheme-a` kernel becomes available; pair it
+        /// with `--baseline <128-bit frontier .ncu-rep>` to get the
+        /// §7 Exp 3 metric-diff table and mechanistic classification
+        /// (see docs/research/smaller_fingerprints.md §7 Exp 3).
         #[arg(long, default_value = "search")]
         kernel: String,
         /// Target function (used by search and frontier; ignored by pilot).
@@ -129,6 +133,15 @@ enum Commands {
         /// Maximum K value.
         #[arg(long, default_value = "17")]
         max_k: u32,
+        /// Frontier driver: `memory` (default, in-memory sort+dedup)
+        /// or `ext` (Candidate-Ext Graefe external sort, requires
+        /// `--features candidate-ext`). See
+        /// `docs/research/radix_partitioning.md` §10 E6 for the
+        /// comparison rationale and
+        /// `crates/gpu-search/src/candidate_ext/` for the driver
+        /// implementation.
+        #[arg(long, default_value = "memory")]
+        driver: String,
     },
     /// Pilot: estimate |R(K)| — the count of distinct canonical forms
     /// reachable by trees of leaf count (K+1)/2. Decides whether a
@@ -376,14 +389,191 @@ fn main() {
                 }
             }
         }
-        Commands::Frontier { target, max_k } => {
+        Commands::Frontier {
+            target,
+            max_k,
+            driver,
+        } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (target, max_k);
+                let _ = (target, max_k, driver);
                 eprintln!("frontier requires --features gpu");
                 std::process::exit(1);
             }
+            // Early dispatch for `--driver ext`: this branch is only
+            // reachable when `--features candidate-ext` is active.
+            // A user passing `--driver ext` without the feature
+            // compiled in gets an informative error rather than a
+            // silent fall-through to the in-memory driver.
+            #[cfg(all(feature = "gpu", feature = "candidate-ext", not(feature = "scheme-a")))]
+            if driver == "ext" {
+                let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
+                    eprintln!(
+                        "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                    );
+                    std::process::exit(1);
+                });
+                let seeds = gpu_search::default_binary_seeds();
+                let cfg = gpu_search::candidate_ext::CandidateExtConfig {
+                    verbose: true,
+                    ..Default::default()
+                };
+                let start = std::time::Instant::now();
+                match gpu_search::candidate_ext::run_candidate_ext_search(
+                    &seeds,
+                    Some(target_fp),
+                    max_k,
+                    cfg,
+                ) {
+                    Ok(r) => {
+                        eprintln!(
+                            "\n=== Frontier search (Candidate-Ext, target={target}, max_k={max_k}) ==="
+                        );
+                        println!("k,new_forms");
+                        let mut cum = 0u64;
+                        for (k, sz) in &r.per_level_sizes {
+                            cum += *sz as u64;
+                            println!("{k},{sz}");
+                            eprintln!("  R_{k} = {sz}   cumulative = {cum}");
+                        }
+                        eprintln!("Total pairs: {}", r.total_pairs);
+                        eprintln!("Total overflow: {}", r.total_overflow);
+                        eprintln!("Total spills: {}", r.total_spills);
+                        eprintln!(
+                            "Total spill bytes: {:.2} GB",
+                            (r.total_spill_bytes as f64) / (1u64 << 30) as f64
+                        );
+                        // Aggregate per-layer breakdown for E6's
+                        // wall-clock comparison table.
+                        let (mut kernel_ms_sum, mut btree_ms_sum, mut spill_ms_sum) =
+                            (0u64, 0u64, 0u64);
+                        let (mut merge_ms_sum, mut reg_ms_sum, mut arena_ms_sum) =
+                            (0u64, 0u64, 0u64);
+                        for t in &r.per_layer_timing {
+                            kernel_ms_sum += t.kernel_ms;
+                            btree_ms_sum += t.btree_insert_ms;
+                            spill_ms_sum += t.spill_ms;
+                            merge_ms_sum += t.merge_ms;
+                            reg_ms_sum += t.registry_merge_ms;
+                            arena_ms_sum += t.arena_ms;
+                        }
+                        eprintln!(
+                            "  breakdown: kernel {}ms btree {}ms spill {}ms merge {}ms reg-merge {}ms arena {}ms",
+                            kernel_ms_sum,
+                            btree_ms_sum,
+                            spill_ms_sum,
+                            merge_ms_sum,
+                            reg_ms_sum,
+                            arena_ms_sum,
+                        );
+                        match r.target_k {
+                            Some(k) => {
+                                let witness_bytes =
+                                    r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
+                                eprintln!(
+                                    "Target '{target}' first reached at K={k} \
+                                     ({witness_bytes}-byte witness)"
+                                );
+                            }
+                            None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
+                        }
+                        eprintln!("Wall clock: {:?}", start.elapsed());
+                    }
+                    Err(e) => {
+                        eprintln!("cand-ext frontier search failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+                return;
+            }
+            #[cfg(all(feature = "gpu", not(feature = "candidate-ext")))]
+            if driver == "ext" {
+                eprintln!(
+                    "--driver ext requires --features candidate-ext; rebuild with:\n\
+                     cargo build --release -p tree-search --features candidate-ext"
+                );
+                std::process::exit(1);
+            }
+            // Combining candidate-ext + scheme-a is not implemented. The
+            // Candidate-Ext driver hard-codes the 128-bit `fp` registry +
+            // arena format; composing it with Scheme A's 64-bit fp +
+            // recheck pipeline is listed as a stretch item in the E6
+            // landing report. Rather than silently route `--driver ext`
+            // through the scheme-a dispatch below (which ignores the
+            // user-requested driver), bail loudly.
+            #[cfg(all(feature = "gpu", feature = "candidate-ext", feature = "scheme-a"))]
+            if driver == "ext" {
+                eprintln!(
+                    "--driver ext + --features scheme-a is not yet supported. \
+                     The Candidate-Ext pipeline is 128-bit fp only; rebuild without scheme-a \
+                     (or use --driver memory)."
+                );
+                std::process::exit(1);
+            }
             #[cfg(feature = "gpu")]
+            if driver != "memory" && driver != "ext" {
+                eprintln!("--driver must be 'memory' or 'ext', got {driver:?}");
+                std::process::exit(1);
+            }
+            // When `--features scheme-a` is active, the frontier
+            // subcommand dispatches to the 64-bit single-channel
+            // path (`run_frontier_search_scheme_a`) instead of the
+            // default 128-bit path. The `bench frontier-scheme-a`
+            // kernel name relies on this dispatch so ncu profiles
+            // the right extern "C" function. See
+            // docs/research/smaller_fingerprints.md §7 Exp 3 for
+            // the measurement context.
+            #[cfg(all(feature = "gpu", feature = "scheme-a"))]
+            {
+                let target_fp = gpu_search::scheme_a::scheme_a_target_fingerprint(&target)
+                    .unwrap_or_else(|| {
+                        eprintln!(
+                            "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                        );
+                        std::process::exit(1);
+                    });
+                let seeds = gpu_search::launch_frontier::default_binary_seeds_sa();
+                let start = std::time::Instant::now();
+                match gpu_search::launch_frontier::run_frontier_search_scheme_a(
+                    &seeds,
+                    Some(target_fp),
+                    max_k,
+                ) {
+                    Ok(r) => {
+                        eprintln!(
+                            "\n=== Frontier search (Scheme A, target={target}, max_k={max_k}) ==="
+                        );
+                        println!("k,new_forms");
+                        let mut cum = 0u64;
+                        for (k, sz) in &r.per_level_sizes {
+                            cum += *sz as u64;
+                            println!("{k},{sz}");
+                            eprintln!("  R_{k} = {sz}   cumulative = {cum}");
+                        }
+                        eprintln!("Total pairs: {}", r.total_pairs);
+                        eprintln!("Total overflow: {}", r.total_overflow);
+                        eprintln!("Total rechecks: {}", r.total_rechecks);
+                        eprintln!("Kept collisions: {}", r.total_kept_collisions);
+                        match r.target_k {
+                            Some(k) => {
+                                let witness_bytes =
+                                    r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
+                                eprintln!(
+                                    "Target '{target}' first reached at K={k} \
+                                     ({witness_bytes}-byte witness)"
+                                );
+                            }
+                            None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
+                        }
+                        eprintln!("Wall clock: {:?}", start.elapsed());
+                    }
+                    Err(e) => {
+                        eprintln!("frontier (scheme-a) search failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            #[cfg(all(feature = "gpu", not(feature = "scheme-a")))]
             {
                 let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
                     eprintln!(

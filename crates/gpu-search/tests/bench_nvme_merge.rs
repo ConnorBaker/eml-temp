@@ -6,11 +6,76 @@
 //! stream, write the 1.25 GB output. Measures achieved sequential
 //! read + merge + write throughput.
 //!
+//! **All file I/O uses `O_DIRECT`** so the throughput numbers are
+//! cold-cache (bypassing both the kernel page cache and ZFS's ARC).
+//! Running a warm-cache variant against this same benchmark is not
+//! supported; re-running without the flag and with a hot cache would
+//! just report ARC throughput, which is a different quantity from
+//! "disk can sustain N GB/s end-to-end". The aligned-buffer
+//! requirement (page-size alignment on both the memory address and
+//! the transfer size) is satisfied by allocating a 4 KiB-aligned
+//! scratch buffer via `std::alloc::alloc_zeroed` and sizing transfers
+//! to a multiple of the page.
+//!
 //! Gated behind `#[ignore]` — run with:
 //!     cargo test --release -p gpu-search --test bench_nvme_merge -- --ignored --nocapture
 
-use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::fs::OpenOptions;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
+
+/// Linux `O_DIRECT` value on the supported architectures (x86_64,
+/// aarch64 — both 0o40000). Hardcoded to avoid a `libc` dependency
+/// on the test crate; the project already builds Linux-only via
+/// the `cuda` nix shell, so the cross-arch branch would be dead code.
+const O_DIRECT: i32 = 0o40000;
+
+/// Alignment required for `O_DIRECT` memory + transfer sizes. 4 KiB
+/// works on every NVMe drive + ZFS configuration we run against; the
+/// Linux kernel documentation lists 512 as the theoretical minimum
+/// but modern NVMe uses 4 KiB sectors and ZFS volume blocks are also
+/// 4 KiB-aligned.
+const PAGE: usize = 4096;
+
+/// Page-aligned owned byte buffer used as the source / destination for
+/// `O_DIRECT` reads + writes. Manual `alloc` + `dealloc` because
+/// `Vec<u8>` is only guaranteed `align_of::<u8>() == 1`.
+struct AlignedBuf {
+    ptr: *mut u8,
+    layout: Layout,
+    len: usize,
+}
+
+impl AlignedBuf {
+    fn new(len: usize) -> Self {
+        assert!(
+            len % PAGE == 0,
+            "AlignedBuf size {len} must be page-multiple"
+        );
+        let layout = Layout::from_size_align(len, PAGE).expect("valid PAGE layout");
+        // `alloc_zeroed` avoids UB when the buffer is read before a
+        // full overwrite; the zero init is cheap (one memset call,
+        // ~3 GB/s-ish, dwarfed by the disk traffic below).
+        let ptr = unsafe { alloc_zeroed(layout) };
+        assert!(!ptr.is_null(), "AlignedBuf allocation failed");
+        Self { ptr, layout, len }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl Drop for AlignedBuf {
+    fn drop(&mut self) {
+        unsafe { dealloc(self.ptr, self.layout) };
+    }
+}
 
 #[inline(always)]
 fn xorshift64(state: &mut u64) -> u64 {
@@ -34,15 +99,32 @@ fn fill_sorted_u128(buf: &mut [u128], seed: u64) {
 }
 
 fn write_u128_file(path: &std::path::Path, buf: &[u128]) -> std::io::Result<std::time::Duration> {
-    let file = File::create(path)?;
-    let mut w = BufWriter::with_capacity(16 * 1024 * 1024, file);
-    let bytes: &[u8] =
-        unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len() * 16) };
+    let total_bytes = buf.len() * 16;
+    assert!(
+        total_bytes % PAGE == 0,
+        "write size {total_bytes} must be page-multiple for O_DIRECT"
+    );
+
+    // Stage into a page-aligned buffer. u128 is 16-byte aligned, which
+    // is not enough for O_DIRECT. Copying once here is the cost of
+    // direct I/O + is analogous to the old BufWriter's internal copy.
+    let mut aligned = AlignedBuf::new(total_bytes);
+    let src: &[u8] = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, total_bytes) };
+    aligned.as_mut_slice().copy_from_slice(src);
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(O_DIRECT)
+        .open(path)?;
+
     let start = std::time::Instant::now();
-    w.write_all(bytes)?;
-    w.flush()?;
-    // Force fsync to include durability cost in the measurement.
-    w.get_ref().sync_all()?;
+    file.write_all(aligned.as_slice())?;
+    // Force fsync to include durability cost in the measurement. With
+    // O_DIRECT most data reaches the drive before this returns, but
+    // the filesystem metadata flush is still pending.
+    file.sync_all()?;
     Ok(start.elapsed())
 }
 
@@ -50,18 +132,30 @@ fn read_u128_file(
     path: &std::path::Path,
     out: &mut Vec<u128>,
 ) -> std::io::Result<std::time::Duration> {
-    let mut file = File::open(path)?;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_DIRECT)
+        .open(path)?;
     let len = file.metadata()?.len() as usize;
     assert!(len % 16 == 0);
+    assert!(
+        len % PAGE == 0,
+        "read size {len} must be page-multiple for O_DIRECT"
+    );
     let n = len / 16;
     out.clear();
     out.resize(n, 0u128);
-    let bytes: &mut [u8] =
-        unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, n * 16) };
+
+    // Read into a page-aligned buffer, then copy into `out`. The copy
+    // is the reader-side analog of the writer's stage-in.
+    let mut aligned = AlignedBuf::new(len);
+
     let start = std::time::Instant::now();
     file.seek(SeekFrom::Start(0))?;
-    let mut r = BufReader::with_capacity(16 * 1024 * 1024, file);
-    r.read_exact(bytes)?;
+    file.read_exact(aligned.as_mut_slice())?;
+    let dst: &mut [u8] =
+        unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, len) };
+    dst.copy_from_slice(aligned.as_slice());
     Ok(start.elapsed())
 }
 
@@ -98,8 +192,6 @@ fn nvme_merge_throughput() {
     // Separate tmp dir so we don't stomp anything.
     let tmpdir = std::env::temp_dir().join("eml_nvme_bench");
     std::fs::create_dir_all(&tmpdir).unwrap();
-    let old_path = tmpdir.join("old_partition.u128");
-    let merged_path = tmpdir.join("merged_partition.u128");
 
     eprintln!("\n== NVMe write-read-merge cycle (streaming §6.D) ==");
     eprintln!(

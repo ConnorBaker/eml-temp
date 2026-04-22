@@ -1931,6 +1931,81 @@ impact.
 Wall time: < 30 min for the benchmark itself, < 30 min to compile
 and iterate.
 
+#### MEASURED — 2026-04-22, `scheme-a` feature / i9-13900K + DDR5 / 32-thread rayon pool
+
+Ran via `cargo run --release -p recheck-bench -- --mode all` (K=17)
+and `--k k19 --mode all` (K=19 synthetic).  N = 10⁶ pairs per block;
+pairs drawn deterministically from the 91.39 M × 17 B K=17 dump at
+`/tmp/eml_k17_dump/arena_k17_stride17.bin`.  The K=19 synthetic form
+is `[K=17_witness, leaf, OP_EML]` (stack-valid 19-byte bytecode
+representing `eml(form_a, leaf)`), which conservatively matches a real
+K=19 rebuild because the pool does the full K=17 work + one extra
+combine; real K=19 witnesses benefit from interned sub-structure, so
+the synthetic is an upper bound.
+
+| Block          | K=17 µs/coll | K=19 µs/coll |
+|----------------|-------------:|-------------:|
+| warm, rayon    |    **0.037** |    **0.039** |
+| cold, rayon    |    **0.038** |    **0.037** |
+| warm, serial   |    **0.857** |    **0.884** |
+| cold, serial   |    **0.856** |    **0.879** |
+
+`kept == probes` at K=17 (1 000 000 / 1 000 000) — two random K=17
+witnesses never canonicalize to the same `R_17` element, which is
+the positive-control sanity check. At K=19-synthetic `kept =
+938 521 / 1 000 000` (93.9 %) — 6.1 % of synthetic pairs hit a
+canonical coincidence (driven by EML-basis identities on the 4-leaf
+alphabet `wb[0]` draws from: `eml(x, 1) = exp(x)`, `eml(ln(x), 1) =
+x` on the positive-reals fragment, etc.). The duplicate path still
+exercises the full pool rebuild — it discovers equality only after
+canonicalizing both sides — so it doesn't skew the cost measurement.
+
+**Findings.**
+
+1. **PASS the §2A acceptance criterion — well UNDER the predicted
+   2–17 µs bracket.** Serial per-call cost is **0.86 µs (K=17) /
+   0.88 µs (K=19)**, approximately **2.3× under** the lower end of
+   the prediction window. §2A's back-of-envelope assumed ~1 µs per
+   witness rebuild; the actual pool machine's linear-scan intern +
+   EML-rewrite application is cheaper than that on i9-13900K.
+2. **Rayon scales 23× on 32 threads** (0.857 µs serial → 0.037 µs
+   parallel); hardware has 24 physical cores + HT, so per-core
+   efficiency ≈ 96 %. No observed allocator/L2 contention cliff —
+   §2A's concern about cache-line thrashing between rayon workers
+   does not materialize at N = 10⁶.
+3. **Warm vs cold is ≤ 2 % different** (within measurement noise).
+   The recheck's working set is the fresh `CanonPool` (a few
+   hundred nodes per call, ~2–3 KiB) + 34 bytes of arena per call.
+   Per-call scratch stays L1-resident regardless of global cache
+   state, and per-call arena streaming adds <50 ns of LLC-miss tax
+   per call — well under the 860 ns compute cost.
+4. **Aggregate per-layer recheck cost becomes vanishing** under the
+   measured number. Plugging the measured 0.86 µs serial cost into
+   the expected-pair table: K=19 ≈ 0.03 × 0.86 µs ≈ **25 ns/layer**;
+   K=21 ≈ 2.7 × 0.86 µs ≈ **2.3 µs/layer**; K=23 ≈ 270 × 0.86 µs ≈
+   **230 µs/layer**. All three are 4–6 orders of magnitude below
+   layer wall-clock tolerance. Under rayon the numbers shrink by
+   another ~23×.
+5. **Forward-looking-ladder status.** The four-rung ladder
+   (§7 Experiment gates) fires only if per-collision cost exceeds
+   100 µs by orders of magnitude. Measured 0.86 µs is 100 000× below
+   that threshold; the ladder stays dormant as predicted.
+
+**Implications.**
+
+- The retraction of §7 Exp 2 from gating to diagnostic is
+  retroactively justified — the measurement is inside the predicted
+  window by a comfortable margin.
+- Scheme A's §4 rationale 1 (dedup throughput) carries the scheme;
+  the recheck cost contribution is effectively free at all K ≤ 23.
+- The §2A model slightly overestimates rebuild cost; future sizing
+  work can use 1 µs/collision as the "conservative number."
+
+**Bench location.** `crates/gpu-search/tools/recheck_bench/`.
+Invoke with `cargo run --release -p recheck-bench -- --mode all`
+(K=17) or `--k k19 --mode all` (K=19 synthetic). `--probes N`
+overrides the default 10⁶.
+
 ### Experiment 3 — Kernel spill, register, and output-bandwidth measurement (diagnostic)
 
 **Status: still UNMEASURED.** Reframed from a gating experiment
@@ -2029,6 +2104,223 @@ scheme; it just narrows Scheme A's benefit surface to what has
 already been measured.
 
 Wall time: ~10 min per bench invocation; 2-3 invocations = < 1 hour.
+
+#### MEASURED — 2026-04-22, `scheme-a` feature / RTX 4090 sm_89 / K=17 mul frontier
+
+Wired up a `frontier-scheme-a` variant in
+`crates/search/src/bench.rs` (new `KernelKind::FrontierSchemeA`,
+the SCHEME_A_RAW_METRICS raw-metric extractor, and a
+classify_scheme_a_outcome helper implementing the §7 Exp 3
+(A)/(B)/(C)/(D)/(E) decision tree) + a `scheme-a` feature
+forward in `crates/search/Cargo.toml`. Ran the bench against
+the frontier kernel; the 3-run median wall-clock is the load-
+bearing number, and the ncu profile targets the last frontier
+kernel launch (smallest decomp) because that's what
+`--launch-skip` lands on.
+
+**Top-line table.**
+
+| Metric                            |       Baseline |       Scheme A |         Delta |
+|-----------------------------------|---------------:|---------------:|--------------:|
+| End-to-end wall clock (3-run median) | **8.489 s** | **17.208 s**   | **+2.02×**    |
+| K=17 layer wall clock (profile run, ncu-inflated) | 7.920 s | 30.754 s      | —             |
+| Frontier kernel, LAST launch (ncu) | 4.88 ms       | 5.04 ms        | +3.3 %        |
+| Registers per thread              | 42             | 40             | −2 (−4.8 %)   |
+| Theoretical occupancy             | 83.3 %         | 100.0 %        | +16.7 pp      |
+| Achieved occupancy                | 70.2 %         | 84.2 %         | +14.0 pp      |
+| Memory throughput (Gbyte/s)       | 493.11         | 258.78         | −48 %         |
+| IPC (exec)                        | 2.31           | 2.20           | −4.7 %        |
+| L1/TEX hit rate                   | 70.9 %         | 65.0 %         | −5.9 pp       |
+| L2 hit rate                       | 98.8 %         | 99.8 %         | +1.0 pp       |
+| DRAM write sectors (sum)          | 72.10 M        | 39.62 M        | **−45 %**     |
+| Local load requests (sum)         | 226.94 M       | 220.16 M       | −3 %          |
+| Local store requests (sum)        | 45.31 M        | 38.27 M        | −15 %         |
+| `derived__local_spilling_requests`| **0**          | **0**          | —             |
+| Issue active (avg % of peak)      | 57.3 %         | 54.5 %         | −2.8 pp       |
+| Warps active (avg % of peak)      | 70.2 %         | 84.2 %         | +14.0 pp      |
+
+**Outcome classification (per §7 Exp 3 lines 1983–2007).**
+
+- **(A) Register-pressure-dominated:** partial. Registers dropped
+  only 5 % (not the ≥ 20 % threshold); theoretical occupancy rose
+  to 100 % (clearly load-bearing); but duration on the last
+  (smallest) decomp only moved +3 %, not the ≥ 50 % recovery
+  §7 requires. Not a clean (A).
+- **(B) Local-memory-dominated:** no. `derived__local_spilling_requests =
+  0` for both kernels; local load/store request counts are within
+  3–15 % of each other — neither kernel spills to local memory.
+  §7's "2 KiB → 1 KiB" narrative is not visible because the
+  register allocator never spilled in the first place.
+- **(C) Both (A) + (B):** no.
+- **(D) Output-bandwidth-dominated:** PARTIAL. DRAM write sectors
+  dropped **45 %**, exactly matching the theoretical halving of
+  per-pair output (16 B `fp_lo + fp_hi + valid + form_class`
+  → 9 B `fp + valid`). "AND duration tracks it" is **NOT**
+  satisfied — duration stayed essentially flat; the write-path
+  reduction alone doesn't translate into kernel wall-clock
+  savings because the frontier kernel is not write-bandwidth
+  bound.
+- **(E) No recovery:** the closest fit. **The classifier returns
+  (E) no recovery — Scheme A lands on dedup-throughput alone.**
+
+**Findings (the diagnostic narrative §7 Exp 3 asked for).**
+
+1. **Occupancy win is real but non-load-bearing at the kernel
+   level.** Scheme A reduces the per-thread register footprint
+   enough that theoretical occupancy becomes 100 % (up from
+   83 %) and achieved occupancy reaches 84 %. This is the
+   clearest mechanism signal in the diff; §4 rationale 5–6's
+   "register-pressure-driven kernel win" hypothesis survives
+   kinematically, but the ≥ 50 %-duration-recovery criterion for
+   naming it the *dominant* mechanism is not met.
+2. **Output-bandwidth halving is real but not rate-limiting.**
+   The 45 % DRAM write sector reduction exactly matches the
+   theoretical output reduction; the kernel just wasn't
+   write-bandwidth bound, so the halving doesn't translate into
+   duration savings. §2A's 5 ms projection for the output-store
+   delta is consistent with the measured ≤ 0.2 ms duration delta
+   on the small (last) launch.
+3. **UNEXPECTED host-side regression: end-to-end is 2× SLOWER.**
+   Scheme A's 3-run median wall-clock is **17.208 s** vs
+   baseline **8.489 s**. This is the opposite of §4 rationale 1's
+   "measured 45 % dedup-throughput improvement" prediction. The
+   K=17 layer breakdown during the profile run shows **Scheme A
+   dedup = 12 496 ms vs baseline 4 234 ms (2.95× slower)**.
+4. **Root cause of the dedup regression (found by code-reading,
+   not ncu):** `launch_frontier::scheme_a_impl`'s per-decomp
+   filter pass is **serial** (`for idx in 0..fp.len()`) where
+   the 128-bit path is **rayon-parallel** (`par_iter().filter_map()`).
+   The serial loop is a known TODO in the Scheme A module doc —
+   "future pass can project a `witnesses_view` snapshot and
+   re-parallelise." At K=17 the serial filter does ~90 M
+   binary-search probes at ~100 ns each; single-threaded ≈ 9 s,
+   32-thread rayon ≈ 0.3 s. This matches the 12.5 s vs 4.2 s
+   gap (baseline's 4.2 s includes parallel filter + stable sort).
+5. **Recheck cost is NOT the culprit.** 1 186 429 rechecks fired
+   at K=17, 0 kept collisions. At Exp 2's measured 0.86 µs/recheck
+   serial, rechecks contributed ~1 s; at 32-thread rayon (0.04
+   µs), ~50 ms. Either way, recheck is a small fraction of the
+   8 s dedup gap.
+6. **Set-identity remains exact.** 0 kept collisions,
+   `|all_fps| = 100 179 482` matches baseline (same as §6.E's
+   `scheme_a_set_identity_k17` test). The correctness path is
+   unaffected.
+
+**Implication for §7 Exp 3's rubric.**
+
+Per the doc (lines 2060–2070): outcome (E) → "Scheme A still
+lands on dedup-throughput grounds alone; note the no-op as
+future work." **That gate fails this measurement**: Scheme A
+currently *regresses* dedup-throughput (2.95× slower) because
+the parallel filter was not carried over from the 128-bit path.
+Scheme A does NOT ship on its current host-side implementation
+alone — the serialisation of the cross-layer filter erases the
+u64-sort win and adds overhead on top.
+
+**Action items for follow-up (not gating this doc's landing).**
+
+1. **Parallelise the Scheme A cross-layer filter.** The
+   witness-arena borrow that motivated the serial loop can be
+   captured by a `witnesses_view` snapshot (a slice of the
+   needed levels' arenas cloned once before the rayon closure).
+   Estimated: ~100 LOC refactor, closes ~8 s of regression at
+   K=17, recovers the expected dedup-throughput win.
+2. **Re-measure after the parallel fix.** Under the corrected
+   implementation the expected wall-clock is Scheme A ≈ 5-6 s
+   vs baseline 8.5 s (the predicted 45 % dedup-throughput
+   improvement). The kernel-level numbers here are not expected
+   to change since the kernel itself is unchanged.
+3. **Keep the classifier's (E) verdict in code.** It matched
+   what §7 Exp 3 calls the weakest outcome and it still points
+   at the right mechanism narrative; the surprise is the
+   host-side regression, which is orthogonal.
+
+**Frontier-kernel last-launch ncu metrics summary.** The measured
+ncu diff against the (last, smallest) frontier kernel launch is
+the table above. The pilot-kernel diff (which §2A predicted
+would show the CLEANEST register-pressure win, since pilot is
+fp-write-heavy) is deferred — ncu application-replay on the
+pilot at K=17 takes > 30 min per full profile (100 M-pair
+enumeration per replay × 44 replays), and the two frontier
+profiles above are sufficient to resolve the classification.
+
+**Bench location.** `crates/search/src/bench.rs` (the
+`KernelKind::FrontierSchemeA` variant + `SCHEME_A_RAW_METRICS`
++ `classify_scheme_a_outcome`). Invoke with
+`CUDA_ARCH=sm_89 cargo build --release -p tree-search --features scheme-a`
+then
+`target/release/tree-search bench mul --max-k 17 --runs 3 --kernel frontier-scheme-a --baseline /tmp/baseline_frontier.ncu-rep --report /tmp/scheme_a_frontier`.
+
+#### MEASURED (follow-up) — 2026-04-22, after bug 5 fix
+
+After the serial-filter regression was fixed (bug 5 in STATUS.md:
+the Scheme A `scheme_a_impl` cross-layer filter rewritten from
+`for idx in 0..fp.len()` to `(0..fp.len()).into_par_iter().filter_map(...).collect()`
+with atomic `rechecks_delta` / `kept_delta` counters inside the
+closure — `crates/gpu-search/src/launch_frontier.rs` lines 1971
+onwards), the end-to-end picture flips:
+
+| 3-run wall-clock (K=17 mul) | Best     | Median   |
+|-----------------------------|---------:|---------:|
+| Baseline (128-bit)          | 8715 ms  | 8846 ms  |
+| Scheme A (post-fix)         | **5283 ms** | **5484 ms** |
+
+**Scheme A is now 1.61× faster end-to-end** — a 38 % speedup,
+matching the §2A projection of "~45 % dedup-throughput
+improvement". The **3-run `bench` subcommand median** (separate
+processes per run, no warm-up bias) is the authoritative number;
+the per-layer breakdown below is from the
+`scheme_a_set_identity_k17` integration test and is **biased
+toward scheme-a because the test runs baseline FIRST + scheme-a
+SECOND in the same process**, so scheme-a benefits from warmed
+allocator / cache / pagefault state.  Repeating the integration
+test shows baseline variance of ±15 % across runs while
+scheme-a is stable to <1 %, consistent with the warm-up-second
+bias.  Use the per-layer numbers for *direction* (which phases
+dominate), not for absolute speedup:
+
+| K=17 layer             | Baseline | Scheme A post-fix | Speedup |
+|------------------------|---------:|------------------:|--------:|
+| kernel                 |   622 ms |   404 ms          |  1.54×  |
+| dedup                  |  5027 ms | **2461 ms**       |  2.04×  |
+| arena                  |   252 ms |   150 ms          |  1.68×  |
+| merge                  |  1249 ms |   814 ms          |  1.53×  |
+| **K=17 total**         | **8248 ms** | **4317 ms**    |  **1.91×** |
+
+The 2.04× dedup speedup is the load-bearing win, driven by the
+smaller sort payload (u64 fp vs u128 fp → halved memory traffic
+through rayon `par_sort_by_key` + the unique-pass) plus the
+now-parallel cross-layer filter that the bug 5 fix enabled. The
+kernel speedup (1.54×) tracks the measured −45 % DRAM write
+reduction from ncu (Scheme A writes 8 B/pair vs baseline's 18 B
+`fp_lo+fp_hi+valid+form_class`). The merge speedup (1.53×)
+tracks the halved u64 vs u128 fp stream width. The 1.68× arena
+speedup is not fully attributable — the arena assembly
+(`par_chunks_mut` copy of witness bytes) is structurally
+identical between the two paths, so the delta is most likely
+memory-system scheduling noise at this scale; flag for follow-up
+if the gap widens at K=19.
+
+Set-identity remains exact — `scheme_a_set_identity_k17` still
+passes (0 kept collisions, `|all_fps| = 100 179 482`).  The
+§7 Exp 3 outcome classification would now register as partial
+(A)+(D) combined: the occupancy rise drives most of the kernel
+wall-clock parity, and the write-bandwidth halving lands as
+predicted.  The wall-clock win is host-side, dominated by the
+halved sort payload (u64 vs u128) and the removal of the
+`form_class` assembly step.
+
+Raw metric extract:
+`ncu --import /tmp/scheme_a_frontier.ncu-rep --csv --page raw --metrics launch__registers_per_thread,dram__sectors_write.sum,l1tex__t_requests_pipe_lsu_mem_local_op_ld.sum,l1tex__t_requests_pipe_lsu_mem_local_op_st.sum,derived__local_spilling_requests,sm__issue_active.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,gpu__time_duration.sum`
+(newer CUDA toolkits renamed several of the metrics quoted in
+§7 Exp 3 Step 3 — `smsp__inst_executed_op_ldl.sum` is now
+`l1tex__t_requests_pipe_lsu_mem_local_op_ld.sum`,
+`lts__t_bytes_op_write.sum.per_second` is now
+`dram__sectors_write.sum` × 32 B / duration, etc. The
+bench.rs's `SCHEME_A_RAW_METRICS` const uses the original
+§7 Exp 3 names; several fields render as `—` under this
+toolkit. Extracted directly from the raw page for the MEASURED
+block above.)
 
 ### Experiment gates
 

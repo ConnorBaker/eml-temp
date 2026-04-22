@@ -19,6 +19,19 @@ gpu = ["gpu-search"]
 # printf("rule fired: %s\n", Meta::name). Requires `gpu` to be
 # meaningful — the CLI only dispatches rule firings on the GPU path.
 rule-tracing = ["gpu", "gpu-search/rule-tracing"]
+# Forward to gpu-search's scheme-a feature. Switches the `frontier`
+# subcommand to the 64-bit single-channel fingerprint path (see
+# `docs/research/smaller_fingerprints.md` §2A) and exposes the
+# `frontier-scheme-a` kernel name to the `bench` subcommand so
+# experiment §7 Exp 3 can collect an ncu diff against the 128-bit
+# baseline. Implies `gpu`.
+scheme-a = ["gpu", "gpu-search/scheme-a"]
+# Forward to gpu-search's candidate-ext feature. Enables the
+# `--driver ext` flag on the `frontier` subcommand so the E6
+# comparison against the in-memory driver can be run at matching
+# K. See `docs/research/radix_partitioning.md` §10 E6 and
+# `crates/gpu-search/src/candidate_ext/`. Implies `gpu`.
+candidate-ext = ["gpu", "gpu-search/candidate-ext"]
 
 [dev-dependencies]
 gungraun = { workspace = true }

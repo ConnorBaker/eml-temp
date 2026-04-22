@@ -2382,8 +2382,8 @@ Bit-packed decode breakdown: unranking 156 ns + bit_extract 12 ns
    recover `(decomp_idx, pair_idx)` for some K=17 forms. Fix
    deferred; the lazy path isn't load-bearing given bit-packed
    already answers the question.
-5. **On-device stride-5 misalignment penalty still UNMEASURED**
-   (requires new CUDA kernel + ncu profiling).
+5. **On-device stride-5 misalignment penalty MEASURED 2026-04-22
+   — see the dedicated on-device MEASURED block below.**
 
 **Implications for Candidate C.** The "5 B/form bit-packed
 arena" (doc's projection) aligns with measurement (6 B at K=17,
@@ -2397,6 +2397,89 @@ upload. This matches the §6 recommendation to demote C to
 "future optimization".
 
 **Bench location.** `crates/gpu-search/tools/encoding_bench/`.
+
+#### MEASURED — 2026-04-22, on-device stride-5 microbench / RTX 4090 (sm_89)
+
+New standalone CUDA bench at
+`crates/gpu-search/tools/misalign_bench/misalign_bench.cu` (589 LOC,
+single `.cu` file, no dependencies beyond CUDA runtime). Uploads 2²⁰ =
+1 048 576 synthetic records to device memory in three layouts, reads
+each record once via a Fisher-Yates-shuffled index permutation
+(random-access), and reports wall-clock + DRAM sector fetches.
+
+**Implementation note.** An initial draft used
+`*reinterpret_cast<const uint32_t*>(data + off)` for the 5-byte read
+and faulted with `misaligned address` on the first launch — sm_89
+hardware rejects u32-typed loads at non-4-aligned offsets. Fixed by
+issuing five byte-granular `__ldg(u8)` loads per record, which the
+PTX assembler coalesces into sector-level LDG transactions; this is
+the same pattern a production Candidate C kernel would use (there
+is no native unaligned u32 load on sm_89), so the measurement
+remains representative.
+
+| Layout | ms (median) | ns/probe | L1 hit | L1 sectors | DRAM sectors |
+|--------|-----------:|---------:|-------:|-----------:|-------------:|
+| X — stride-5 packed (5 B/record)   | **0.020** | **0.019** |  70.99 % | 5 373 524 |   295 004 |
+| Y — stride-8 aligned (8 B/record)  | **0.018** | **0.017** |   0.15 % | 1 179 601 |   393 300 |
+| Z — split 4+4 aligned (4+4 B/rec.) | **0.030** | **0.028** |   0.21 % | 2 228 016 |   393 300 |
+
+**Verdict.** Layout X / Layout Y wall-clock ratio = **1.117×**.
+**PASS** the §7 Exp 4 acceptance criterion (≤ 1.5×); Candidate C
+layout-2 (stride-5 packed) is **on-device viable** — the in-kernel
+decode tax does not exceed the acceptance budget.
+
+**Key findings.**
+
+1. **The straddling tax shows up in L1 sectors, not wall-clock.**
+   Layout X fetches **4.55× more L1 sectors** than Y (5.37 M vs
+   1.18 M) but spends only 1.12× as long; an L1 hit rate of 71 %
+   (Layout X) vs 0.15 % (Layout Y) explains the gap.  The 5
+   consecutive byte-granular loads from the same record hit a
+   common L1 cache line after the first miss, while Y's single
+   aligned u64 load per thread forces an independent L1 miss per
+   thread.
+2. **DRAM pressure is actually LOWER for X.** 295 K DRAM sectors
+   for X (stride-5) vs 393 K for Y (stride-8) — X transports 5 B
+   per record vs 8 B, and the L1-hit pattern prevents L1-line
+   refetching from DRAM.  The straddling penalty is paid in L1
+   transactions (fast), not in DRAM bandwidth (slow).
+3. **Layout Z (split 4+4) is the WORST of the three at wall-clock**
+   (0.030 ms = 1.5× X, 1.67× Y), despite perfectly-aligned loads.
+   Two independent load instructions per probe over disjoint
+   device buffers fight for L1/LSU throughput more than a single
+   cache-friendly 5-byte access.
+4. **This K=17-scale result will NOT cleanly extrapolate to K=21.**
+   The K=17 working set (5–8 MB) fits in L2 (72 MB on Ada); the
+   measurement above is largely L2-resident. At K=21 the bit-
+   packed arena is ~46 GB — DRAM-bound.  In the DRAM-bound
+   regime, L1 sector count is immaterial and DRAM sector count
+   is load-bearing.  Under DRAM-bound arithmetic, X's 295 K /
+   Y's 393 K = 0.75× DRAM sector ratio suggests X stays ahead at
+   K=21 (since X moves less data).  **The K=21 extrapolation is
+   a projection, not a measurement; the K=21 working-set bench
+   is the follow-up that cleanly pins the number.**
+
+**Implication for Candidate C.** The on-device prong of §7 Exp 4
+is now MEASURED PASS at K=17 scale.  The K=17 CPU-side latency
+result (`Vec baseline 8 ns` vs `Bit-packed 365 ns`, 45.6× slower
+CPU decode) still rules out Candidate C as an *in-memory random-
+access arena for hot-path workloads*; the on-device measurement
+confirms that if Candidate C is ever promoted beyond "cold storage
+that materializes to 17-byte bytecode before kernel upload", the
+stride-5 in-kernel layout does not introduce a disqualifying
+memory-transaction penalty at K=17.
+
+**Bench location.**
+`crates/gpu-search/tools/misalign_bench/misalign_bench.cu`.
+Build with `nvcc -O3 -std=c++20 -arch=sm_89 misalign_bench.cu -o
+misalign_bench`.  Wall-clock: `./misalign_bench --layout all`.
+ncu profile (one run per kernel, single-launch via `--profile`):
+`ncu --kernel-name read_stride5_kernel --launch-skip 0
+--launch-count 1 --set full -f -o /tmp/stride5.ncu-rep
+./misalign_bench --profile --layout X` (repeat for
+`read_stride8_kernel` / `read_split4_kernel`).  Metric extract:
+`ncu --import /tmp/stride5.ncu-rep --csv --page raw --metrics
+gpu__time_duration.sum,l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum,dram__sectors_read.sum,l1tex__t_sector_hit_rate.pct`.
 
 ### Experiment 5 — Compressed chunk decode bandwidth with nvCOMP
 

@@ -214,6 +214,44 @@ The bench subcommand outputs a formatted table of key ncu metrics:
 Duration, IPC, Memory Throughput, L1/L2 hit rates, Warp Cycles Per
 Instruction, Active Threads Per Warp, Registers Per Thread, and Occupancy.
 
+**Scheme A diagnostic (§7 Exp 3)** — collects the register /
+local-memory / output-bandwidth diff between the 128-bit baseline
+frontier kernel and the Scheme A 64-bit variant, then classifies
+the outcome (A/B/C/D/E per `docs/research/smaller_fingerprints.md`
+§7 Exp 3). Requires the `scheme-a` feature everywhere in the build
+chain because the Scheme A frontier kernel (`frontier_join_kernel_binary_scheme_a`)
+only exists in `--features scheme-a` PTX.
+
+```bash
+# 1. Collect the 128-bit baseline — default features (no scheme-a).
+CUDA_ARCH=sm_89 cargo build --release -p tree-search --features gpu
+target/release/tree-search bench mul --max-k 17 --runs 3 \
+    --kernel frontier --report /tmp/baseline_frontier
+
+# 2. Rebuild with scheme-a and run the diagnostic against the baseline.
+CUDA_ARCH=sm_89 cargo build --release -p tree-search --features scheme-a
+target/release/tree-search bench mul --max-k 17 --runs 3 \
+    --kernel frontier-scheme-a \
+    --baseline /tmp/baseline_frontier.ncu-rep \
+    --report /tmp/scheme_a_frontier
+
+# (Optional) profile the pilot kernel under Scheme A to separate
+# the pilot 2× / frontier 28% recovery claims. The pilot kernel
+# name does not change under scheme-a; the feature flag alone
+# switches the kernel's internal SCHEME_A conditional path.
+target/release/tree-search bench mul --max-k 17 --runs 3 --kernel pilot \
+    --baseline /tmp/baseline_pilot.ncu-rep --report /tmp/scheme_a_pilot
+```
+
+The diagnostic table reports `launch__registers_per_thread`,
+`launch__local_memory_per_thread_bytes`, `smsp__inst_executed_op_{ldl,stl}.sum`,
+`smsp__{pipe_tensor_cycles_active,issue_active}.avg.pct_of_peak_sustained_elapsed`,
+and `lts__t_bytes_op_write.sum.per_second`; the classifier names
+one of (A) register-pressure, (B) local-memory, (C) both,
+(D) output-bandwidth, or (E) no-recovery. Validate each metric name
+with `ncu --query-metrics | grep <name>` if the toolkit version
+differs — names drift between CUDA releases.
+
 **Manual ncu** — for custom analysis beyond what `bench` extracts:
 
 ```bash

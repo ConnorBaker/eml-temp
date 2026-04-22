@@ -20,6 +20,16 @@ rule-tracing = []
 # harness. When disabled (default) the crate compiles the 128-bit path
 # verbatim and no scheme-a machinery is linked in.
 scheme-a = []
+# Candidate-Ext (Graefe external sort, see `docs/research/streaming_frontier.md`
+# §Candidate E): per-layer external-merge-sort frontier driver — early
+# aggregation in an in-memory flat B-tree that spills sorted runs to
+# disk when the RAM budget is exceeded, then a k-way merge produces a
+# single dedup'd fp stream that's stream-merged against a persistent
+# on-disk `all_fps_sorted.run` registry. See `src/candidate_ext/`.
+# `docs/research/radix_partitioning.md` §10 E6 runs this driver side-by-side
+# with the Candidate A partitioned-scatter pipeline to decide the
+# K≥19 frontier architecture.
+candidate-ext = []
 
 [dependencies]
 expr-dag = { path = "../dag" }

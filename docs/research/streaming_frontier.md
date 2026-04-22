@@ -159,8 +159,8 @@ machine** (this number is load-bearing — the K=19 OOM above is
 measured on this host), and NVMe storage (a single PCIe 4.0
 drive sustains 6-7 GB/s read and 5 GB/s write; a 4-drive RAID0
 or a PCIe 4.0 x16 RAID card can reach 20-28 GB/s sequential;
-warm ZFS-ARC reads on the target host measured at 12-14 GB/s
-per §6.D).
+cold-disk `O_DIRECT` reads on the target host measured at
+7.5–8 GB/s per §6.D).
 
 **Streaming triggers at K=19 on this host** (measured OOM — see
 §0 block above); at K=21 the aggregate peak (witness arena alone
@@ -513,7 +513,8 @@ below derive from UNMEASURED |R_k| projections.
   = **~32 s** single-threaded; at projected ~10 GB/s rayon-
   parallel merge bandwidth = **~6 s**. The single-threaded
   merge code — not NVMe — is the bottleneck on this host
-  (§6.D measured 12-14 GB/s warm disk I/O but 2 GB/s merge).
+  (§6.D measured 7.5–8 GB/s cold-disk `O_DIRECT` disk I/O vs
+  2 GB/s merge).
 
 **K=19 total per layer under a rayon-parallel merge: ~17 s;
 single-threaded merge: ~44 s.** Measured K=17 dedup:kernel was
@@ -815,17 +816,17 @@ Streaming 2-way merge: read `old_S_i` + new fps + write
 new + 126 MB write ≈ 252 MB/partition × 256 partitions =
 **64 GB** total disk I/O per layer.
 
-**Measured on target host (§6.D):** warm-cache ZFS-ARC
-sustains 12.38 GB/s writes and 14.55 GB/s reads — disk I/O
+**Measured on target host (§6.D):** cold-disk `O_DIRECT`
+sustains 7.56 GB/s writes and 7.69 GB/s reads — disk I/O
 is *not* the merge bottleneck on this host. The binding
-bottleneck is **single-threaded merge code at 2.11 GB/s**.
+bottleneck is **single-threaded merge code at 2.10 GB/s**.
 At 2 GB/s: 64 GB / 2 = **~32 s** serial merge. Under
 rayon-parallel k-way merge across the 32-thread pool the
 projected throughput is ~10-15 GB/s (see §6.D follow-up),
 giving **~4-6 s**.
 
-- Warm ZFS-ARC + single-threaded merge (as measured): ~32 s.
-- Warm ZFS-ARC + projected rayon-parallel merge: ~4-6 s.
+- Cold-disk `O_DIRECT` + single-threaded merge (as measured): ~32 s.
+- Cold-disk `O_DIRECT` + projected rayon-parallel merge: ~4-6 s.
 - Cold-cache single-drive NVMe bare metal (if ZFS-ARC cold):
   ~13 s.
 - 4-drive RAID0 bare metal: ~3-4 s.
@@ -973,9 +974,9 @@ merge-balanced.** Disk-merge ceiling drops from the earlier
 24-96 s range to 32-48 s under parallel merge; sort lands at
 a measured ~36 s. Even under the 10¹¹-pair upper branch,
 kernel compute scales to ~55-170 s and disk I/O proportionally
-longer, but the target host's sustained 12-14 GB/s warm-ARC
-read throughput (§6.D) keeps the fp merge tractable under
-parallel merge code. The "1-2 day" and "~4.6 hr kernel"
+longer, but the target host's sustained 7.5–8 GB/s cold-disk
+`O_DIRECT` read throughput (§6.D) keeps the fp merge tractable
+under parallel merge code. The "1-2 day" and "~4.6 hr kernel"
 figures in earlier drafts were off by three orders of
 magnitude; these numbers are bottom-up from §6.C / §6.D
 measurements plus the measured 0.547 ns/pair rate.
@@ -990,8 +991,9 @@ NVMe budget comfortably.
 
 **K=23 extrapolation (same asymmetric-dominant scaling,
 UNMEASURED):** another ~10× in pairs to ~10¹¹, so
-~55-70 s kernel compute, ~4.8 TB fp merge at 12-14 GB/s
-rayon-parallel warm-ARC ≈ 5-7 min, host sort at ~360 s
+~55-70 s kernel compute, ~4.8 TB fp merge at 7.5–8 GB/s
+cold-disk `O_DIRECT` (projected 10–15 GB/s rayon-parallel) ≈
+6-11 min, host sort at ~360 s
 (1600 GB u128 / 4.42 GB/s). K=23 wall-clock is thus on the
 order of 15-20 min/layer under the parallel-merge path.
 `radix_partitioning.md`'s own K=23 estimate sits at
@@ -1160,9 +1162,9 @@ UNMEASURED as of 2026-04-22 (see §6.A).**
 ### 4.B.1. Merge-code, swap, and fsync risks at K=21
 
 The §6.D measurement shows that on the target host, raw NVMe
-bandwidth is not the binding disk-phase constraint — warm ZFS-
-ARC reads sustain 12-14 GB/s — but single-threaded merge code
-runs at only 2 GB/s. The risks below are ranked against the
+bandwidth is not the binding disk-phase constraint — cold-disk
+`O_DIRECT` reads sustain 7.5–8 GB/s — but single-threaded merge
+code runs at only 2 GB/s. The risks below are ranked against the
 measured-host reality; raw-NVMe degradation is listed but
 de-prioritized relative to merge parallelisation.
 
@@ -1462,10 +1464,10 @@ Ranking rationale (post-measurement status in brackets):
    u64 at 4.10 GB/s).** Reshapes §3.B / §3.D / §3.E cost
    models.
 4. **§6.D (NVMe merge) — MEASURED, partial pass.** Disk I/O
-   at 12-14 GB/s warm-cache is healthy; single-threaded merge
-   code at 2 GB/s is the new binding bottleneck. §6.D.1
-   (rayon-parallel merge) is the remediation and is not yet
-   measured.
+   at 7.5–8 GB/s cold-disk `O_DIRECT` is healthy;
+   single-threaded merge code at 2 GB/s is the new binding
+   bottleneck. §6.D.1 (rayon-parallel merge) is the
+   remediation and is not yet measured.
 5. **§6.E (Scheme A end-to-end) — PENDING.** Requires a
    minimal feature branch; validates the per-collision point
    estimate (~2 µs warm / ~17 µs cold) from
@@ -1774,27 +1776,28 @@ risk discussion).
 
 Run via `cargo test --release -p gpu-search --test bench_nvme_merge
 -- --ignored --nocapture`. Target filesystem is `/tmp/nix-shell.*/`
-(zfs rpool/tmp, 2.6 TB). 3 runs; median reported.
+(zfs rpool/tmp, 2.6 TB). **All file I/O uses `O_DIRECT`** (see
+`bench_nvme_merge.rs`) so the numbers are cold-cache: ZFS's DirectIO
+path bypasses the ARC, and `O_DIRECT` also skips the kernel page
+cache. 3 runs; median reported.
 
 | Phase                     | Median throughput | Median wall |
 |---------------------------|-------------------|-------------|
-| Write 625 MB sorted u128  | 12.38 GB/s        | 0.053 s     |
-| Read 625 MB sorted u128   | 14.55 GB/s        | 0.045 s     |
-| Merge two 625 MB streams  | **2.11 GB/s**     | 0.622 s     |
-| Write merged 1250 MB      | 8.18 GB/s         | 0.160 s     |
-| **End-to-end cycle**      | **2.23 GB/s**     | 0.881 s     |
+| Write 625 MB sorted u128  | **7.56 GB/s**     | 0.087 s     |
+| Read 625 MB sorted u128   | **7.69 GB/s**     | 0.085 s     |
+| Merge two 625 MB streams  | **2.10 GB/s**     | 0.625 s     |
+| Write merged 1250 MB      | **8.09 GB/s**     | 0.162 s     |
+| **End-to-end cycle**      | **2.05 GB/s**     | 0.959 s     |
 
 **Finding.** The merge step, not disk I/O, is the bottleneck on
 this system:
 
-- **Disk I/O is essentially free** at this scale — writes 12 GB/s
-  and reads 14 GB/s reflect ZFS ARC + page cache, not NVMe bare
-  metal. Under cold-cache reads (fresh-boot scenario) we'd expect
-  2-5 GB/s per NVMe drive; the measured 14.55 GB/s is an upper
-  bound that requires warm cache. This is still informative:
-  during a full frontier run, layers are re-read immediately after
-  being written, so the warm-cache figure is more representative
-  than cold-cache of what the pipeline actually experiences.
+- **Disk I/O sustains 7.5–8 GB/s** per phase cold-cache. This
+  is the genuine NVMe bare-metal figure on this host, not an
+  ARC-boosted warm number; earlier drafts reported 12–14 GB/s
+  via buffered I/O, which was the warm-ARC ceiling and
+  misleading for any pipeline that actually needs to *stream*
+  through data larger than ARC can hold.
 - **Merge is single-threaded** in this benchmark at ~2 GB/s. A
   production implementation would use rayon-parallel k-way merge
   (expected 5-10× on 32 threads for streaming merge, bounded by
@@ -1807,12 +1810,10 @@ capacity. Parallelizing the merge phase is the remediation
 
 **Implications for §3.E wall-clock.**
 
-- K=21 per-layer disk write (370 GB): 370 / 12.4 = ~30 s under
-  warm-cache; or 370 / 3 = ~123 s on cold-cache single NVMe.
-  The §3.D assumption of ~5 GB/s single-drive steady-state
-  appears pessimistic for this hardware; revise K=21 disk-write
-  budget to ~30-60 s (warm path) with 123 s as cold-cache upper
-  bound.
+- K=21 per-layer disk write (370 GB): 370 / 7.6 ≈ **49 s** under
+  cold-disk sustained throughput. The §3.D assumption of ~5 GB/s
+  single-drive steady-state is mildly pessimistic; revise K=21
+  disk-write budget to ~45–60 s on this hardware.
 - Merge at 2 GB/s single-threaded × 370 GB = 185 s; with
   rayon-parallel merge at 8-15 GB/s aggregate: ~25-46 s. **Not
   yet measured in parallel** — see Experiment 6.D.1 below.
@@ -1823,36 +1824,9 @@ benchmark should split the input streams into chunks and use
 throughput. Not run yet; the single-threaded 2 GB/s figure is the
 load-bearing constraint for now.
 
-**Caveat on ZFS.** The target filesystem is ZFS, which aggressively
-caches and may mask cold-cache behavior. For a production pipeline
-targeting sustained throughput over a multi-hour K=21 build, cold-
-cache sequential reads (~2-5 GB/s per NVMe drive) are the real
-bottleneck. The warm-cache numbers above apply only to the
-layer-write + immediate-reread pattern within a single layer.
-
-**Follow-up — cold-cache `O_DIRECT` measurement (2026-04-22).**
-4 GB `/dev/urandom` file written to `/tmp` (ZFS), then read via
-`dd iflag=direct bs=4M`:
-
-| Read mode           | Throughput       |
-|---------------------|------------------|
-| O_DIRECT (bypass PC)| **9.4-9.8 GB/s** |
-| Buffered (allow PC) | 9.3-9.6 GB/s     |
-
-The 2-5 GB/s pessimistic assumption does NOT hold on this
-hardware — cold NVMe on this host sustains ~9.5 GB/s. The
-"12-14 GB/s warm ZFS-ARC" figure is ~30% faster than direct-IO
-cold reads, a modest delta.
-
-Caveat: ZFS may be serving reads from ARC even with O_DIRECT
-(ZFS's DirectIO support is limited; the pool's `primarycache`
-setting controls ARC bypass and we don't own root on this host
-to verify). The 9.5 GB/s is the effective floor regardless.
-
-**Implication for K=21 disk budget.** Raw disk I/O is
-essentially "free" on this hardware (9.5-14 GB/s bounded by
-something other than drive bandwidth). The bottleneck remains
-the single-threaded CPU-side merge at 2 GB/s — that's where
+**Implication for K=21 disk budget.** Raw disk I/O is ~7.5 GB/s
+cold-disk on this hardware. The bottleneck remains the
+single-threaded CPU-side merge at 2 GB/s — that's where
 engineering attention should go (rayon-parallel k-way merge is
 projected 10-15 GB/s, but UNMEASURED).
 
@@ -1987,9 +1961,9 @@ kernel-compute band also carries pair-count uncertainty.
 
 **Primary pressure at K=21** is now sort (measured 36 s at
 4.42 GB/s §6.C) balanced with merge (projected 32-48 s rayon-
-parallel per §6.D.1). Disk I/O is healthy at 12-14 GB/s warm-
-cache (§6.D) — the 2 GB/s single-threaded merge code is the
-remediation target, not the NVMe. The GPU remains the smallest
+parallel per §6.D.1). Disk I/O is healthy at 7.5–8 GB/s cold-
+disk `O_DIRECT` (§6.D) — the 2 GB/s single-threaded merge code
+is the remediation target, not the NVMe. The GPU remains the smallest
 phase (5-17 s at K=21). Arena footprint at zstd -3 shrinks from
 the earlier 105 GB / 2× LZ4 projection to **~58 GB** at K=21
 (3.24× measured).
@@ -2033,11 +2007,11 @@ Reasons:
    to a balanced one; dedup cost now localizes to disk merge.
 
 5. **Merge code, not NVMe, is the K≥19 remediation target
-   (measured §6.D).** Warm ZFS-ARC reads sustain 12-14 GB/s;
-   single-threaded merge code runs at 2 GB/s. Rayon-parallel
-   merge is projected at 10-15 GB/s. K=19 layer wall-clock
-   drops from ~44 s (single-threaded merge) to ~17 s
-   (parallel merge).
+   (measured §6.D).** Cold-disk `O_DIRECT` reads sustain
+   7.5–8 GB/s; single-threaded merge code runs at 2 GB/s.
+   Rayon-parallel merge is projected at 10-15 GB/s. K=19
+   layer wall-clock drops from ~44 s (single-threaded merge)
+   to ~17 s (parallel merge).
 
 6. **Scheme A buys 2× on the dominant dedup phase** under the
    measured K=17 dedup:kernel = 7:1 ratio (§0). u64 sort

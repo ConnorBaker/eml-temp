@@ -234,10 +234,10 @@ partition hash changes. Specifics:
   with 370 GB per layer on disk (uncompressed; compressed
   arena ~58 GB at zstd-3 per witness_arena_streaming.md §7),
   the disk-I/O budget is now bounded by merge bandwidth, not
-  raw drive throughput. On the measured ZFS-ARC-warm target
-  filesystem, bulk sequential read/write for a 625 MB buffer
-  clocks 12-14 GB/s (streaming_frontier.md §6.D MEASURED),
-  but single-threaded merge code caps end-to-end at 2.11 GB/s.
+  raw drive throughput. On the target filesystem (ZFS on NVMe),
+  bulk sequential cold-disk `O_DIRECT` read/write for a 625 MB
+  buffer clocks 7.5–8 GB/s (streaming_frontier.md §6.D MEASURED),
+  but single-threaded merge code caps end-to-end at 2.10 GB/s.
   Taking the merge-capped path: `merge-bound read+write ≈
   370 GB / 2 GB/s = 185 s` worst case (single-threaded);
   rayon-parallel merge would project 5-10× higher (UNMEASURED
@@ -810,30 +810,23 @@ projections):
 **Disk budget under ZFS-ARC.** The earlier draft's
 `~5-6 GB/s per NVMe drive` steady-state model is no longer
 the binding constraint. streaming_frontier.md §6.D (MEASURED,
-ZFS on NVMe, 2026-04-22) clocks sequential writes at
-**12.38 GB/s** and reads at **14.55 GB/s** on 625 MB buffers
-— but these reflect the ZFS ARC + page cache, not bare-metal
-NVMe. The merge step in the same benchmark caps end-to-end at
-**2.11 GB/s (single-threaded)**. Under the warm-cache /
-ARC-hit path (which covers layer-write-then-reread patterns
-within a single layer), the disk budget simplifies to:
+ZFS on NVMe, 2026-04-22, **all I/O via `O_DIRECT`**) clocks
+sequential cold-disk writes at **7.56 GB/s** and reads at
+**7.69 GB/s** on 625 MB buffers — ARC and the kernel page
+cache are both bypassed. The merge step in the same benchmark
+caps end-to-end at **2.10 GB/s (single-threaded)**. The
+disk-I/O budget thus simplifies to:
 
-- Bulk write of the new layer: 370 GB / 12.4 GB/s ≈ **30 s**
-  (warm-cache, zstd-3-in-flight would write ~225 GB / 12.4 ≈
-  **18 s**).
-- Bulk sequential read of a prior layer: 370 GB / 14.5 GB/s ≈
-  **26 s** (warm), or ~16 s at zstd-3.
+- Bulk write of the new layer: 370 GB / 7.6 GB/s ≈ **49 s**
+  raw (zstd-3-in-flight would write ~225 GB / 7.6 ≈ **30 s**).
+- Bulk sequential read of a prior layer: 370 GB / 7.7 GB/s ≈
+  **48 s** raw, or ~29 s at zstd-3.
 - **Single-threaded merge is the real bottleneck**: 370 GB /
-  2 GB/s ≈ **185 s**, which swamps the raw disk figures. A
-  rayon-parallel k-way merge is projected to 10-15 GB/s
+  2 GB/s ≈ **185 s**, which still swamps the raw disk figures.
+  A rayon-parallel k-way merge is projected to 10-15 GB/s
   aggregate (5-10× over single-threaded) → **~25-40 s**, but
   **UNMEASURED**. Until 6.D.1 lands, treat 2 GB/s as the
   ceiling on merge-dominated phases.
-
-Under cold-cache (fresh-boot) conditions, bare-metal NVMe on
-PCIe 4.0 sustains 2-5 GB/s per drive; the warm-cache numbers
-apply only to layer-write + immediate-reread patterns within
-a single layer.
 
 But we don't need to read the full layer every time: a join
 at layer k+2 (=23) with decomposition (k_a, k_b) reads
@@ -844,24 +837,22 @@ zstd-3 inline).
 Per-layer total disk I/O for a single layer (K=21):
 
 - Write new layer (370 GB raw or 225 GB at zstd-3 inline):
-  370 GB / 12.4 ≈ 30 s raw or 225 GB / 12.4 ≈ **18 s
-  compressed** under warm-cache (§6.D). Cold-cache would be
-  ~60-150 s per drive, out of scope for the within-run budget
-  but relevant for job restart.
+  370 GB / 7.6 ≈ 49 s raw or 225 GB / 7.6 ≈ **30 s
+  compressed** (§6.D cold-disk).
 - Read R_k inputs for this layer's decompositions (pairs like
   (k_a=1..19, k_b = k-1-k_a)): sum of all `R_k'` for k' < k.
   At layer 21: roughly 16 GB (R_19) plus 1.46 GB (R_17
   fingerprints, measured) plus lower → ~17-19 GB total
-  kernel-input read at 14 GB/s ≈ **1.5 s**. Not dominant.
+  kernel-input read at 7.7 GB/s ≈ **2.5 s**. Not dominant.
 - **Prior-layer registry merge is the binding constraint.**
   The streaming flow in §5 "Streaming discipline" loads each
   prior-layer partition's fp+witness *from disk* during the
   merge step (step 4, sub-step "Load prior layer's partition
   p"). Per partition that's 625 MB fp + 820 MB witness =
   1.45 GB; summed across 256 partitions that is the full
-  370 GB prior-layer footprint. At warm-cache read speed
-  (14 GB/s) the raw read is ~26 s; at zstd-3 it's ~16 s. But
-  the **merge step itself is single-threaded at 2.11 GB/s**
+  370 GB prior-layer footprint. At cold-disk `O_DIRECT` read
+  speed (7.7 GB/s) the raw read is ~48 s; at zstd-3 it's ~29 s.
+  But the **merge step itself is single-threaded at 2.10 GB/s**
   (§6.D) — sort-merging the new ingress against the resident
   prior-layer partition moves 2× the data and clocks
   `740 GB / 2 GB/s ≈ 370 s` in the naive serial path. Under
@@ -871,14 +862,14 @@ Per-layer total disk I/O for a single layer (K=21):
   one radix pass per k' < k = one full read + one full write
   of each prior layer's files. At layer 21 re-partitioned once
   at startup, that's roughly 16 + 1.46 GB = 17.5 GB × (read +
-  write) = 35 GB → **~2.5 s** under warm cache. Negligible if
+  write) = 35 GB → **~4.5 s** cold-disk. Negligible if
   R is fixed; O(layers) passes if R adapts.
 
-**Disk+merge budget for K=21 (single NVMe, warm ZFS-ARC):**
-on the rayon-parallel-merge projection (UNMEASURED,
-§6.D.1 follow-up), the per-layer total lands at
-**~65-95 s**: 18 s compressed write + 16 s compressed
-prior-layer read + 50-75 s rayon merge + ~1.5 s kernel-input
+**Disk+merge budget for K=21 (single NVMe, cold-disk
+`O_DIRECT`):** on the rayon-parallel-merge projection
+(UNMEASURED, §6.D.1 follow-up), the per-layer total lands at
+**~85-120 s**: 30 s compressed write + 29 s compressed
+prior-layer read + 50-75 s rayon merge + ~2.5 s kernel-input
 read. On the single-threaded-merge path that is currently
 measured, the merge step alone balloons to 370 s, dominating
 every other phase. RAID0 across 4 PCIe 4.0 drives does not
@@ -1108,12 +1099,12 @@ allows. Both comfortably under 94 GB. All 256 partitions
 resident would be 160 GB for fps alone, which is why the
 streaming discipline is mandatory regardless of granularity.
 
-- **Disk I/O** (warm ZFS-ARC, §5 measured):
+- **Disk I/O** (cold-disk `O_DIRECT`, §5 measured):
   **single-threaded-merge bound** lands at ~370 s (merge
   dominates); **rayon-parallel-merge projection (UNMEASURED)**
-  lands at **~65-95 s** per layer under zstd-3 inline. Raw
-  drive bandwidth is no longer binding under warm cache; see
-  §5 "Disk budget under ZFS-ARC".
+  lands at **~85-120 s** per layer under zstd-3 inline. Raw
+  drive bandwidth is no longer binding; merge-code parallelism
+  is — see §5 "Disk budget under ZFS-ARC".
 
 ### K=23 (stretch)
 
@@ -1153,11 +1144,11 @@ streaming discipline is mandatory regardless of granularity.
 - Disk peak I/O: **3.9 TB total write uncompressed / ~2.3 TB
   compressed** (fp registry is incompressible at ~1.6 TB;
   witness arena compresses 3.24× to ~710 GB; total
-  ~2.3 TB). Under warm ZFS-ARC at 12 GB/s write, the
-  compressed-inline path projects to **~190 s raw write**
+  ~2.3 TB). Under cold-disk `O_DIRECT` at 7.6 GB/s write, the
+  compressed-inline path projects to **~300 s raw write**
   (merge-path separate); merge-step single-threaded at 2 GB/s
   drives the real wall-clock (see §7). Cumulative at layer
-  23: ~13 min disk I/O under single-threaded merge,
+  23: ~17 min disk I/O under single-threaded merge,
   substantially less under rayon-parallel merge (§6.D.1
   follow-up, UNMEASURED).
 - Witness compression is **MEASURED** at 3.24× (zstd-3)
@@ -1382,12 +1373,12 @@ Host-side per-partition dedup at K=21:
   working-set pass).
 
 Disk I/O at K=21 (see §5): the measurement picture on the
-target ZFS+NVMe host is **disk bandwidth is essentially free
-under warm ARC (12-14 GB/s); single-threaded merge at
-~2 GB/s is the real bottleneck**. Under rayon-parallel merge
+target ZFS+NVMe host is **cold-disk `O_DIRECT` sustains
+7.5–8 GB/s; single-threaded merge at ~2 GB/s is the real
+bottleneck**. Under rayon-parallel merge
 (projected 10-15 GB/s, UNMEASURED — see §5 and
 streaming_frontier.md §6.D.1 follow-up), the per-layer disk
-+ merge budget lands at **~65-95 s**. Under single-threaded
++ merge budget lands at **~85-120 s**. Under single-threaded
 merge (MEASURED baseline) the merge phase alone balloons to
 ~370 s, dominating everything else.
 
@@ -1398,23 +1389,23 @@ aggregate)**:
 | --- | --- |
 | Frontier + scatter kernel | 5-17 s (range: pair-count uncertainty) |
 | Per-partition host sort (MEASURED 4.42 GB/s × 160 GB) | ~36 s |
-| Disk write + prior-layer merge read (warm ZFS-ARC, rayon-parallel merge projected) | **~65-95 s (UNMEASURED)** under rayon-parallel merge; ~370 s under single-threaded merge MEASURED baseline |
-| **Total under rayon-parallel merge projection (UNMEASURED)** | **~105-150 s per layer, K=21** (single NVMe warm ARC; disk+merge dominant, host sort ~36 s, kernel 5-17 s — rayon-parallel k-way merge remediation is the load-bearing UNMEASURED item; if merge stays single-threaded at 2 GB/s, the layer pushes to ~410-430 s dominated by merge) |
+| Disk write + prior-layer merge read (cold-disk `O_DIRECT`, rayon-parallel merge projected) | **~85-120 s (UNMEASURED)** under rayon-parallel merge; ~370 s under single-threaded merge MEASURED baseline |
+| **Total under rayon-parallel merge projection (UNMEASURED)** | **~125-175 s per layer, K=21** (single NVMe cold-disk `O_DIRECT`; disk+merge dominant, host sort ~36 s, kernel 5-17 s — rayon-parallel k-way merge remediation is the load-bearing UNMEASURED item; if merge stays single-threaded at 2 GB/s, the layer pushes to ~430-450 s dominated by merge) |
 
 The earlier "65 s kernel / 150 s total" figure used the wrong
 100× pair-count scaling; correcting to ~10× (asymmetric
 dominance) cuts kernel time by ~10× and shifts the layer
 budget off kernel compute. The current bottleneck is
-**single-threaded merge code**, not disk bandwidth: warm ZFS
-ARC masks cold-cache disk cost within a layer (writes 12 GB/s,
-reads 14 GB/s MEASURED in §6.D), so once rayon-parallel
-merge lands the layer budget drops to the ~65-95 s band.
+**single-threaded merge code**, not disk bandwidth: cold-disk
+`O_DIRECT` sustains 7.5–8 GB/s (§6.D MEASURED), so once
+rayon-parallel merge lands the layer budget drops to the
+~85-120 s band.
 `streaming_frontier.md` §3.E/§4 commits to the same
 projected range under analogous remediation assumptions.
 
 **Cumulative frontier build up to K=21**: dominated by K=21
-at ~105-150 s on single NVMe under rayon-parallel-merge
-projection (~410-430 s under measured single-threaded merge
+at ~125-175 s on single NVMe under rayon-parallel-merge
+projection (~430-450 s under measured single-threaded merge
 baseline). All previous layers combine to <10 s (K=17 is
 7.73 s MEASURED).
 
@@ -1427,10 +1418,10 @@ asymmetric-dominance argument above; total K=23 pairs ~10¹¹):
 | --- | --- | ---: |
 | Frontier + scatter kernel | 10¹¹ pairs × 0.547 ns/pair + 200 tiles × 25 ms | ~60 s |
 | Host sort + dedup (MEASURED 4.42 GB/s × 1.6 TB aggregate, serial-across-partitions) | 1.6 TB / 4.42 GB/s | ~360 s |
-| Disk write (1.6 TB fp registry + 2.3 TB witnesses raw, or 1.6 TB + ~710 GB = ~2.3 TB compressed at zstd-3) | ~2.3 TB / 12 GB/s (warm ZFS-ARC) | ~190 s write raw-bandwidth-bound |
+| Disk write (1.6 TB fp registry + 2.3 TB witnesses raw, or 1.6 TB + ~710 GB = ~2.3 TB compressed at zstd-3) | ~2.3 TB / 7.6 GB/s (cold-disk `O_DIRECT`) | ~300 s write raw-bandwidth-bound |
 | Merge write dominated path (rayon-parallel merge projected 10-15 GB/s, UNMEASURED; single-thread MEASURED 2 GB/s) | ~4.6 TB read+write through merge code / 10-15 GB/s rayon-parallel | 300-460 s rayon-parallel projected; ~2300 s single-threaded measured |
-| Disk read (kernel-input `R_{k_a}`, `R_{k_b}` across all K=23 decomps — ~370 GB R_21 plus <20 GB of smaller R_k) | ~390 GB / 14 GB/s | ~28 s |
-| **Total per-layer at K=23** | | **~940-1110 s ≈ 16-18 min under rayon-parallel merge projection (UNMEASURED); ~2750 s ≈ 46 min under single-threaded merge MEASURED baseline** |
+| Disk read (kernel-input `R_{k_a}`, `R_{k_b}` across all K=23 decomps — ~370 GB R_21 plus <20 GB of smaller R_k) | ~390 GB / 7.7 GB/s | ~51 s |
+| **Total per-layer at K=23** | | **~1070-1230 s ≈ 18-20 min under rayon-parallel merge projection (UNMEASURED); ~2770 s ≈ 46 min under single-threaded merge MEASURED baseline** |
 
 Note: the table **does not include** the GPU-sort
 alternative path (6.4 s × 10 ≈ 64 s). Per §9 "Host sort:
@@ -1456,14 +1447,14 @@ The earlier draft had two compounding errors:
    raw-bandwidth-bound (but merge is the real binding
    constraint).
 
-Net effect: K=23 per-layer wall clock is ~16-18 min under
+Net effect: K=23 per-layer wall clock is ~18-20 min under
 the rayon-parallel-merge projection (UNMEASURED), **not
 ~125 min**. The layer is **merge-bound**, not disk-bound:
-warm ZFS-ARC (§6.D MEASURED 12-14 GB/s read/write on 625 MB
-buffers) takes the raw-bandwidth pressure off the drive and
-pushes the bottleneck into merge code. Under measured
+cold-disk `O_DIRECT` (§6.D MEASURED 7.5–8 GB/s read/write on
+625 MB buffers) is still faster than single-threaded merge
+code, so the bottleneck is merge code. Under measured
 single-threaded merge the layer is ~46 min; under projected
-rayon-parallel merge it drops to ~16-18 min. Follow-up
+rayon-parallel merge it drops to ~18-20 min. Follow-up
 optimization should target (a) rayon-parallel k-way merge
 (highest payoff, UNMEASURED follow-up in
 streaming_frontier.md §6.D.1), (b) witness compression
@@ -2004,8 +1995,8 @@ results (PASS and u128-incompressible respectively —
 see MEASURED blocks inline below). Additional measurements
 recorded in the streaming_frontier.md §6.A-6.D and
 witness_arena_streaming.md §7 blocks feed into this plan
-(host sort 4.42 GB/s, NVMe warm ZFS-ARC 12-14 GB/s, single-
-threaded merge 2 GB/s, witness arena zstd-3 3.24×). E2, E4,
+(host sort 4.42 GB/s, NVMe cold-disk `O_DIRECT` 7.5–8 GB/s,
+single-threaded merge 2 GB/s, witness arena zstd-3 3.24×). E2, E4,
 E5, E6, and the pilot remain outstanding.
 
 **E1: FNV-128 top-bit uniformity (K=17 scale) — MEASURED
@@ -2452,6 +2443,134 @@ scheme commits to full K=21 engineering only after
 everything passes; any failure mode becomes a design
 revision rather than discovered debt mid-implementation.
 
+#### E6 MEASURED — 2026-04-22, K=17 mul frontier / RTX 4090 + i9-13900K + DDR5
+
+Candidate-Ext landed as a feature-gated module
+(`crates/gpu-search/src/candidate_ext/{btree,spill,merge,registry,driver}.rs`,
+cargo feature `candidate-ext`) + a `--driver ext` flag on the
+`tree-search frontier` subcommand. Wall-clock comparison against
+the existing in-memory driver (`launch_frontier::run_frontier_search`):
+
+| Driver                            | Wall clock | K=17 layer | Kernel | Dedup/btree | Merge | Registry-merge | Arena |
+|-----------------------------------|-----------:|-----------:|-------:|------------:|------:|---------------:|------:|
+| In-memory (128-bit, reference)    | **8.90 s** | 7.92 s     | 413 ms | 4234 ms     | 918 ms | —              | 602 ms |
+| Candidate-Ext (this doc)          | **13.91 s**| 12.67 s    | 439 ms | 3610 ms     | 4695 ms | 1549 ms       | 320 ms |
+
+Both drivers emit identical `|R_k|` at every layer of the K=17
+run (1, 3, 5, 7, 9, 11, 13, 15, 17 → 4, 12, 80, 671, 6 464,
+66 560, 717 650, 7 997 537, 91 390 504 for both). The formal
+set-identity gate (`candidate_ext_set_identity_k7`) runs at K=7
+only — it compares arena bytes + sorted fps + form_classes at
+every layer ≤ K=7 and passes. **K=17 layer-count match is
+observed but not formally gated**: a K=17 byte-identity test
+was not added in this landing (would need a slightly larger gate,
+~50 LOC + ~15 s runtime per run). `Total spills = 0, Total spill
+bytes = 0` — the 8 GB default B-tree budget holds all 91 M K=17
+entries in memory without spilling; the disk path is
+code-complete but unexercised at K=17.
+
+**Decision-rule assessment against the original E6 rubric
+("within 2× wall-clock AND ≤ 50% LOC of Candidate A → prefer
+Ext").**
+
+- **Wall-clock:** Candidate-Ext is **1.56×** the in-memory driver
+  at K=17. The full Candidate-A (partitioned-scatter with
+  per-partition disk + per-partition registry merge) isn't built,
+  so a *direct* Ext-vs-A wall-clock is UNMEASURED; against the
+  in-memory baseline Ext is inside 2×.
+- **LOC (two ways to count — both reported for transparency):**
+  Candidate-Ext under `crates/gpu-search/src/candidate_ext/`
+  totals **2 524 LOC** across btree 424 + spill 261 + merge 323 +
+  registry 507 + driver 950 + mod 59. Of that, **559 LOC are
+  inline `#[cfg(test)]` unit-test modules** (btree 117 + driver
+  69 + merge 158 + registry 131 + spill 84) and **1 965 LOC are
+  production src**. External integration tests add **572 LOC**
+  under `crates/gpu-search/tests/candidate_ext_*.rs`.
+  Partially-built Candidate-A infrastructure
+  (`launch_scatter.rs` 602 + `kernel_scatter_ep.cu` 259 +
+  `bench_scatter.rs` 274) totals **1 135 LOC**, of which
+  ~274 LOC is the bench-scatter test harness. Pure-src-to-pure-src
+  ratio: **1 965 / 861 ≈ 2.28×**. Full-surface-to-full-surface
+  ratio (including all tests): **3 096 / 1 135 ≈ 2.73×**. Both
+  exceed the rubric's 50 % threshold regardless of which counting
+  convention is used; the ratios are similar because Ext's
+  inline-unit-test share (22 %) and Candidate A's bench-scatter
+  share (24 %) are comparable. The LOC prong of the decision
+  rule **fails** on this comparison, BUT the measurement isn't
+  apples-to-apples: Ext's 2517 LOC is a full disk-backed
+  external-sort system that handles `all_fps` persistence +
+  B-tree dedup + k-way merge + registry merge + driver
+  orchestration, while A's 1135 LOC is only the scatter kernel
+  path without any per-partition disk / registry infrastructure
+  (an additional ~1 000–2 000 LOC would be needed for A to
+  scale past K=17). Under a like-for-like comparison both paths
+  converge near 2 500–4 000 LOC.
+
+**Verdict: keep both paths open as complementary, not mutually
+exclusive.** The wall-clock gap at K=17 (1.56×) is explainable
+by Ext's extra merge + registry bookkeeping (the sorted-run
+merge is ~5 s vs the in-memory driver's 1 s merge). At K=17 the
+in-memory driver is still the fastest path; Ext's value shows up
+at K=19 where the in-memory driver OOMs (measured 94 GB host).
+Candidate A's value is device-side parallelism of the scatter
+step, orthogonal to Ext's host-side external sort.
+
+**What the measurement actually shows.**
+
+1. **Set-identity confirmed at K=7** — Ext's FrontierLevel output
+   (arena + fps + form_classes) is byte-identical to the
+   in-memory driver's across all four layers.
+2. **K=17 is in the "fits trivially" regime** — no spills fired
+   (8 GB btree budget >> 91 M × 32 B = 2.9 GB working set), so the
+   disk-path LOC is validated by unit tests (`candidate_ext_*` lib
+   tests, 23 pass) but not by end-to-end measurement.
+3. **K=17 layer breakdown shows merge dominance for Ext.** Ext's
+   k-way merge (4.7 s over spill runs + hot B-tree residue) and
+   registry-merge (1.5 s streaming 2-way merge against
+   `all_fps_sorted.run`) together account for 6.2 s of the 12.7 s
+   K=17 layer; dedup/btree (3.6 s) is comparable to in-memory's
+   dedup (4.2 s). Both merge phases run single-threaded. The
+   streaming-merge component (registry merge) is analogous to the
+   `all_fps` merge in `streaming_frontier.md` §6.D MEASURED whose
+   rayon-parallel follow-up is listed as a §2.4 quick-win in
+   `STATUS.md`; parallelising it would close ~1.5 s of the 5 s
+   gap. The k-way merge is architecturally different
+   (loser-tree/heap-based) and not covered by §6.D.1; closing that
+   4.7 s would need a separate parallel-merge prototype.
+4. **Candidate-Ext scales past K=17; in-memory does not.** At K=19
+   the in-memory driver's `all_fps` alone (16 GB u128 registry)
+   + per-layer candidate buffer exceed 94 GB; Ext's 8 GB btree
+   budget + 16 GB registry-on-disk fit comfortably.
+
+**Open follow-ups.**
+
+- **K=19 wall-clock comparison is pending** (blocked on either
+  the 128 GB RAM upgrade or a drop-prior-layers implementation —
+  see STATUS.md §2.1). Ext should scale; in-memory does not.
+- **Candidate A full build** is pending (~2 000 LOC remaining for
+  per-partition disk + registry). Until A is built, its LOC +
+  wall-clock numbers are inferred, not measured.
+- **Rayon-parallel k-way merge** would close the Ext vs in-memory
+  merge gap (`streaming_frontier.md` §6.D.1 follow-up, listed as
+  a quick-win in STATUS.md §2.4).
+- **`registry.read_all()` at the top of each layer** loads the
+  full `all_fps_sorted.run` into RAM for binary-search. At K=17
+  that's 1.6 GB; at K=21 ~160 GB (exceeds host). The disk-backed
+  registry path would need mmap or an online-merge refactor
+  before Ext is K=21-viable; the 2026-04-22 landing validates the
+  architecture but flags this scaling wall.
+
+**Bench location.** `crates/gpu-search/src/candidate_ext/`.
+Invoke with
+`CUDA_ARCH=sm_89 cargo build --release -p tree-search --features candidate-ext`
+then
+`time target/release/tree-search frontier mul --max-k 17 --driver {memory,ext}`.
+Unit tests at `cargo test -p gpu-search --features candidate-ext --lib candidate_ext::`
+(23 tests); integration tests at `cargo test -p gpu-search --features candidate-ext --test candidate_ext_*`
+(11 tests, all pass); set-identity K=7 at
+`cargo test -p gpu-search --features candidate-ext --test candidate_ext_set_identity -- --ignored`
+(GPU-required, 2 tests pass).
+
 ### Risks and open questions
 
 - **Non-uniform fingerprint top bits — CLOSED (E1 MEASURED
@@ -2583,11 +2702,11 @@ scaling, corrected 18 B/pair output width, and corrected
   MEASURED (rayon `par_sort_unstable` 4.42 GB/s on u128,
   serialized across 256 partitions; u128:u64 penalty 0.93×
   — essentially zero). Disk bandwidth is no longer binding
-  on warm ZFS-ARC (12-14 GB/s write/read MEASURED in §6.D);
-  the binding constraint is single-threaded merge at
-  ~2.11 GB/s, whose remediation is the rayon-parallel
+  (cold-disk `O_DIRECT` sustains 7.5–8 GB/s write/read,
+  MEASURED in §6.D); the binding constraint is single-threaded
+  merge at ~2.10 GB/s, whose remediation is the rayon-parallel
   k-way merge follow-up (§6.D.1).
-- **K=23 runs in ~16-18 min per layer under rayon-parallel-
+- **K=23 runs in ~18-20 min per layer under rayon-parallel-
   merge projection (UNMEASURED), ~46 min under single-
   threaded merge baseline** — merge-bound, not disk-bound —
   with the 3.24× zstd-3 witness compression

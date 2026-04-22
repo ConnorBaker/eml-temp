@@ -1956,102 +1956,102 @@ mod scheme_a_impl {
                 assert_eq!(fp.len(), valid.len());
 
                 let dedup_start = std::time::Instant::now();
-                // Serialised dedup — the recheck path needs read
-                // access to the witness arenas (via `index.levels`)
-                // plus the sorted fp registry and locator side-table.
-                // Rather than thread three separate borrows through a
-                // rayon closure, the Scheme A loop is sequential.
-                // At the scales where Scheme A's host-side win
-                // matters most (K ≥ 17), dedup is already dominated
-                // by the sort+unique pass below, so the linear scan
-                // here is not the bottleneck (`streaming_frontier.md`
-                // §3.E). A future pass can project a
-                // `witnesses_view` snapshot and re-parallelise — see
-                // TODO in the crate-level module doc.
-                let mut new_candidates: Vec<(SchemeAFingerprint, u16, u32)> =
-                    Vec::with_capacity(fp.len() / 2);
-                for idx in 0..fp.len() {
-                    if valid[idx] == 0 {
-                        continue;
-                    }
-                    let fp_val = SchemeAFingerprint(fp[idx]);
-                    match index.all_fps.binary_search(&fp_val) {
-                        Err(_) => {
-                            new_candidates.push((fp_val, d_idx_u16, idx as u32));
+                // Rayon-parallel filter. The 128-bit path filters with
+                // `par_iter().filter_map()` for a 20–30× throughput
+                // win on a 24-core host; the Scheme A filter needs to
+                // match that, because at K=17 the ~100 M binary-search
+                // probes at ~100 ns each cost ~10 s single-threaded
+                // vs ~0.3 s parallel. Earlier drafts did this serially
+                // ("future pass can project a `witnesses_view` snapshot
+                // and re-parallelise") and end-to-end measured 2×
+                // slower than the 128-bit baseline; see
+                // `docs/research/smaller_fingerprints.md` §7 Exp 3
+                // MEASURED and STATUS.md bug 5 for the diagnosis.
+                //
+                // All reads inside the closure go through `&` borrows
+                // on `index` (for `all_fps` + `all_fps_witness` +
+                // `witness_at`) and the captured `sources[d_idx]`
+                // (immutable slices); the recheck itself builds its
+                // pool in a per-closure local allocator, so there is
+                // no cross-thread shared mutable state. The two
+                // atomic counters (`rechecks_delta`, `kept_delta`) are
+                // updated via `AtomicU64::fetch_add(_, Relaxed)` —
+                // contention is negligible because we add at most
+                // once per loop iteration and the atomics are
+                // `Relaxed` (no memory ordering beyond atomicity).
+                let src = &sources[d_idx];
+                let rechecks_delta = std::sync::atomic::AtomicU64::new(0);
+                let kept_delta = std::sync::atomic::AtomicU64::new(0);
+                let new_candidates: Vec<(SchemeAFingerprint, u16, u32)> = (0..fp.len())
+                    .into_par_iter()
+                    .filter_map(|idx| {
+                        if valid[idx] == 0 {
+                            return None;
                         }
-                        Ok(pos) => {
-                            if !config.recheck_enabled {
-                                // Drop — matches the 128-bit path's
-                                // behaviour. Under Scheme A this is the
-                                // "naive 64-bit" regression baseline.
-                                continue;
-                            }
-                            // Reconstruct the candidate's witness
-                            // from the pair-join decomposition. Mirrors
-                            // the arena-fill logic below.
-                            let src = &sources[d_idx];
-                            let i = (idx as usize) / src.num_b as usize;
-                            let j = (idx as usize) % src.num_b as usize;
-                            let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-                            let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                            let mut candidate_w = Vec::with_capacity(wa.len() + wb.len() + 1);
-                            candidate_w.extend_from_slice(wa);
-                            candidate_w.extend_from_slice(wb);
-                            candidate_w.push(OP_EML_WITNESS);
+                        let fp_val = SchemeAFingerprint(fp[idx]);
+                        match index.all_fps.binary_search(&fp_val) {
+                            Err(_) => Some((fp_val, d_idx_u16, idx as u32)),
+                            Ok(pos) => {
+                                if !config.recheck_enabled {
+                                    return None;
+                                }
+                                let i = (idx as usize) / src.num_b as usize;
+                                let j = (idx as usize) % src.num_b as usize;
+                                let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                                let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                                let mut candidate_w = Vec::with_capacity(wa.len() + wb.len() + 1);
+                                candidate_w.extend_from_slice(wa);
+                                candidate_w.extend_from_slice(wb);
+                                candidate_w.push(OP_EML_WITNESS);
 
-                            // Scan all positions in `all_fps` that share
-                            // the matched fingerprint. `binary_search`
-                            // returns ANY valid position within the
-                            // equal-fp range; once true 64-bit collisions
-                            // accumulate (expected ~2.7 across a K=21
-                            // run per the birthday bound) a single
-                            // position's witness is no longer sufficient
-                            // — the candidate must be compared against
-                            // every prior rep sharing the fp, otherwise
-                            // we over-keep when the candidate matches
-                            // a rep that `binary_search` didn't return.
-                            // The fp stream is sorted so equal-fp
-                            // entries are contiguous; linear scan both
-                            // directions from `pos` bounds the equal
-                            // range cheaply (expected run length 1;
-                            // ≥ 2 only at genuine fp collisions).
-                            let mut lo = pos;
-                            while lo > 0 && index.all_fps[lo - 1] == fp_val {
-                                lo -= 1;
-                            }
-                            let mut hi = pos + 1;
-                            while hi < index.all_fps.len() && index.all_fps[hi] == fp_val {
-                                hi += 1;
-                            }
-                            let mut is_duplicate = false;
-                            for p in lo..hi {
-                                let Some(loc) = index.all_fps_witness.get(p) else {
-                                    continue;
-                                };
-                                let Some(stored_w) = index.witness_at(loc) else {
-                                    continue;
-                                };
-                                total_rechecks += 1;
-                                if recheck_collision(
-                                    &candidate_w,
-                                    stored_w,
-                                    config.trace_collisions,
-                                ) == RecheckOutcome::DropDuplicate
-                                {
-                                    is_duplicate = true;
-                                    break;
+                                // Scan the equal-fp range around `pos`.
+                                // `binary_search` returns any position
+                                // in the tie range; expected run length
+                                // is 1 pre-K=21 and ≥ 2 only on genuine
+                                // 64-bit collisions (see bug 4 fix).
+                                let mut lo = pos;
+                                while lo > 0 && index.all_fps[lo - 1] == fp_val {
+                                    lo -= 1;
+                                }
+                                let mut hi = pos + 1;
+                                while hi < index.all_fps.len() && index.all_fps[hi] == fp_val {
+                                    hi += 1;
+                                }
+                                let mut is_duplicate = false;
+                                for p in lo..hi {
+                                    let Some(loc) = index.all_fps_witness.get(p) else {
+                                        continue;
+                                    };
+                                    let Some(stored_w) = index.witness_at(loc) else {
+                                        continue;
+                                    };
+                                    rechecks_delta
+                                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if recheck_collision(
+                                        &candidate_w,
+                                        stored_w,
+                                        config.trace_collisions,
+                                    ) == RecheckOutcome::DropDuplicate
+                                    {
+                                        is_duplicate = true;
+                                        break;
+                                    }
+                                }
+                                if is_duplicate {
+                                    None
+                                } else {
+                                    kept_delta.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    Some((fp_val, d_idx_u16, idx as u32))
                                 }
                             }
-                            if !is_duplicate {
-                                new_candidates.push((fp_val, d_idx_u16, idx as u32));
-                                total_kept_collisions += 1;
-                            }
                         }
-                    }
-                }
+                    })
+                    .collect();
+                total_rechecks += rechecks_delta.load(std::sync::atomic::Ordering::Relaxed);
+                total_kept_collisions += kept_delta.load(std::sync::atomic::Ordering::Relaxed);
                 dedup_ms += dedup_start.elapsed().as_millis() as u64;
 
-                candidates.append(&mut new_candidates);
+                candidates.extend(new_candidates);
             }
 
             let dedup_start = std::time::Instant::now();
