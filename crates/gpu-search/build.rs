@@ -84,26 +84,35 @@ fn main() {
     let max_hits = std::env::var("KERNEL_MAX_HITS").unwrap_or_else(|_| "1048576".to_string());
     let max_hits_flag = format!("-DKERNEL_MAX_HITS={max_hits}");
 
-    // Three separate kernel source files → three separate PTX
+    // Four separate kernel source files → four separate PTX
     // artifacts. Splitting means cold JIT for the search kernel
     // doesn't also pay the JIT cost of the pilot and frontier
     // kernels (whose 2 KiB-per-thread Fp128 hash arrays are
     // expensive to compile). Launchers load their specific PTX.
-    let kernel_sources: [(&str, &str); 3] = [
+    //
+    // kernel_scatter_ep.cu (radix_partitioning.md §4) is the newest
+    // addition: a standalone file for the three scatter kernels
+    // compared by experiment E2. Kept separate from the frontier TU
+    // so it can compile without dragging in the frontier kernel's
+    // template instantiations (which add ~2 min to compile).
+    let kernel_sources: [(&str, &str); 4] = [
         ("src/kernel_search.cu", "kernel_search.ptx"),
         ("src/kernel_pilot.cu", "kernel_pilot.ptx"),
         ("src/kernel_frontier_ep.cu", "kernel_frontier.ptx"),
+        ("src/kernel_scatter_ep.cu", "kernel_scatter.ptx"),
     ];
     // Integration tests read the PTX paths via rustc-env vars
     // rather than re-deriving OUT_DIR at test time. One var per
-    // kernel, matching the runtime KERNEL_PTX_{SEARCH,PILOT,FRONTIER}
+    // kernel, matching the runtime KERNEL_PTX_{SEARCH,PILOT,FRONTIER,SCATTER}
     // override naming so the two sets are obviously related.
     let search_ptx = format!("{out_dir}/kernel_search.ptx");
     let pilot_ptx = format!("{out_dir}/kernel_pilot.ptx");
     let frontier_ptx = format!("{out_dir}/kernel_frontier.ptx");
+    let scatter_ptx = format!("{out_dir}/kernel_scatter.ptx");
     println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SEARCH_PTX={search_ptx}");
     println!("cargo:rustc-env=GPU_SEARCH_KERNEL_PILOT_PTX={pilot_ptx}");
     println!("cargo:rustc-env=GPU_SEARCH_KERNEL_FRONTIER_PTX={frontier_ptx}");
+    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SCATTER_PTX={scatter_ptx}");
 
     // Parallelize nvcc: each kernel TU is a ~2 min single-threaded
     // template instantiation, so running them concurrently roughly
