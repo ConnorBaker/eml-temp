@@ -1519,6 +1519,105 @@ This pivot is **conditional on the §6.A measurement**; until
 covering both sequential and random paths, plus an averaged
 page-fault latency number.
 
+#### MEASURED — 2026-04-22, RTX 4090 + i9-13900K / 94 GB DDR5
+
+Standalone CUDA program at
+`crates/gpu-search/tools/uvm_bench/uvm_bench.cu`, compiled with
+`nvcc -O3 -std=c++20 -arch=sm_89`. Allocates 16 GiB (17.18 GB)
+via `cudaMallocManaged` / `cudaMallocHost` / `cudaMalloc` /
+`std::malloc`, measures three paths. Device attributes:
+`managedMemory=1`, `concurrentManagedAccess=1`,
+`pageableMemoryAccess=1`.
+
+**(a) Kernel coalesced sequential write (16 GiB):**
+
+| Path                | Wall    | Bandwidth     |
+|---------------------|---------|---------------|
+| managed             | 3.569 s | **4.81 GB/s** |
+| device (cudaMalloc) | 0.020 s | 851 GB/s      |
+| pinned + memcpy_dtoh| 0.672 s | **25.55 GB/s**|
+
+Managed / (pinned + memcpy) = **0.19×** — managed is **5.3×
+slower** than the pinned+memcpy pattern for GPU write. Well
+outside the 1.3× "within Polars" acceptance threshold.
+
+**(b) Host random binary search (10⁶ probes, 16 GiB sorted u64):**
+
+| Path                | Wall    | ns/probe |
+|---------------------|---------|----------|
+| managed             | 1.429 s | 1429 ns  |
+| pinned_host         | 0.961 s |  961 ns  |
+| pageable (malloc)   | 0.802 s |  802 ns  |
+
+Managed / pinned = **1.49×** — right at the "≤ 1.5× → Candidate
+D viable for all_fps" threshold. CPU random access to managed
+memory is ~50% slower than pinned on this hardware.
+
+**(c) Page-fault round-trip (device-touch → host-read):**
+
+| Path                         | µs/page  |
+|------------------------------|----------|
+| managed (post GPU touch)     | 0.254 µs |
+| pageable (baseline host)     | 0.009 µs |
+| excess (migration-like)      | 0.245 µs |
+
+**~0.25 µs/page** — ~24× faster than the §Candidate D 6 µs
+conservative assumption, ~60× under the 15 µs "rework" threshold.
+On x86 + discrete GPU with `concurrentManagedAccess=1`, managed
+memory is essentially always host-resident; the "migration cost"
+shows up as ~250 ns PCIe-snoop-and-invalidate per page, not a
+true page copy.
+
+**Verdict — the positive-result pivot is PARTIALLY triggered.**
+Managed memory is viable as a READ target (Candidate D for
+`all_fps` binary search at K=19: 1.49× slower, acceptable); it
+is NOT viable as a WRITE target (Candidate D for kernel output
+buffer: 5.3× slower, rejected). Split Candidate D into two
+sub-cases:
+
+1. **D-read: `all_fps` in managed memory** (MEASURED VIABLE).
+   CPU binary search during dedup is 1.49× slower than pinned
+   equivalent; the K=19 `all_fps` fits in a single 16 GB
+   `cudaMallocManaged` allocation; on-demand GPU access (if ever
+   needed) goes through PCIe. Recommended for K=19 in-memory
+   fallback.
+
+2. **D-write: kernel output in managed memory** (MEASURED NOT
+   VIABLE). At 4.81 GB/s, a single K=19 largest-decomp output
+   (~21 GB at 18 B/pair × 1.17×10⁹) takes ~4.4 s — versus
+   ~0.84 s under pinned + memcpy_dtoh (25 GB/s). The 5× slowdown
+   compounds per decomp (10 per layer) into ~44 s extra per K=19
+   layer. Stick with the current pinned-host + memcpy_dtoh
+   kernel-output path.
+
+**Implications for §Candidate D.** Reframe from "UVM for
+all_fps" as a monolithic yes/no to the split-verdict above.
+Under D-read + current pinned output, K=19 in-memory becomes
+possibly viable on 94 GB host (subject to the other pressures
+that drove the K=19 OOM in §0). Pair with smaller_fingerprints
+Scheme A's halved `all_fps` (8 GB u64 instead of 16 GB u128)
+and the 6 µs→0.25 µs correction to the UVM cost model, and the
+K=19-in-memory path looks noticeably cheaper than the doc
+previously allowed.
+
+**Implications for §4.B slowdown table.** The 1200×/400× UVM
+slowdowns computed against ~6 µs page-faults are retracted.
+At measured 0.25 µs, the same "50 hr" / "17 hr" projections
+shrink by ~24×; the "Candidate D at K=21 on single NVMe" row
+should update from "~1200× slowdown" to "~50× slowdown on
+write-heavy paths, ~1.5× on read-heavy paths" under the split
+verdict above.
+
+**Bench location.** `crates/gpu-search/tools/uvm_bench/uvm_bench.cu`.
+Reproduce with:
+
+```bash
+cd crates/gpu-search/tools/uvm_bench
+nix develop /home/connorbaker/eml-temp#cuda --command \
+    nvcc -O3 -std=c++20 -arch=sm_89 uvm_bench.cu -o uvm_bench
+./uvm_bench         # default 16 GiB; or ./uvm_bench 4 for 4 GiB
+```
+
 ### 6.B. Fingerprint top-bit uniformity at K=17
 
 **Setup.** Build (or reuse) a K=17 frontier run. Instead of
