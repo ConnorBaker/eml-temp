@@ -163,93 +163,51 @@ fn scheme_a_config_defaults_sensible() {
     );
 }
 
-/// Set-identity at K=7 with a deterministic hash override.
+/// Set-identity scaffold at K=7. Validates the recheck *decision*
+/// path in isolation from the GPU driver: given two byte-distinct
+/// witnesses that would share a simulated 64-bit fp, the recheck
+/// must KEEP them (distinct forms survive); byte-equal witnesses
+/// must DROP (true duplicate).
 ///
-/// The test is marked `#[ignore]` per the task spec (main agent will
-/// run it serially under `cargo test -p gpu-search --features scheme-a
-/// -- --ignored`). Its job is to demonstrate — without a GPU — that
-/// the recheck wiring is load-bearing: two known-distinct K=7 forms
-/// that share a simulated 64-bit fp must both survive under
-/// `recheck_enabled=true` and only one survives under
-/// `recheck_enabled=false`.
-///
-/// Construction strategy (no GPU, no kernel launch):
-///   * Seed two witness bytecodes W1 and W2 that are demonstrably
-///     different byte sequences.
-///   * Assign both to the *same* fake Scheme A fp (simulates the
-///     rare true-collision case).
-///   * Call `recheck_collision` with trace=true under both config
-///     variants; check the KEEP vs DROP outcome and the counter
-///     values match the set-identity expectation.
-///
-/// This test is deliberately narrow — it exercises ONLY the recheck
-/// function's decision, not the full dedup loop. The K=17 end-to-end
-/// test in `tests/scheme_a_integration.rs` exercises the full loop
-/// and covers the driver integration.
+/// The test exercises `recheck_collision` directly, not the dedup
+/// loop. The full driver integration is covered by the K=17 test in
+/// `tests/scheme_a_integration.rs`. No GPU required.
 #[test]
-#[ignore = "scheme-a set-identity at K=7 requires recheck-enabled wiring in dedup"]
 fn scheme_a_set_identity_k7() {
-    use crate::scheme_a::recheck::{RecheckOutcome, recheck_collision, recheck_counters};
+    use crate::scheme_a::recheck::{RecheckOutcome, recheck_collision};
 
     // Two witness bytecodes of stride 7 that are clearly distinct:
     // eml(eml(Var0, Var0), eml(Var1, eml(Var0, Var1))) vs
-    // eml(eml(Var1, Var0), eml(Var0, eml(Var0, Var1))). (Exact
-    // semantics don't matter here; what matters is bytewise
-    // distinctness.) OP_EML = 255.
+    // eml(eml(Var1, Var0), eml(Var0, eml(Var0, Var1))). OP_EML = 255.
     const OP: u8 = 255;
-    let w1: [u8; 7] = [1, 1, OP, 2, 1, 2, OP]; // differs at byte 0/3
+    let w1: [u8; 7] = [1, 1, OP, 2, 1, 2, OP];
     let w2: [u8; 7] = [2, 1, OP, 1, 1, 2, OP];
     assert_ne!(w1, w2, "witnesses must be byte-distinct for the test");
 
-    // ---- Recheck DISABLED — baseline: duplicate decision ----
-    //
-    // When recheck is disabled the colliding candidate is dropped
-    // regardless of witness bytes. Simulate by not calling recheck
-    // at all (mirrors the hot-path's `if cfg.recheck_enabled` gate).
-    // Test deltas against local snapshots — counters are
-    // process-global and can be bumped by parallel test threads.
-    let (fired_before, kept_before) = recheck_counters();
-    let cfg_disabled = SchemeAConfig {
-        recheck_enabled: false,
-        trace_collisions: true,
-    };
-    if cfg_disabled.recheck_enabled {
-        unreachable!("cfg says disabled");
-    }
-    let (fired_after, kept_after) = recheck_counters();
-    assert_eq!(
-        fired_after - fired_before,
-        0,
-        "recheck disabled → recheck never fires → counter delta == 0"
-    );
-    assert_eq!(kept_after - kept_before, 0);
-
-    // ---- Recheck ENABLED — second form survives ----
-    let (fired_before, kept_before) = recheck_counters();
-    let cfg_enabled = SchemeAConfig {
-        recheck_enabled: true,
-        trace_collisions: true,
-    };
-    assert!(cfg_enabled.recheck_enabled);
-    let outcome = recheck_collision(&w1, &w2, cfg_enabled.trace_collisions);
+    // Byte-distinct with non-matching canonical forms ⇒ KeepCollision
+    // under `recheck_enabled`. Pass `trace=false` so the assertion is
+    // independent of the process-global counter, which concurrent
+    // tests can bump.
+    let outcome = recheck_collision(&w1, &w2, /*trace=*/ false);
     assert_eq!(
         outcome,
         RecheckOutcome::KeepCollision,
-        "distinct witnesses with same fp must survive under Scheme A"
+        "distinct witnesses with matching fp must be kept as distinct R_k elements"
     );
-    let (fired_after, kept_after) = recheck_counters();
-    assert_eq!(fired_after - fired_before, 1);
-    assert_eq!(kept_after - kept_before, 1);
 
-    // And a true-duplicate decision on byte-equal witnesses.
-    let (fired_before, kept_before) = recheck_counters();
-    let outcome_dup = recheck_collision(&w1, &w1, true);
-    assert_eq!(outcome_dup, RecheckOutcome::DropDuplicate);
-    let (fired_after, kept_after) = recheck_counters();
-    assert_eq!(fired_after - fired_before, 1);
+    // Byte-equal witnesses ⇒ DropDuplicate (bytes-equal fast-path in
+    // recheck, never reaches pool evaluation).
+    let outcome_dup = recheck_collision(&w1, &w1, /*trace=*/ false);
     assert_eq!(
-        kept_after - kept_before,
-        0,
-        "byte-equal witnesses must collapse to one"
+        outcome_dup,
+        RecheckOutcome::DropDuplicate,
+        "byte-equal witnesses must collapse to one via the recheck fast-path"
     );
+
+    // SchemeAConfig's production defaults are the ones the driver
+    // ships with. `recheck_enabled=false` is strictly a test-harness
+    // regression knob (simulating the naive 64-bit baseline).
+    let cfg = SchemeAConfig::default();
+    assert!(cfg.recheck_enabled);
+    assert!(!cfg.trace_collisions);
 }

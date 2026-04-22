@@ -41,27 +41,23 @@
 //!    (stable-sorted) `(d_idx, pair_idx)` ordering decides which
 //!    wins the "first-observed" slot. Matches the 128-bit path's
 //!    ordering contract.
-//! 3. **No silent drops.** A fingerprint collision that the recheck
-//!    missed — i.e., two forms with equal witness bytes but
-//!    genuinely different canonical pools — is a *theory bug*. Under
-//!    the current EML rewrite theory this cannot happen because
-//!    witness bytecodes are *structurally* canonical: the concrete
-//!    leaf bytes + OP_EML sequence uniquely determines the canonical
-//!    pool. Counter-example would require two syntactically-distinct
-//!    witnesses to canonicalize to the same pool, which the
-//!    frontier dedup already collapses via the 128-bit fingerprint.
+//! 3. **Canonical-pool recheck.** A fingerprint collision is resolved
+//!    by evaluating both witnesses through the CPU pool machine in
+//!    [`recheck::pool_canonical_match`] and comparing the resulting
+//!    canonical-form ids. The pool machine is a subset of the kernel
+//!    rewrite theory (it mirrors `EmlSearchBasis::combine` and the
+//!    Sub/Exp/Ln rewrites); over-count is possible but under-count
+//!    is not (see the `recheck.rs` module doc §Soundness).
 //!
-//! # TODO (main agent)
+//! # Historical context
 //!
-//! The CPU recheck currently compares *witness bytes* (see
-//! `recheck::rebuild_and_compare`). The research doc §2A sketches a
-//! full CPU mirror of `Basis::combine` that replays the witness
-//! through the intern machinery and compares pool bytes. Adding that
-//! mirror requires lifting `flat_pool_machine.cuh` + the EML
-//! rewrite handlers to host-callable Rust code (~200 LOC) and is
-//! blocked on the framework-genericization work. For the set-identity
-//! tests the byte-level recheck is sound (over-counts; never
-//! under-counts) and suffices for the scaffolding requirement.
+//! The initial Scheme A scaffold used a byte-level witness comparison
+//! rather than a canonical-pool comparison. That version inflated
+//! `|R_17|` by ~687,021 (0.75%) in the K=17 set-identity test because
+//! two distinct rewrite paths to the same `R_k` element have
+//! distinct witness bytes but identical canonical pools. Tracked as
+//! bug #1 in `docs/research/STATUS.md`; the canonical-pool recheck
+//! is the fix.
 
 #![cfg(feature = "scheme-a")]
 

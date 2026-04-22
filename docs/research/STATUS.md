@@ -17,11 +17,7 @@ Updated: 2026-04-22.
 
 ## 1. Known bugs (code that compiles and ships but is known-broken)
 
-| # | Bug | Files | Test gate | Fix effort | Blocking |
-|---|-----|-------|-----------|------------|----------|
-| 1 | **Scheme A witness-byte recheck**: recheck compares witness bytes instead of canonical pool bytes. Different witnesses for the same canonical form are incorrectly kept as distinct, inflating \|R_17\| by 687,021 (0.75% of forms) in the K=17 set-identity test. | `crates/gpu-search/src/scheme_a/recheck.rs`, `crates/gpu-search/src/scheme_a/mod.rs` (TODO #1) | `scheme_a_set_identity_k17` — `#[should_panic(expected = "|all_fps| must agree between the two paths")]` (PASSES today; flips to FAIL when fix lands) | ~500-1000 LOC Rust | `smaller_fingerprints.md` §7 Exp 2, Exp 3, K=17 set-identity measurements |
-| 2 | **Scheme A within-layer dedup**: the sort+unique pass in `run_frontier_search_scheme_a_with` collapses same-64-bit-fp candidates within a single layer without recheck. Not triggered at K=17 (~10⁻⁴ expected); WILL trigger at K=21 (~2.7 expected). | `crates/gpu-search/src/launch_frontier.rs` sort+unique block near `run_frontier_search_scheme_a_with` | None currently (not exercised until K=21 Scheme A runs) | Same fix as bug 1 — route through `recheck_collision` | same as bug 1 |
-| 3 | **encoding-bench lazy representation panic**: `parent_b witness must be in layer` in `lazy.rs:161` when recovering `(decomp_idx, pair_idx)` for some K=17 forms. Off-by-one or decomp-ordering mismatch in the reverse-index builder. | `crates/gpu-search/tools/encoding_bench/src/lazy.rs` | `encoding-bench lazy` subcommand fails | ~50-100 LOC debug + fix | Exp 4 third-leg measurement in `witness_arena_streaming.md` §7 |
+No open bugs. Four bugs have been fixed on 2026-04-22 (RTX 4090, sm_89) — the three originally tracked here (witness-byte recheck, within-layer dedup, encoding-bench lazy panic) plus a latent cross-layer WitnessLocator issue surfaced during adversarial review. See §6 for the fix summaries.
 
 ---
 
@@ -38,11 +34,9 @@ Updated: 2026-04-22.
 
 | Measurement | What needs building | Effort | Unlocks |
 |-------------|---------------------|--------|---------|
-| **Scheme A Exp 2** — per-collision recheck cost benchmark | CPU pool evaluator (bug 1) | ~500-1000 LOC | `smaller_fingerprints.md` §7 Exp 2 |
-| **Scheme A Exp 3** — kernel register/spill/occupancy via ncu under scheme-a feature | Scheme A recheck fixed (bug 1) so kernel output is actually valid | follows from fix to bug 1 | `smaller_fingerprints.md` §7 Exp 3 |
-| **Scheme A 6.E** — K=17 end-to-end set-identity with retained-forms check | Scheme A recheck fixed (bug 1) | follows from bug 1 | `streaming_frontier.md` §6.E |
+| **Scheme A Exp 2** — per-collision recheck cost benchmark | Scheduling time on the target host. Recheck machinery (bug 1) is MEASURED; the per-collision microbench is the remaining task. | ~200 LOC harness | `smaller_fingerprints.md` §7 Exp 2 |
+| **Scheme A Exp 3** — kernel register/spill/occupancy via ncu under scheme-a feature | ncu profile run on the now-valid kernel output | ~30 min | `smaller_fingerprints.md` §7 Exp 3 |
 | **radix E6** — Candidate A (partitioned scatter) vs Candidate-Ext (Graefe external sort) side-by-side at K=17 | Candidate-Ext pipeline does not exist. Requires in-memory B-tree with early aggregation + spill + k-way merge against historical `all_fps` registry | Multi-day (~2000+ LOC) | `radix_partitioning.md` §10 E6 (rejection-or-accept gate for the whole partitioning design) |
-| **encoding-bench Exp 4 lazy leg** | Fix bug 3 | ~50-100 LOC | `witness_arena_streaming.md` §7 Exp 4 |
 | **On-device bit-packed misalignment penalty** (Candidate C layout-2 stride-5) | New CUDA microbench + ncu instrumentation | ~200-300 LOC | `witness_arena_streaming.md` §7 Exp 4 on-device subsection |
 
 ### 2.3 Blocked on design decision (would produce a useful number but we haven't chosen the design)
@@ -74,7 +68,7 @@ These could land without blockers:
 | §6.B fp_hi top-bit uniformity | **MEASURED PASS** (max/min = 1.012 at K=17) |
 | §6.C u128 rayon sort throughput | **MEASURED** (4.42 GB/s, 3× above the 1.5 GB/s assumption) |
 | §6.D NVMe merge cycle | **MEASURED** (single-threaded merge at 2 GB/s is the bottleneck; disk I/O 9.5-14 GB/s) |
-| §6.E K=17 Scheme A end-to-end | **BLOCKED on bug 1** (pool-mirror recheck) |
+| §6.E K=17 Scheme A end-to-end | **MEASURED PASS** (2026-04-22). `scheme_a_set_identity_k17` passes: \|all_fps\|=100,179,482 matches 128-bit baseline exactly, all per-layer sizes match, `total_kept_collisions=0` out of 1,186,429 rechecks fired. |
 | §6.F fp distribution stationarity | **MEASURED PASS** (KL = 1.7×10⁻⁵ nats) |
 | §6.G fp_lo single-channel uniformity | **MEASURED PASS** (max/min = 1.011 at K=17) |
 | §6.D.1 (follow-up) rayon-parallel merge | PENDING — quick win (2.4 above) |
@@ -83,10 +77,10 @@ These could land without blockers:
 
 | Experiment | Status |
 |------------|--------|
-| §7 Exp 1a — K=7 collision injection | **MEASURED PASS** — the scaffold test demonstrates the recheck path fires; does not stress the witness-byte bug |
-| §7 Exp 1b — K=17 set-identity baseline-vs-scheme-a | **MEASURED FAIL** — 687K extra forms under Scheme A. Documented as bug 1; test `#[should_panic]`. |
-| §7 Exp 2 — per-collision recheck cost | **BLOCKED on bug 1** |
-| §7 Exp 3 — kernel ncu register/spill measurement | **BLOCKED on bug 1** |
+| §7 Exp 1a — K=7 collision injection | **MEASURED PASS** — the scaffold test demonstrates the recheck path fires |
+| §7 Exp 1b — K=17 set-identity baseline-vs-scheme-a | **MEASURED PASS** (2026-04-22). After the canonical-pool recheck landed (bug 1 fix), the Scheme A path produces exactly the same \|all_fps\|=100,179,482 and per-layer sizes as the 128-bit baseline; `total_kept_collisions=0`. The 687K extra forms observed before the fix were witness-byte-distinct rewrite paths to the same R_k element, which the new pool-canonical recheck collapses. |
+| §7 Exp 2 — per-collision recheck cost | PENDING — unblocked 2026-04-22; awaits scheduled microbench run |
+| §7 Exp 3 — kernel ncu register/spill measurement | PENDING — unblocked 2026-04-22; awaits ncu profile |
 | Forward-looking four-rung cost ladder | Documented as dormant; reactivates only if hash quality or workload change raises collision count 4-5 orders of magnitude |
 
 ### `radix_partitioning.md`
@@ -108,7 +102,7 @@ These could land without blockers:
 | §7 Exp 1 — witness arena compressibility at K=11/13/17 | **MEASURED** (zstd-3 at 3.24× consistent across K; fps incompressible at 1.00-1.05×; deeper zstd levels diminishing — see MEASURED + follow-up blocks) |
 | §7 Exp 2 — trie node count vs flat arena | **MEASURED** (crossover between K=13 and K=17; at K=17 trie is 1.33× smaller than arena; Candidate A + zstd-3 still wins on compactness) |
 | §7 Exp 3 — mmap vs Vec upload throughput | PENDING — medium effort; would need GDS setup |
-| §7 Exp 4 — 3-representation random-access latency | **MEASURED Vec + bit-packed**; lazy leg **BLOCKED on bug 3**. Bit-packed 45.6× slower than Vec; storage 2.83×. Disqualifies bit-packed for hot-path random access. |
+| §7 Exp 4 — 3-representation random-access latency | **MEASURED** (all three legs; 2026-04-22 completed lazy leg). Vec baseline, bit-packed (45.6× slower than Vec, 2.83× smaller storage), lazy recursive (47.7 ns mean over 1M probes at K=17; build 12.9s for 91M forms; 6 B/form = 2.83× smaller). The lazy-leg bug 3 (`parent_b witness must be in layer` at `lazy.rs:161`) was a first-vs-last depth-1-position bug in `shape::split_length`; fixed by tracking the LAST depth-1 position. |
 | §7 Exp 5 — nvCOMP decode bandwidth | PENDING — needs GPU setup + nvCOMP integration |
 | §7 Exp 6 — subtree-sharing density | **MEASURED — EXACT 100%** at K=13/15/17. Candidate D's "one new node per form" approximation is a theorem of the frontier construction, not a statistical claim. |
 | K=21 projection under measured 100% sharing | UNMEASURED; projection-only (≈ 10¹⁰ × 14-16 B/node ≈ 140-160 GB at K=21 under row:u40 addressing) |
@@ -119,12 +113,12 @@ These could land without blockers:
 
 The project reaches a major milestone when all of the following are simultaneously true:
 
-1. **Bug 1 fixed** (Scheme A pool-mirror recheck). This alone flips three pending experiments (§7 Exp 2, §7 Exp 3, §6.E) from BLOCKED to runnable.
+1. ~~**Bug 1 fixed** (Scheme A pool-mirror recheck).~~ **DONE 2026-04-22.** The canonical-pool recheck (`CanonPool` in `scheme_a::recheck`) mirrors the EML theory's Sub/Exp/Ln/Add/Mul/Recip rewrites including commutative child canonicalization and i8-range overflow parity, and the K=17 set-identity test passes with 0 kept collisions. The within-layer dedup (bug 2) and cross-layer WitnessLocator scan (bug 4) have been wired in the same landing so the Scheme A path is correct at K ≥ 21 when it becomes tractable. Unblocked §7 Exp 2, §7 Exp 3, and §6.E.
 2. **K=19 pinned** — either through 128 GB RAM upgrade or the drop-prior-layers streaming-driver path (§2.3 in this doc).
 3. **radix E6 decided** — either Candidate A (partitioned) or Candidate-Ext (Graefe) is chosen based on the side-by-side K=17 comparison.
 4. **K=21 pilot run** (once K=19 is tractable, K=21 becomes a matter of scaling the chosen design).
 
-After those four, the remaining experiments (encoding-bench lazy leg, nvCOMP bandwidth, mmap vs Vec upload, Elias-Fano) are incremental refinements and not design-gating.
+After those four, the remaining experiments (nvCOMP bandwidth, mmap vs Vec upload, Elias-Fano) are incremental refinements and not design-gating.
 
 ---
 
@@ -134,3 +128,147 @@ After those four, the remaining experiments (encoding-bench lazy leg, nvCOMP ban
 - **Tooling instructions** — each tool's README / module doc has its own invocation details. This page indexes status, not how to run.
 - **Long-form motivation** — the four research briefs retain their own §0 / §1 / §2 sections for why. This file is purely an index.
 - **Architecture decisions** — those live in the four research briefs' §Recommendation sections. When a MEASURED result contradicts a Recommendation, the Recommendation is updated (usually as a SUPERSEDED banner), not indexed here.
+
+---
+
+## 6. Fix log
+
+### 2026-04-22 — bugs 1, 2, 3 all closed (RTX 4090, sm_89)
+
+**Bug 1 (Scheme A witness-byte recheck).** Replaced the byte-level
+`witness_pools_match` in `crates/gpu-search/src/scheme_a/recheck.rs`
+with a CPU pool machine (`CanonPool`) that mirrors the kernel's EML
+rewrite theory rule-for-rule: Sub (all 16 rules from
+`ProgramFor<Sub>`), Exp, Ln, Add, Mul, Recip, plus the commutative
+child-canonicalization invariant from `syntax::eml::KindPriority` +
+`commutative_needs_swap`. Verified end-to-end by
+`scheme_a_set_identity_k17` (previously `#[should_panic]` for inflation
+of ~687K forms; now passes strict set-identity with 0 kept collisions
+out of 1,186,429 rechecks fired).
+
+**Bug 2 (Scheme A within-layer dedup).** The `par_sort_by_key` +
+scalar unique pass in `launch_frontier.rs` was collapsing same-fp64
+candidates without going through the recheck. Replaced the condensed
+"`if prev != Some(c.0)`" path with a recheck-aware loop that maintains
+a `kept_same_fp` list of representatives already admitted under the
+current fp64 and runs `recheck_collision` between each new same-fp
+candidate and every prior rep before deciding DROP vs KEEP. Matches
+the cross-layer recheck contract. Validated at K=11–17 where
+intra-layer rechecks fired (1,285 → 1.19M across K ranges) with
+exact-zero kept collisions.
+
+**Bug 3 (encoding-bench lazy panic).** `shape::split_length` returned
+the *first* position where the postfix stack-depth hits 1; for
+K=17 witnesses this is always position 1 (the leftmost leaf), which
+only matches the construction's actual `k_a` when `k_a == 1`. Switched
+to tracking the *last* depth-1 position — which is uniquely the end
+of `w_a` because inside `w_b` (entering at depth 1) the absolute depth
+stays ≥ 2. Verified by running `encoding-bench lazy` with 1,000,000
+probes over the K=17 arena; previously panicked on some forms, now
+completes with mean 47.7 ns / probe.
+
+**Bug 4 (cross-layer WitnessLocator single-value lookup — latent, surfaced by adversarial review).**
+When the Scheme A cross-layer recheck binary-searched `all_fps` for a
+matching fingerprint, it compared the new candidate against exactly
+one rep's witness. If multiple reps already shared that fp64 (possible
+once genuine 64-bit collisions accumulate across layers — expected
+~2.7 across a K=21 run per the birthday bound), `binary_search` returns
+any one of the tied positions and the recheck could spuriously admit
+the candidate as distinct when it actually matches a sibling rep.
+Not observable at K=17 (0 cross-layer collisions) but would over-count
+starting at K=21. Fixed by scanning `all_fps` both directions from the
+returned position to bound the equal-fp range, then running `recheck_collision`
+against every rep in that range — drop on any match, admit only if
+all compare distinct. Expected scan length is 1 in the common case;
+≥2 only on genuine collisions. Verified no K=17 regression (still 0
+kept collisions, 1.19M rechecks fired).
+
+**K=7 set-identity test races (minor).** Both the lib-test version in
+`src/scheme_a/tests.rs` and the integration-test version in
+`tests/scheme_a_integration.rs` asserted process-global counter deltas
+around `recheck_collision` calls (`RECHECK_FIRED_COUNT - fired_before`
+must equal 1, etc.). Those counters are shared across parallel-test
+threads, so any concurrent test invoking `recheck_collision(_, _, trace=true)`
+would fail the delta assertion. The outcome assertions
+(`KeepCollision` / `DropDuplicate`) are the load-bearing checks and
+are deterministic; reverted the trace flag to false on the direct
+calls and removed the race-prone delta assertions. The lib-test's
+`#[ignore = "...requires recheck-enabled wiring in dedup"]` was also
+stale — the test exercises `recheck_collision` directly, not the
+dedup loop — so the ignore attribute was removed and the test now
+runs in the default `cargo test` invocation.
+
+**Rat arithmetic i8-overflow parity (minor).** The GPU rewrite library
+stores Rats as `int8_t` and folds any `Sub`/`Add`/`Mul` result outside
+[-128, 127] to `Undef` via `rat_arith_result`. `CanonPool` was
+accepting those values as wide integers, which would diverge from
+kernel semantics at K-scales where running rat magnitudes could leave
+the i8 range (at K=17 max magnitude is ~8, so divergence is purely
+theoretical, but needed for future-proofing at K ≥ 127 or unusual
+rewrite chains). Added `rat_arith_sub` / `rat_arith_add` /
+`rat_arith_mul` helpers on `CanonPool` that check the i8 bound and
+return the pool's `Undef` singleton on overflow; the RatRat arms
+in `sub` / `add` / `mul` now route through them.
+
+---
+
+## 7. Known validation gaps
+
+Acceptance gaps left by the 2026-04-22 fix landing. None are bugs —
+each is a place where the test/measurement coverage is weaker than
+ideal but the underlying logic has been reviewed and is believed
+correct.
+
+### 7.1 Cross-layer scan empirically untested at K=21+
+
+The bug-4 cross-layer scan-around-`binary_search` only activates when
+multiple reps share an fp64 in `all_fps`. At K=17 we observe 0 such
+collisions (the K=17 set-identity end-to-end test runs the scan with
+length 1 in every iteration), so the multi-rep code path is exercised
+by review only, not empirically.
+
+Acceptance plan: confirm at K=19 (~0.03 expected pairs — likely 0
+observed) and K=21 (~2.7 expected). A pure-CPU regression test that
+seeds a `FrontierIndexSchemeA` with a synthetic duplicate-fp entry
+and exercises the cross-layer recheck would close this gap without
+hardware; not landed because the cross-layer recheck is currently
+private to `launch_frontier::scheme_a_impl` and would need a public
+test seam (~50 LOC refactor).
+
+### 7.2 `scheme_a_set_identity_k7` lib + integration tests pass via fallback paths
+
+The K=7 scaffold tests (in `src/scheme_a/tests.rs` and
+`tests/scheme_a_integration.rs`) feed the recheck two byte-distinct
+malformed K=7 bytecodes (interior structure leaves 3 items on the
+evaluator stack). `recheck_collision` returns `KeepCollision` because
+the bytes-match fast-path fails AND `pool_canonical_match` returns
+`false` on the malformed input. The intended semantic — "two
+canonically-distinct well-formed K=7 witnesses with a contrived fp
+collision must both survive" — is not actually exercised by these
+tests; the K=17 end-to-end test is the only place the recheck's
+true canonical-form-comparison logic runs against well-formed
+witnesses.
+
+Acceptance plan: replace the synthetic K=7 bytes with two well-formed
+K=7 witnesses for which a 64-bit fp collision can be forced (e.g., by
+overriding the leaf hash table for the duration of the test). Effort:
+~100 LOC including a fingerprint-injection test seam.
+
+### 7.3 Per-rewrite isolated unit tests are partial
+
+The 19 new unit tests in `src/scheme_a/recheck.rs` cover all the
+*new* rewrites this fix added (Add/Mul/Recip surfaces, the four new
+Sub rules, commutative canonicalization, i8 overflow). They do *not*
+cover the rules inherited from the original Agent-A `CanonPool`:
+`sub_x_sub_x_y`, `sub_sub_xy_sub_xz`, `sub_sub_x_y_x`, `AddIdentity`,
+`MulIdentity`, `MulAbsorber`, `SubXZero`, `SubXNegInf` / `SubXPosInf`,
+`SubPosInfX` / `SubNegInfX`. Those are exercised end-to-end by the
+K=17 set-identity test and traced through during review, but a
+single-rule regression on one of them would only surface as an
+inflation delta in the K=17 test rather than a precise unit-test
+failure.
+
+Acceptance plan: add ~10 more focused unit tests (~50 LOC) once the
+rest of the test scaffolding settles. Low priority — the K=17 test
+runs in 25-30 s and catches everything.
+completes with mean 47.7 ns / probe.

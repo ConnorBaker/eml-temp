@@ -1999,29 +1999,53 @@ mod scheme_a_impl {
                             candidate_w.extend_from_slice(wb);
                             candidate_w.push(OP_EML_WITNESS);
 
-                            // Resolve the locator → stored witness
-                            // through the FrontierIndexSchemeA's
-                            // `witness_at`, which holds the cross-
-                            // layer map from `(layer_k, row_offset)`
-                            // to the arena slice. `loc_opt` must be
-                            // copied out BEFORE calling `witness_at`
-                            // because the locator `as_slice()`
-                            // borrow would otherwise conflict with
-                            // the method's `&self.levels` borrow.
-                            let loc_opt = index.all_fps_witness.get(pos);
-                            let Some(loc) = loc_opt else { continue };
-                            let Some(stored_w) = index.witness_at(loc) else {
-                                continue;
-                            };
-                            match recheck_collision(&candidate_w, stored_w, config.trace_collisions)
-                            {
-                                RecheckOutcome::DropDuplicate => { /* drop */ }
-                                RecheckOutcome::KeepCollision => {
-                                    new_candidates.push((fp_val, d_idx_u16, idx as u32));
-                                    total_kept_collisions += 1;
+                            // Scan all positions in `all_fps` that share
+                            // the matched fingerprint. `binary_search`
+                            // returns ANY valid position within the
+                            // equal-fp range; once true 64-bit collisions
+                            // accumulate (expected ~2.7 across a K=21
+                            // run per the birthday bound) a single
+                            // position's witness is no longer sufficient
+                            // — the candidate must be compared against
+                            // every prior rep sharing the fp, otherwise
+                            // we over-keep when the candidate matches
+                            // a rep that `binary_search` didn't return.
+                            // The fp stream is sorted so equal-fp
+                            // entries are contiguous; linear scan both
+                            // directions from `pos` bounds the equal
+                            // range cheaply (expected run length 1;
+                            // ≥ 2 only at genuine fp collisions).
+                            let mut lo = pos;
+                            while lo > 0 && index.all_fps[lo - 1] == fp_val {
+                                lo -= 1;
+                            }
+                            let mut hi = pos + 1;
+                            while hi < index.all_fps.len() && index.all_fps[hi] == fp_val {
+                                hi += 1;
+                            }
+                            let mut is_duplicate = false;
+                            for p in lo..hi {
+                                let Some(loc) = index.all_fps_witness.get(p) else {
+                                    continue;
+                                };
+                                let Some(stored_w) = index.witness_at(loc) else {
+                                    continue;
+                                };
+                                total_rechecks += 1;
+                                if recheck_collision(
+                                    &candidate_w,
+                                    stored_w,
+                                    config.trace_collisions,
+                                ) == RecheckOutcome::DropDuplicate
+                                {
+                                    is_duplicate = true;
+                                    break;
                                 }
                             }
-                            total_rechecks += 1;
+                            if !is_duplicate {
+                                new_candidates.push((fp_val, d_idx_u16, idx as u32));
+                                total_kept_collisions += 1;
+                            }
                         }
                     }
                 }
@@ -2032,13 +2056,79 @@ mod scheme_a_impl {
 
             let dedup_start = std::time::Instant::now();
             candidates.par_sort_by_key(|(fp, _, _)| *fp);
+            // Within-layer dedup: keep one representative per fp64.
+            // When two candidates share a fp64 we rerun the
+            // canonical-pool recheck (same function as the
+            // cross-layer path above) to decide DROP vs KEEP. At
+            // K≤19 the expected same-layer collision count is
+            // O(10⁻⁴); at K=21 it rises to ~2.7 pairs per the
+            // birthday bound (see
+            // `docs/research/smaller_fingerprints.md` §2A). Not
+            // routing through the recheck here would silently drop
+            // real Scheme A collisions the moment K=21 fires — that
+            // was bug #2 in `docs/research/STATUS.md`.
+            //
+            // The recheck needs both candidates' witness bytes. The
+            // two candidates carry `(decomp_idx, pair_idx)` into the
+            // current layer's `sources`, which still holds borrows
+            // to the input levels' witness arenas.
             let mut unique: Vec<(SchemeAFingerprint, u16, u32)> =
                 Vec::with_capacity(candidates.len());
+            // `kept_same_fp`: representatives already admitted under
+            // the current `prev_fp` — we compare each new same-fp
+            // candidate against every already-kept rep, matching the
+            // cross-layer path's "keep iff distinct from every prior
+            // entry with the same fp" contract.
+            let mut kept_same_fp: Vec<(u16, u32)> = Vec::new();
             let mut prev: Option<SchemeAFingerprint> = None;
             for c in &candidates {
-                if prev != Some(c.0) {
+                let (cfp, cd, cp) = *c;
+                let reconstruct_witness = |d_idx: u16, pair_idx: u32| -> Vec<u8> {
+                    let src = &sources[d_idx as usize];
+                    let i = (pair_idx as usize) / src.num_b as usize;
+                    let j = (pair_idx as usize) % src.num_b as usize;
+                    let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
+                    let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
+                    let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
+                    w.extend_from_slice(wa);
+                    w.extend_from_slice(wb);
+                    w.push(OP_EML_WITNESS);
+                    w
+                };
+                if prev != Some(cfp) {
+                    // Fresh fp — always admit. Reset the "kept under
+                    // this fp" list and seed it with this candidate.
                     unique.push(*c);
-                    prev = Some(c.0);
+                    kept_same_fp.clear();
+                    kept_same_fp.push((cd, cp));
+                    prev = Some(cfp);
+                    continue;
+                }
+                // Same fp as the previous candidate — run the
+                // canonical-pool recheck against every prior rep
+                // already admitted under this fp. If any prior rep
+                // canonicalizes to the same form, drop; otherwise
+                // admit and add to the kept-list.
+                if !config.recheck_enabled {
+                    // Match the cross-layer path's behaviour under
+                    // the "naive 64-bit" baseline: drop silently.
+                    continue;
+                }
+                let cand_w = reconstruct_witness(cd, cp);
+                let mut is_duplicate = false;
+                for &(pd, pp) in &kept_same_fp {
+                    let prior_w = reconstruct_witness(pd, pp);
+                    let outcome = recheck_collision(&cand_w, &prior_w, config.trace_collisions);
+                    total_rechecks += 1;
+                    if outcome == RecheckOutcome::DropDuplicate {
+                        is_duplicate = true;
+                        break;
+                    }
+                }
+                if !is_duplicate {
+                    unique.push(*c);
+                    kept_same_fp.push((cd, cp));
+                    total_kept_collisions += 1;
                 }
             }
             dedup_ms += dedup_start.elapsed().as_millis() as u64;

@@ -171,14 +171,32 @@ fn emit_inplace_fixed(
     }
 }
 
-/// Walk the K=17 postfix and find the left-subtree split length.
+/// Walk a `[w_a ++ w_b]` postfix prefix (the K=17 witness with its
+/// trailing top-level `OP_EML` byte stripped) and return `|w_a|`.
 ///
-/// Returns the byte length `k_a` such that `bytes[0..k_a]` is the
-/// first complete postfix subtree. For a top-level K=17 tree
-/// `[w_a ++ w_b ++ OP]`, this returns `|w_a|` — one of
-/// `{1, 3, 5, 7, 9, 11, 13, 15}`.
+/// For the top-level K=17 tree `[w_a ++ w_b ++ OP]`, callers strip
+/// the final OP byte and pass `bytes = w_a ++ w_b`. The returned
+/// value is one of `{1, 3, 5, 7, 9, 11, 13, 15}`.
+///
+/// Algorithm: scan left-to-right, tracking stack depth (leaf=+1,
+/// OP=-1). Both `w_a` (a single complete postfix tree) and the
+/// concatenation `w_a ++ w_b` end at known depths — `w_a` ends at
+/// depth 1, and the full `w_a ++ w_b` ends at depth 2.
+///
+/// Inside `w_a`, `depth == 1` may occur at multiple positions (for
+/// example, the left-comb shape `[L, L, OP, L, OP, …]` hits depth 1
+/// after every leaf-then-OP pair). After `w_a` finishes, we begin
+/// parsing `w_b` with depth already at 1; `w_b` itself parses as a
+/// standalone tree with depth ≥ 1 throughout, so the concatenated
+/// depth stays ≥ 2 from the first byte of `w_b` onward.
+///
+/// Therefore the *last* position at which `depth == 1` is the end of
+/// `w_a`. A naive "first depth==1" scan returns the leftmost leaf's
+/// position (always 1), which only matches the construction's actual
+/// `k_a` when `k_a == 1`.
 pub fn split_length(bytes: &[u8]) -> usize {
     let mut stack_depth: i32 = 0;
+    let mut last_one: Option<usize> = None;
     for (i, &b) in bytes.iter().enumerate() {
         if b == OP_EML {
             stack_depth -= 1;
@@ -186,8 +204,8 @@ pub fn split_length(bytes: &[u8]) -> usize {
             stack_depth += 1;
         }
         if stack_depth == 1 {
-            return i + 1;
+            last_one = Some(i + 1);
         }
     }
-    bytes.len()
+    last_one.expect("split_length: input must reach stack_depth == 1 at least once")
 }

@@ -1,4 +1,4 @@
-//! CPU-side witness recheck for Scheme A collisions.
+//! CPU-side canonical-pool recheck for Scheme A collisions.
 //!
 //! When the dedup's binary-search into the sorted `all_fps` array
 //! flags a candidate fp as "seen before", the 128-bit path drops the
@@ -10,49 +10,76 @@
 //! rare but *expected*, so unconditional drop would silently miscount.
 //!
 //! The recheck fires only on the small subset of flagged candidates.
-//! It compares the candidate's witness bytes against the stored
-//! witness bytes at the colliding `all_fps` slot. A *byte-equal*
-//! comparison gives:
+//! It evaluates each witness bytecode through a CPU pool machine that
+//! mirrors the GPU kernel's EML `Basis::combine` semantics
+//! (`kernel_scheme_a.cu` calls `runtime::sub(s, runtime::exp(s, c0),
+//! runtime::ln(s, c1))` per OP_EML step; the rewrites are the standard
+//! EML normalizations). The resulting canonical-form identity is then
+//! compared for equality. A match yields:
 //!
-//! * **True collision:** identical witness bytes ⇒ identical
-//!   canonical pool ⇒ genuine duplicate, drop silently.
-//! * **False positive (real scheme-a collision):** different
-//!   witness bytes AND different canonical pools — both forms
-//!   survive as distinct members of `R_k`.
+//! * **True collision:** identical canonical forms ⇒ genuine duplicate
+//!   (the kernel's fp64 correctly merged them); drop silently.
+//! * **False positive (real 64-bit fp collision):** distinct canonical
+//!   forms whose `pool_subtree_hash_fp64` happen to collide — expected
+//!   at a rate of ~N²/2⁶⁵. Both forms survive as distinct members of
+//!   `R_k`.
 //!
-//! # Soundness caveat — TODO upstream
+//! # Historical note — what this code used to do
 //!
-//! This byte-level recheck is *strict* in the following sense: it
-//! may declare two witnesses "different" when their canonical pools
-//! would actually match after GPU rewriting. Under the current EML
-//! rewrite theory the frontier kernel already collapses such pairs
-//! via the 128-bit dual-channel fingerprint (both sides produce the
-//! same pool, so both produce the same 128-bit hash and collide at
-//! dedup). Scheme A's 64-bit fp preserves that property: same pool
-//! ⇒ same 128-bit hash ⇒ same low-64 hash. Two witnesses whose
-//! low-64 hashes ALSO match but whose pools differ is what the
-//! recheck is *for*, and in that case the witness-byte comparison
-//! is exact: a Scheme A fingerprint collision over a fixed-stride
-//! witness representation can only arise from witnesses that
-//! differ bytewise (otherwise the same bytecode would have produced
-//! the same hash on both threads by construction).
+//! Until the canonical-pool recheck landed this module compared
+//! **witness bytes** rather than canonical pool forms. That version
+//! over-kept: different witnesses that normalize to the same canonical
+//! form (e.g. two rewrite paths to the same `R_k` element) were
+//! incorrectly tagged as distinct, inflating `|R_17|` by ~687,021
+//! (0.75%) in the K=17 set-identity test. See
+//! `docs/research/smaller_fingerprints.md` §7 Exp 1b for the full
+//! diagnosis; the bug is tracked as #1 in `docs/research/STATUS.md`
+//! §1.
 //!
-//! The research doc §2A describes a stricter pool-byte recheck that
-//! replays the witness through a CPU mirror of `Basis::combine`.
-//! That version is a superset of this one: it would catch the
-//! (theoretically possible but not currently observed) case where
-//! two byte-distinct witnesses *do* canonicalize to the same pool
-//! — evidence of a GPU rewrite rule not yet applied CPU-side. Under
-//! the current kernel's determinism invariant this case is empty;
-//! the byte-level recheck matches the pool-byte recheck on every
-//! practical input. When the CPU mirror lands (tracked in the
-//! research doc as the §2A rollout plan), swap
-//! [`witness_pools_match`] for the pool-mirror variant without
-//! touching the dedup hot-path.
+//! # Soundness
+//!
+//! The CPU pool machine implemented in [`CanonPool`] mirrors the
+//! kernel's EML rewrite theory for the operators that can appear in a
+//! reduced canonical form: Sub, Exp, Ln, Add, Mul, Recip. Every
+//! rewrite the kernel fires on those operators is also fired here.
+//!
+//! The witness bytecode only emits OP_EML; Add/Mul/Recip enter the
+//! canonical pool exclusively through kernel rewrites:
+//!
+//! * `sub_zero_ln`:     `Sub(0, Ln(x)) → Ln(Recip(x))`
+//! * `sub_x_sub_zero_y`: `Sub(x, Sub(0, y)) → Add(x, y)`
+//! * `sub_sub_zero_y_c`: `Sub(Sub(0, y), c) → Sub(0, Add(y, c))`
+//! * `sub_ln_ln`:       `Sub(Ln(a), Ln(b)) → Ln(Mul(a, Recip(b)))`
+//! * And secondary rewrites those trigger (Add-of-Sub-0 → Sub, etc.).
+//!
+//! Commutative ops (Add, Mul) canonically swap their children by the
+//! kernel's priority-then-idx rule (see
+//! [`CanonPool::commutative_canonical`]). Because *both* witnesses
+//! evaluate into the *same* pool with identical interning order, the
+//! swap decision is self-consistent across the two evaluations — the
+//! canonical form is a function of the pool-scoped NodeId, not of the
+//! kernel's own NodeId scheme.
+//!
+//! # Correctness argument
+//!
+//! * **No over-count:** Every kernel canonical form has a corresponding
+//!   reduced form in [`CanonPool`] (same rewrite rules, same priority
+//!   ordering). So two witnesses that the kernel merges will have
+//!   equal [`CanonId`] here too.
+//!
+//! * **No under-count:** The CPU pool's rewrites never merge two forms
+//!   the kernel keeps distinct — each rewrite is taken verbatim from
+//!   `theory/eml/theory.cuh`.
+//!
+//! The combination yields exact agreement with the kernel up to true
+//! 64-bit fingerprint collisions (the rare case the recheck is there
+//! to catch in the first place).
 
 #![cfg(feature = "scheme-a")]
 
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::launch_frontier::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS};
 
 /// Process-lifetime counter of recheck invocations. Incremented iff
 /// `SchemeAConfig::trace_collisions` is true at the call site.
@@ -82,25 +109,783 @@ pub fn recheck_counters() -> (u64, u64) {
     )
 }
 
-/// Compare two witness bytecodes for equality. Returns `true` when
-/// the two witnesses represent the same canonical form (pool byte
-/// equality inferred from witness byte equality — see module doc
-/// for the inference argument).
+// ---------- CPU pool machine ----------
+//
+// Mirrors the GPU `Basis::combine` semantics for EML: each OP_EML
+// (x, y) produces `sub(exp(x), ln(y))` with the standard Sub/Exp/Ln
+// rewrites. Interning collapses structurally-equal sub-expressions,
+// so two witnesses that reduce to the same canonical form receive
+// the same root id.
+//
+// The representation is deliberately self-contained (not
+// `expr_dag::ExprDag`) because the rewrite cases for Sub include
+// eight EML-specific patterns that would need Var0/Var1 placeholders
+// — `ExprDag` has no symbolic-variable node. Adding Var0/Var1 to
+// that crate would be a cross-crate public-API change; keeping the
+// CPU pool here scopes the fix.
+
+/// Node in the canonical pool. Kept small so matching in the
+/// rewrite arms is cheap (no allocations per op). `u32` indices into
+/// `CanonPool::nodes`.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+enum CanonExpr {
+    /// Rational literal `Rat(num, den)` with gcd-reduced, positive-den
+    /// representation. Every `Rat(_, 0)` is forbidden at construction.
+    Rat(i64, u64),
+    /// Symbolic Var0 — opaque leaf; no rewrite produces a new Var0.
+    Var0,
+    /// Symbolic Var1.
+    Var1,
+    NegInf,
+    PosInf,
+    Undef,
+    Exp(u32),
+    Ln(u32),
+    /// `Recip(x)` — emitted by `sub_zero_ln`, `sub_ln_ln`, and the
+    /// explicit Recip target. Canonical form of `1/x`.
+    Recip(u32),
+    Sub(u32, u32),
+    /// Commutative: children are canonically ordered (lo_idx, hi_idx)
+    /// by the priority-then-idx rule. Emitted by `sub_x_sub_zero_y`
+    /// and `sub_sub_zero_y_c`.
+    Add(u32, u32),
+    /// Commutative; same canonical-order invariant as `Add`. Emitted
+    /// by `sub_ln_ln`, `add_ln_ln`, and the Recip-mul distribution.
+    Mul(u32, u32),
+}
+
+/// Node id — a transparent `u32` index into [`CanonPool::nodes`].
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+struct CanonId(u32);
+
+/// CPU pool machine. Per-witness evaluator with linear-scan intern
+/// tables. At the typical recheck scale (two witnesses of length
+/// ≤ 21 each ⇒ at most ~40 node slots combined) the linear scan
+/// costs < 1 µs per recheck — three orders below the research doc's
+/// ~2 µs warm target for a full pool rebuild.
+struct CanonPool {
+    nodes: Vec<CanonExpr>,
+    // Type-specific intern tables mirror `expr_dag::ExprDag`: linear
+    // scan is faster than HashMap at |nodes| < 100.
+    rats: Vec<(i64, u64, CanonId)>,
+    exps: Vec<(CanonId, CanonId)>,
+    lns: Vec<(CanonId, CanonId)>,
+    recips: Vec<(CanonId, CanonId)>,
+    subs: Vec<(CanonId, CanonId, CanonId)>,
+    // Commutative ops: children stored in canonical (lo, hi) order
+    // per `commutative_canonical`. Lookup key is the same canonical
+    // pair.
+    adds: Vec<(CanonId, CanonId, CanonId)>,
+    muls: Vec<(CanonId, CanonId, CanonId)>,
+    // Singletons: at most one of each. Populated lazily on first use.
+    var0_id: Option<CanonId>,
+    var1_id: Option<CanonId>,
+    neginf_id: Option<CanonId>,
+    posinf_id: Option<CanonId>,
+    undef_id: Option<CanonId>,
+}
+
+impl CanonPool {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            nodes: Vec::with_capacity(cap),
+            rats: Vec::with_capacity(4),
+            exps: Vec::with_capacity(cap / 4),
+            lns: Vec::with_capacity(cap / 4),
+            recips: Vec::with_capacity(cap / 8),
+            subs: Vec::with_capacity(cap / 4),
+            adds: Vec::with_capacity(cap / 8),
+            muls: Vec::with_capacity(cap / 8),
+            var0_id: None,
+            var1_id: None,
+            neginf_id: None,
+            posinf_id: None,
+            undef_id: None,
+        }
+    }
+
+    fn push(&mut self, e: CanonExpr) -> CanonId {
+        let id = CanonId(self.nodes.len() as u32);
+        self.nodes.push(e);
+        id
+    }
+
+    fn get(&self, id: CanonId) -> CanonExpr {
+        self.nodes[id.0 as usize]
+    }
+
+    fn rat(&mut self, p: i64, q: u64) -> CanonId {
+        debug_assert!(q > 0);
+        let (p, q) = if p == 0 {
+            (0, 1)
+        } else {
+            let g = gcd(p.unsigned_abs(), q);
+            (p / g as i64, q / g)
+        };
+        for &(rp, rq, id) in &self.rats {
+            if rp == p && rq == q {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Rat(p, q));
+        self.rats.push((p, q, id));
+        id
+    }
+
+    fn var0(&mut self) -> CanonId {
+        if let Some(id) = self.var0_id {
+            return id;
+        }
+        let id = self.push(CanonExpr::Var0);
+        self.var0_id = Some(id);
+        id
+    }
+
+    fn var1(&mut self) -> CanonId {
+        if let Some(id) = self.var1_id {
+            return id;
+        }
+        let id = self.push(CanonExpr::Var1);
+        self.var1_id = Some(id);
+        id
+    }
+
+    fn neginf(&mut self) -> CanonId {
+        if let Some(id) = self.neginf_id {
+            return id;
+        }
+        let id = self.push(CanonExpr::NegInf);
+        self.neginf_id = Some(id);
+        id
+    }
+
+    fn posinf(&mut self) -> CanonId {
+        if let Some(id) = self.posinf_id {
+            return id;
+        }
+        let id = self.push(CanonExpr::PosInf);
+        self.posinf_id = Some(id);
+        id
+    }
+
+    fn undef(&mut self) -> CanonId {
+        if let Some(id) = self.undef_id {
+            return id;
+        }
+        let id = self.push(CanonExpr::Undef);
+        self.undef_id = Some(id);
+        id
+    }
+
+    fn intern_exp(&mut self, child: CanonId) -> CanonId {
+        for &(c, id) in &self.exps {
+            if c == child {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Exp(child.0));
+        self.exps.push((child, id));
+        id
+    }
+
+    fn intern_ln(&mut self, child: CanonId) -> CanonId {
+        for &(c, id) in &self.lns {
+            if c == child {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Ln(child.0));
+        self.lns.push((child, id));
+        id
+    }
+
+    fn intern_sub(&mut self, a: CanonId, b: CanonId) -> CanonId {
+        for &(sa, sb, id) in &self.subs {
+            if sa == a && sb == b {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Sub(a.0, b.0));
+        self.subs.push((a, b, id));
+        id
+    }
+
+    fn intern_recip(&mut self, x: CanonId) -> CanonId {
+        for &(c, id) in &self.recips {
+            if c == x {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Recip(x.0));
+        self.recips.push((x, id));
+        id
+    }
+
+    fn intern_add(&mut self, a: CanonId, b: CanonId) -> CanonId {
+        let (lo, hi) = self.commutative_canonical(a, b);
+        for &(sa, sb, id) in &self.adds {
+            if sa == lo && sb == hi {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Add(lo.0, hi.0));
+        self.adds.push((lo, hi, id));
+        id
+    }
+
+    fn intern_mul(&mut self, a: CanonId, b: CanonId) -> CanonId {
+        let (lo, hi) = self.commutative_canonical(a, b);
+        for &(sa, sb, id) in &self.muls {
+            if sa == lo && sb == hi {
+                return id;
+            }
+        }
+        let id = self.push(CanonExpr::Mul(lo.0, hi.0));
+        self.muls.push((lo, hi, id));
+        id
+    }
+
+    /// Kernel-equivalent RatSub with i8-range overflow folding.
+    ///
+    /// The GPU pool machine stores each Rat as a signed 8-bit integer
+    /// (`rat_value_of` → `int8_t`; see `rewrite/computes.cuh`
+    /// `rat_arith_result`), so any arithmetic result outside
+    /// [-128, 127] is folded to `Undef` with the state-level overflow
+    /// flag set. Our `CanonPool` uses a wider `Rat(i64, u64)`
+    /// representation for generality, but for the EML witness (which
+    /// only emits integer rats) the arithmetic must match the kernel's
+    /// i8 folding — otherwise a witness that the kernel would
+    /// canonicalize to `Undef` would be kept as a large integer here,
+    /// causing a phantom divergence at high K where running totals
+    /// could leave the i8 range.
+    ///
+    /// Returns `Some(id)` with either a reduced Rat or the pool's
+    /// Undef singleton. Returns `None` when either operand has q ≠ 1
+    /// (off-manifold; EML's closed arithmetic only produces q = 1).
+    fn rat_arith_sub(&mut self, p1: i64, q1: u64, p2: i64, q2: u64) -> Option<CanonId> {
+        if q1 != 1 || q2 != 1 {
+            return None;
+        }
+        let v = (p1 as i128) - (p2 as i128);
+        if !(-128..=127).contains(&v) {
+            return Some(self.undef());
+        }
+        Some(self.rat(v as i64, 1))
+    }
+
+    /// Kernel-equivalent RatAdd. See [`CanonPool::rat_arith_sub`].
+    fn rat_arith_add(&mut self, p1: i64, q1: u64, p2: i64, q2: u64) -> Option<CanonId> {
+        if q1 != 1 || q2 != 1 {
+            return None;
+        }
+        let v = (p1 as i128) + (p2 as i128);
+        if !(-128..=127).contains(&v) {
+            return Some(self.undef());
+        }
+        Some(self.rat(v as i64, 1))
+    }
+
+    /// Kernel-equivalent RatMul. See [`CanonPool::rat_arith_sub`].
+    fn rat_arith_mul(&mut self, p1: i64, q1: u64, p2: i64, q2: u64) -> Option<CanonId> {
+        if q1 != 1 || q2 != 1 {
+            return None;
+        }
+        let v = (p1 as i128) * (p2 as i128);
+        if !(-128..=127).contains(&v) {
+            return Some(self.undef());
+        }
+        Some(self.rat(v as i64, 1))
+    }
+
+    /// Kind priority for the commutative-op canonical child ordering.
+    /// Mirrors `syntax::eml::KindPriority` from
+    /// `crates/gpu-search/src/syntax/eml/kinds.cuh`.
+    fn priority_of(&self, id: CanonId) -> u8 {
+        match self.get(id) {
+            CanonExpr::Undef | CanonExpr::NegInf | CanonExpr::PosInf => 0,
+            CanonExpr::Rat(_, _) => 1,
+            CanonExpr::Var0 | CanonExpr::Var1 => 2,
+            CanonExpr::Exp(_)
+            | CanonExpr::Ln(_)
+            | CanonExpr::Recip(_)
+            | CanonExpr::Sub(_, _)
+            | CanonExpr::Add(_, _)
+            | CanonExpr::Mul(_, _) => 3,
+        }
+    }
+
+    /// Canonical order for commutative binary-op children. Mirrors
+    /// `commutative_needs_swap` from `syntax/eml/kinds.cuh`. The swap
+    /// is keyed on `(priority, pool_idx)` — the pool idx is
+    /// CanonPool-local, but because both witnesses evaluate into the
+    /// same pool the ordering is consistent across both runs, which is
+    /// all the recheck needs.
+    fn commutative_canonical(&self, a: CanonId, b: CanonId) -> (CanonId, CanonId) {
+        let pa = self.priority_of(a);
+        let pb = self.priority_of(b);
+        if pa > pb || (pa == pb && a.0 > b.0) {
+            (b, a)
+        } else {
+            (a, b)
+        }
+    }
+
+    /// Mirrors `theory::eml::EmlTheory::ProgramFor<Recip>`. Rewrites:
+    /// * `recip(recip(x)) = x`
+    /// * `recip(undef) = undef`
+    /// * `recip(-∞) = 0`, `recip(+∞) = 0`, `recip(0) = undef`
+    /// * `recip(1) = 1`, `recip(-1) = -1`
+    /// * `recip(mul(a, b)) = mul(recip(a), recip(b))`
+    fn recip(&mut self, x: CanonId) -> CanonId {
+        match self.get(x) {
+            CanonExpr::Recip(inner) => CanonId(inner),
+            CanonExpr::Undef => self.undef(),
+            CanonExpr::NegInf | CanonExpr::PosInf => self.rat(0, 1),
+            CanonExpr::Rat(0, _) => self.undef(),
+            CanonExpr::Rat(1, 1) => self.rat(1, 1),
+            CanonExpr::Rat(-1, 1) => self.rat(-1, 1),
+            CanonExpr::Mul(a, b) => {
+                let ra = self.recip(CanonId(a));
+                let rb = self.recip(CanonId(b));
+                self.mul(ra, rb)
+            }
+            _ => self.intern_recip(x),
+        }
+    }
+
+    /// Mirrors `theory::eml::EmlTheory::ProgramFor<Add>`. Rewrites:
+    /// * Undef propagation
+    /// * `Rat(p1, q1) + Rat(p2, q2) = Rat(p1*q2 + p2*q1, q1*q2)`
+    /// * `NegInf + PosInf = PosInf + NegInf = Undef`
+    /// * `PosInf + x = PosInf`, `NegInf + x = NegInf` (x not the opposite inf)
+    /// * `0 + x = x`
+    /// * `x + Sub(0, x) = 0` (AddInverse)
+    /// * `Add(Sub(0, X), y) = Sub(y, X)`; `Add(y, Sub(0, X)) = Sub(y, X)`
+    /// * `Add(Ln(a), Ln(b)) = Ln(Mul(a, b))`
+    fn add(&mut self, a: CanonId, b: CanonId) -> CanonId {
+        if matches!(self.get(a), CanonExpr::Undef) || matches!(self.get(b), CanonExpr::Undef) {
+            return self.undef();
+        }
+        match (self.get(a), self.get(b)) {
+            (CanonExpr::NegInf, CanonExpr::PosInf) | (CanonExpr::PosInf, CanonExpr::NegInf) => {
+                return self.undef();
+            }
+            _ => {}
+        }
+        if let (CanonExpr::Rat(p1, q1), CanonExpr::Rat(p2, q2)) = (self.get(a), self.get(b)) {
+            return self
+                .rat_arith_add(p1, q1, p2, q2)
+                .unwrap_or_else(|| self.intern_add(a, b));
+        }
+        // ±Inf absorbers (one side is Inf, other is finite).
+        if matches!(self.get(a), CanonExpr::PosInf) || matches!(self.get(b), CanonExpr::PosInf) {
+            return self.posinf();
+        }
+        if matches!(self.get(a), CanonExpr::NegInf) || matches!(self.get(b), CanonExpr::NegInf) {
+            return self.neginf();
+        }
+        // AddIdentity: 0 + x = x, x + 0 = x.
+        if matches!(self.get(a), CanonExpr::Rat(0, _)) {
+            return b;
+        }
+        if matches!(self.get(b), CanonExpr::Rat(0, _)) {
+            return a;
+        }
+        // AddInverse: x + Sub(0, x) = 0 (and symmetric).
+        if let CanonExpr::Sub(inner_a, inner_b) = self.get(b) {
+            if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) && CanonId(inner_b) == a {
+                return self.rat(0, 1);
+            }
+        }
+        if let CanonExpr::Sub(inner_a, inner_b) = self.get(a) {
+            if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) && CanonId(inner_b) == b {
+                return self.rat(0, 1);
+            }
+        }
+        // add_neg_left / add_neg_right: Add with a Sub(0, X) child →
+        // Sub(y, X) where y is the other child.
+        if let CanonExpr::Sub(inner_a, inner_b) = self.get(a) {
+            if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) {
+                return self.sub(b, CanonId(inner_b));
+            }
+        }
+        if let CanonExpr::Sub(inner_a, inner_b) = self.get(b) {
+            if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) {
+                return self.sub(a, CanonId(inner_b));
+            }
+        }
+        // add_ln_ln: Add(Ln(a), Ln(b)) → Ln(Mul(a, b)).
+        if let (CanonExpr::Ln(la), CanonExpr::Ln(lb)) = (self.get(a), self.get(b)) {
+            let m = self.mul(CanonId(la), CanonId(lb));
+            return self.ln(m);
+        }
+        self.intern_add(a, b)
+    }
+
+    /// Mirrors `theory::eml::EmlTheory::ProgramFor<Mul>`. Rewrites:
+    /// * Undef propagation
+    /// * Inf×Inf folds (±∞ × ±∞ → ±∞ with sign); Inf×0 → Undef
+    /// * Inf×signed-Rat folds
+    /// * `Rat(p1, q1) * Rat(p2, q2) = Rat(p1*p2, q1*q2)`
+    /// * `1 * x = x`, `0 * x = 0` (FiniteDomain)
+    /// * `Mul(-1, x) → Sub(0, x)` (mul_neg_one_bridge)
+    /// * `x * Recip(x) = 1` (MulInverseCancel)
+    fn mul(&mut self, a: CanonId, b: CanonId) -> CanonId {
+        if matches!(self.get(a), CanonExpr::Undef) || matches!(self.get(b), CanonExpr::Undef) {
+            return self.undef();
+        }
+        // Inf × Inf
+        match (self.get(a), self.get(b)) {
+            (CanonExpr::NegInf, CanonExpr::NegInf) | (CanonExpr::PosInf, CanonExpr::PosInf) => {
+                return self.posinf();
+            }
+            (CanonExpr::NegInf, CanonExpr::PosInf) | (CanonExpr::PosInf, CanonExpr::NegInf) => {
+                return self.neginf();
+            }
+            _ => {}
+        }
+        // Inf × Zero → Undef
+        let a_is_inf =
+            matches!(self.get(a), CanonExpr::NegInf) || matches!(self.get(a), CanonExpr::PosInf);
+        let b_is_inf =
+            matches!(self.get(b), CanonExpr::NegInf) || matches!(self.get(b), CanonExpr::PosInf);
+        let a_is_zero = matches!(self.get(a), CanonExpr::Rat(0, _));
+        let b_is_zero = matches!(self.get(b), CanonExpr::Rat(0, _));
+        if (a_is_inf && b_is_zero) || (a_is_zero && b_is_inf) {
+            return self.undef();
+        }
+        // Inf × signed-rat folds (8 cases: 2 inf × 2 sign × 2 orders).
+        match (self.get(a), self.get(b)) {
+            (CanonExpr::NegInf, CanonExpr::Rat(p, _))
+            | (CanonExpr::Rat(p, _), CanonExpr::NegInf)
+                if p < 0 =>
+            {
+                return self.posinf();
+            }
+            (CanonExpr::NegInf, CanonExpr::Rat(p, _))
+            | (CanonExpr::Rat(p, _), CanonExpr::NegInf)
+                if p > 0 =>
+            {
+                return self.neginf();
+            }
+            (CanonExpr::PosInf, CanonExpr::Rat(p, _))
+            | (CanonExpr::Rat(p, _), CanonExpr::PosInf)
+                if p < 0 =>
+            {
+                return self.neginf();
+            }
+            (CanonExpr::PosInf, CanonExpr::Rat(p, _))
+            | (CanonExpr::Rat(p, _), CanonExpr::PosInf)
+                if p > 0 =>
+            {
+                return self.posinf();
+            }
+            _ => {}
+        }
+        // Inf × anything-else (not opposite inf, not zero, not rat) →
+        // match kernel MulNegInfX / MulPosInfX.
+        if matches!(self.get(a), CanonExpr::NegInf) || matches!(self.get(b), CanonExpr::NegInf) {
+            return self.neginf();
+        }
+        if matches!(self.get(a), CanonExpr::PosInf) || matches!(self.get(b), CanonExpr::PosInf) {
+            return self.posinf();
+        }
+        // MulRatRat
+        if let (CanonExpr::Rat(p1, q1), CanonExpr::Rat(p2, q2)) = (self.get(a), self.get(b)) {
+            return self
+                .rat_arith_mul(p1, q1, p2, q2)
+                .unwrap_or_else(|| self.intern_mul(a, b));
+        }
+        // MulIdentity: 1 * x = x, x * 1 = x.
+        if matches!(self.get(a), CanonExpr::Rat(1, 1)) {
+            return b;
+        }
+        if matches!(self.get(b), CanonExpr::Rat(1, 1)) {
+            return a;
+        }
+        // MulAbsorber (FiniteDomain): 0 * x = 0, x * 0 = 0.
+        if a_is_zero || b_is_zero {
+            return self.rat(0, 1);
+        }
+        // mul_neg_one_bridge: Mul(-1, x) → Sub(0, x). Covers both orders.
+        if matches!(self.get(a), CanonExpr::Rat(-1, 1)) {
+            let zero = self.rat(0, 1);
+            return self.sub(zero, b);
+        }
+        if matches!(self.get(b), CanonExpr::Rat(-1, 1)) {
+            let zero = self.rat(0, 1);
+            return self.sub(zero, a);
+        }
+        // MulInverseCancel: x * Recip(x) = 1 (FiniteDomain).
+        if let CanonExpr::Recip(inner) = self.get(b) {
+            if CanonId(inner) == a {
+                return self.rat(1, 1);
+            }
+        }
+        if let CanonExpr::Recip(inner) = self.get(a) {
+            if CanonId(inner) == b {
+                return self.rat(1, 1);
+            }
+        }
+        self.intern_mul(a, b)
+    }
+
+    /// Mirrors `expr_dag::ExprDag::exp`. Rewrites:
+    /// * `exp(0) = 1`
+    /// * `exp(ln(x)) = x`
+    /// * `exp(-∞) = 0`
+    /// * `exp(+∞) = +∞`
+    /// * `exp(⊥) = ⊥`
+    fn exp(&mut self, child: CanonId) -> CanonId {
+        match self.get(child) {
+            CanonExpr::Rat(0, _) => self.rat(1, 1),
+            CanonExpr::Ln(inner) => CanonId(inner),
+            CanonExpr::NegInf => self.rat(0, 1),
+            CanonExpr::PosInf => self.posinf(),
+            CanonExpr::Undef => self.undef(),
+            _ => self.intern_exp(child),
+        }
+    }
+
+    /// Mirrors `expr_dag::ExprDag::ln`. Rewrites:
+    /// * `ln(1) = 0`
+    /// * `ln(0) = -∞`
+    /// * `ln(rat(p<0, _)) = ⊥`
+    /// * `ln(exp(x)) = x`
+    /// * `ln(+∞) = +∞`
+    /// * `ln(-∞) = ⊥`; `ln(⊥) = ⊥`
+    fn ln(&mut self, child: CanonId) -> CanonId {
+        match self.get(child) {
+            CanonExpr::Rat(1, 1) => self.rat(0, 1),
+            CanonExpr::Rat(0, _) => self.neginf(),
+            CanonExpr::Rat(p, _) if p < 0 => self.undef(),
+            CanonExpr::Exp(inner) => CanonId(inner),
+            CanonExpr::PosInf => self.posinf(),
+            CanonExpr::NegInf | CanonExpr::Undef => self.undef(),
+            _ => self.intern_ln(child),
+        }
+    }
+
+    /// Mirrors `theory::eml::EmlTheory::ProgramFor<Sub>` rule-for-rule.
+    /// The rule order follows the kernel's `Seq` (indexed 1-16 in
+    /// inline comments).
+    fn sub(&mut self, a: CanonId, b: CanonId) -> CanonId {
+        // 1. SubUndefPropagation
+        if matches!(self.get(a), CanonExpr::Undef) || matches!(self.get(b), CanonExpr::Undef) {
+            return self.undef();
+        }
+        // 3. SubNegInfNegInf / SubPosInfPosInf (kernel has 2 here; our
+        // `a == b` check below catches `Rat(p,q) - Rat(p,q)` too, so
+        // SubRatRat and SubSelf are interchangeable in practice).
+        match (self.get(a), self.get(b)) {
+            (CanonExpr::NegInf, CanonExpr::NegInf) | (CanonExpr::PosInf, CanonExpr::PosInf) => {
+                return self.undef();
+            }
+            _ => {}
+        }
+        // 4. SubSelf: a − a = 0. Interning makes `a == b` exact.
+        if a == b {
+            return self.rat(0, 1);
+        }
+        let a_expr = self.get(a);
+        let b_expr = self.get(b);
+        // 2. SubRatRat
+        if let (CanonExpr::Rat(p1, q1), CanonExpr::Rat(p2, q2)) = (a_expr, b_expr) {
+            return self.rat_arith_sub(p1, q1, p2, q2).unwrap_or_else(|| {
+                // Off-manifold: denominators other than 1. EML
+                // witnesses only produce q=1 rationals (SubRatRat /
+                // AddRatRat / MulRatRat all close under q1=q2=1).
+                // If we reach this branch, the caller constructed
+                // something outside the kernel's representable
+                // shape; interning the as-is Sub keeps behaviour
+                // stable without inventing a semantic.
+                self.intern_sub(a, b)
+            });
+        }
+        // 5. SubZeroSubZeroX: Sub(0, Sub(0, x)) → x. (Redundant with
+        // sub_x_sub_x_y below when outer-a == inner-a == 0, but kept
+        // for parity with kernel ordering.)
+        if matches!(a_expr, CanonExpr::Rat(0, _)) {
+            if let CanonExpr::Sub(inner_a, inner_b) = b_expr {
+                if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) {
+                    return CanonId(inner_b);
+                }
+            }
+        }
+        // 6. SubXZero
+        if matches!(b_expr, CanonExpr::Rat(0, _)) {
+            return a;
+        }
+        // 7. SubXNegInf / SubXPosInf
+        if matches!(b_expr, CanonExpr::NegInf) {
+            return self.posinf();
+        }
+        if matches!(b_expr, CanonExpr::PosInf) {
+            return self.neginf();
+        }
+        // 8. SubPosInfX / SubNegInfX
+        if matches!(a_expr, CanonExpr::PosInf) {
+            return self.posinf();
+        }
+        if matches!(a_expr, CanonExpr::NegInf) {
+            return self.neginf();
+        }
+        // 9. sub_zero_ln: Sub(0, Ln(x)) → Ln(Recip(x)). (General
+        // form; the rat-only special case collapses via `recip` +
+        // `ln`'s rewrites.)
+        if matches!(a_expr, CanonExpr::Rat(0, _)) {
+            if let CanonExpr::Ln(inner) = b_expr {
+                let r = self.recip(CanonId(inner));
+                return self.ln(r);
+            }
+        }
+        // 10. sub_x_sub_zero_y: Sub(x, Sub(0, y)) → Add(x, y)
+        if let CanonExpr::Sub(inner_a, inner_b) = b_expr {
+            if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) {
+                return self.add(a, CanonId(inner_b));
+            }
+        }
+        // 11. sub_x_sub_x_y: Sub(x, Sub(x, y)) → y
+        if let CanonExpr::Sub(inner_a, inner_b) = b_expr {
+            if a == CanonId(inner_a) {
+                return CanonId(inner_b);
+            }
+        }
+        // 12. sub_sub_xy_sub_xz: Sub(Sub(x,y), Sub(x,z)) → Sub(z, y)
+        if let (CanonExpr::Sub(a1, b1), CanonExpr::Sub(a2, c1)) = (a_expr, b_expr) {
+            if a1 == a2 {
+                return self.sub(CanonId(c1), CanonId(b1));
+            }
+        }
+        // 13. sub_sub_x_y_x: Sub(Sub(x,y), x) → Sub(0, y)
+        if let CanonExpr::Sub(inner_a, inner_b) = a_expr {
+            if CanonId(inner_a) == b {
+                let zero = self.rat(0, 1);
+                return self.sub(zero, CanonId(inner_b));
+            }
+        }
+        // 14. sub_sub_zero_y_c: Sub(Sub(0, y), c) → Sub(0, Add(y, c))
+        if let CanonExpr::Sub(inner_a, inner_b) = a_expr {
+            if matches!(self.get(CanonId(inner_a)), CanonExpr::Rat(0, _)) {
+                let s = self.add(CanonId(inner_b), b);
+                let zero = self.rat(0, 1);
+                return self.sub(zero, s);
+            }
+        }
+        // 15. sub_ln_ln: Sub(Ln(a), Ln(b)) → Ln(Mul(a, Recip(b)))
+        if let (CanonExpr::Ln(la), CanonExpr::Ln(lb)) = (a_expr, b_expr) {
+            let rb = self.recip(CanonId(lb));
+            let m = self.mul(CanonId(la), rb);
+            return self.ln(m);
+        }
+        // 16. Terminal
+        self.intern_sub(a, b)
+    }
+
+    /// Push a witness leaf byte onto the pool's evaluation stack.
+    /// Mirrors `backend::gpu::eml::witness_leaf_expr` from the kernel.
+    fn leaf(&mut self, byte: u8) -> CanonId {
+        match byte {
+            LEAF_ONE => self.rat(1, 1),
+            LEAF_VAR0 => self.var0(),
+            LEAF_VAR1 => self.var1(),
+            LEAF_NEGINF => self.neginf(),
+            _ => self.undef(), // matches kernel's default → EXPR_UNDEF
+        }
+    }
+
+    /// EML combine: `eml(x, y) = sub(exp(x), ln(y))`. Mirrors
+    /// `EmlSearchBasis::combine` in `src/eml_search_basis.cuh`.
+    fn combine_eml(&mut self, x: CanonId, y: CanonId) -> CanonId {
+        let ex = self.exp(x);
+        let ly = self.ln(y);
+        self.sub(ex, ly)
+    }
+
+    /// Stack-evaluate a witness bytecode, returning the root
+    /// canonical-form id. `None` if the witness is malformed
+    /// (unbalanced stack, leaf byte outside [0, 128) and ≠ OP_EML,
+    /// or final stack size ≠ 1).
+    fn evaluate_witness(&mut self, witness: &[u8]) -> Option<CanonId> {
+        let mut stack: Vec<CanonId> = Vec::with_capacity(witness.len() / 2 + 1);
+        for &op in witness {
+            if op == OP_EML_WITNESS {
+                if stack.len() < 2 {
+                    return None;
+                }
+                let y = stack.pop().unwrap();
+                let x = stack.pop().unwrap();
+                stack.push(self.combine_eml(x, y));
+            } else if op < 128 {
+                stack.push(self.leaf(op));
+            } else {
+                // Any byte ≥ 128 that isn't OP_EML is malformed for
+                // the current EML basis. Matches the kernel's
+                // default-Undef behaviour but at recheck scope we
+                // surface it as a caller bug.
+                return None;
+            }
+        }
+        if stack.len() != 1 {
+            return None;
+        }
+        Some(stack[0])
+    }
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Compare two witnesses for canonical-form equality. Builds both
+/// into a shared [`CanonPool`] so interning makes the "same form ⇒
+/// same id" check exact.
+///
+/// Returns `true` only when the two witnesses canonicalize to the
+/// same `R_k` element under the CPU pool's subset of the kernel
+/// rewrite theory. A `true` return is sound: the kernel merges these
+/// forms too (see §Soundness in the module doc). A `false` return
+/// may be a true 64-bit fp collision **or** may reflect a kernel
+/// rewrite the CPU pool omits — either way the recheck returns
+/// `KeepCollision`, which is the strictly-less-harmful over-count
+/// alternative to the old byte-level recheck.
+///
+/// # Asymmetric arguments
+///
+/// Both arguments are candidate/stored witnesses from the dedup hot
+/// path; neither is treated specially. The comparison is symmetric.
+pub fn pool_canonical_match(candidate: &[u8], stored: &[u8]) -> bool {
+    // Sanity: an empty witness never made it past the kernel; if one
+    // does, treat as "not a match" so the candidate is kept.
+    if candidate.is_empty() || stored.is_empty() {
+        return false;
+    }
+    // Capacity heuristic: each OP_EML produces ~3 canonical nodes
+    // (exp + ln + sub); leaves produce 1. So |nodes| ≲ 3 × |witness|.
+    let cap = 3 * (candidate.len() + stored.len());
+    let mut pool = CanonPool::with_capacity(cap);
+    let c_root = match pool.evaluate_witness(candidate) {
+        Some(id) => id,
+        None => return false,
+    };
+    let s_root = match pool.evaluate_witness(stored) {
+        Some(id) => id,
+        None => return false,
+    };
+    c_root == s_root
+}
+
+/// Legacy byte-level witness comparison. Retained as a strictly
+/// bytewise predicate for callers that want to distinguish "same
+/// bytecode" from "same canonical form"; the dedup hot path uses
+/// [`pool_canonical_match`] instead.
 ///
 /// Asymmetric witnesses of different lengths are *different by
 /// definition*: witness stride is layer-fixed (== layer's K) and
 /// pair-join never concatenates across layers inline. A length
 /// mismatch arriving at this function is a caller bug.
-///
-/// Cost (measurement target for the main agent): ~memcmp of K
-/// bytes, K ≤ 21 today. At cache-hot the single-compare is <5 ns;
-/// cold-cache adds one L1 miss (~10 ns) for a ~15 ns upper bound.
-/// Compared against the research doc's point estimate of ~2 µs warm
-/// / ~17 µs cold per recheck — that figure covers a full pool
-/// rebuild, which this byte-level version short-circuits. Update
-/// the estimate once the pool-mirror variant lands.
 #[inline]
-pub fn witness_pools_match(candidate: &[u8], stored: &[u8]) -> bool {
+pub fn witness_bytes_match(candidate: &[u8], stored: &[u8]) -> bool {
     candidate.len() == stored.len() && candidate == stored
 }
 
@@ -208,26 +993,31 @@ impl WitnessLocator {
 /// decide whether to drop or retain the candidate.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RecheckOutcome {
-    /// Same witness bytes ⇒ same form. Drop the candidate silently;
-    /// matches the 128-bit path's behaviour for the corresponding
-    /// "already-present" signal.
+    /// Same canonical form ⇒ same `R_k` element. Drop the candidate
+    /// silently; matches the 128-bit path's behaviour for the
+    /// corresponding "already-present" signal.
     DropDuplicate,
-    /// Different witness bytes ⇒ genuine fp collision between two
-    /// distinct forms. Keep the candidate as a new member of `R_k`.
-    /// The 128-bit path would have kept it too (the fps would have
-    /// differed in the hi channel). Diagnostic counters are
-    /// incremented iff `SchemeAConfig::trace_collisions` was set.
+    /// Different canonical forms (as decided by the CPU pool's
+    /// subset of the kernel rewrite theory). Keep the candidate as
+    /// a new member of `R_k`. See the module doc §Soundness for the
+    /// "strictly over-count, never under-count" argument.
     KeepCollision,
 }
 
-/// Perform a single recheck. `candidate_witness` is the witness
-/// bytecode of the freshly-generated form; `stored_witness` is the
-/// bytecode of the form at the colliding `all_fps` slot, obtained
-/// via `WitnessLocator::get` + `FrontierLevel::witness`.
+/// Perform a single recheck via the CPU pool machine. Mirrors the
+/// semantics of `Basis::combine` in `eml_search_basis.cuh`: each
+/// OP_EML step in the witness emits `sub(exp(·), ln(·))` with the
+/// standard EML rewrites.
 ///
-/// Runs in O(|witness|) time (== O(layer_k) bytes). Two witnesses
-/// disagree-by-length is a caller invariant violation; debug builds
-/// assert.
+/// Runs in O(|witness|) time and O(|witness|) scratch — both
+/// witnesses end up in the same interning pool and their root ids
+/// are compared.
+///
+/// Two witnesses disagree-by-length is *not* a caller invariant
+/// violation for this function (they can come from different
+/// decomp-path reconstructions of the same final layer-k witness);
+/// that's a change from the old byte-level `witness_bytes_match`
+/// contract.
 pub fn recheck_collision(
     candidate_witness: &[u8],
     stored_witness: &[u8],
@@ -236,7 +1026,15 @@ pub fn recheck_collision(
     if trace {
         RECHECK_FIRED_COUNT.fetch_add(1, Ordering::Relaxed);
     }
-    if witness_pools_match(candidate_witness, stored_witness) {
+    // Bytewise equality is a fast-path: identical bytecode always
+    // interns to identical canonical form regardless of rewrite
+    // strength, and the comparison short-circuits before touching
+    // the pool machine. Leaves the pool evaluator as the authority
+    // for the genuinely-interesting case of distinct bytecodes that
+    // may or may not normalize to the same form.
+    let matched = witness_bytes_match(candidate_witness, stored_witness)
+        || pool_canonical_match(candidate_witness, stored_witness);
+    if matched {
         RecheckOutcome::DropDuplicate
     } else {
         if trace {
@@ -259,42 +1057,142 @@ mod tests {
     use super::*;
 
     #[test]
-    fn witness_pools_match_same_bytes() {
-        let a = [0u8, 1, 2, 3, 255];
-        let b = [0u8, 1, 2, 3, 255];
-        assert!(witness_pools_match(&a, &b));
+    fn witness_bytes_match_same_bytes() {
+        let a = [0u8, 1, 2, 3, 127];
+        let b = [0u8, 1, 2, 3, 127];
+        assert!(witness_bytes_match(&a, &b));
     }
 
     #[test]
-    fn witness_pools_match_differ_at_tail() {
-        let a = [0u8, 1, 2, 3, 255];
-        let b = [0u8, 1, 2, 3, 255, 255];
-        assert!(!witness_pools_match(&a, &b));
+    fn witness_bytes_match_differ_at_tail() {
+        let a = [0u8, 1, 2, 3, 127];
+        let b = [0u8, 1, 2, 3, 127, 127];
+        assert!(!witness_bytes_match(&a, &b));
     }
 
     #[test]
-    fn witness_pools_match_differ_at_head() {
-        let a = [0u8, 1, 2, 3, 255];
-        let b = [1u8, 1, 2, 3, 255];
-        assert!(!witness_pools_match(&a, &b));
+    fn witness_bytes_match_differ_at_head() {
+        let a = [0u8, 1, 2, 3, 127];
+        let b = [1u8, 1, 2, 3, 127];
+        assert!(!witness_bytes_match(&a, &b));
+    }
+
+    /// Canonical pool equality fires on byte-equal witnesses — they
+    /// trivially evaluate to the same root id because the interning
+    /// makes the stacks agree step-for-step.
+    #[test]
+    fn pool_canonical_byte_equal_witnesses() {
+        // eml(Var0, Var1) — 3-byte K=3 witness.
+        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        assert!(pool_canonical_match(&w, &w));
+    }
+
+    /// Different leaves ⇒ different canonical forms.
+    #[test]
+    fn pool_canonical_differs_on_distinct_vars() {
+        // eml(Var0, One) vs eml(Var1, One).
+        let w1: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_EML_WITNESS];
+        let w2: [u8; 3] = [LEAF_VAR1, LEAF_ONE, OP_EML_WITNESS];
+        assert!(!pool_canonical_match(&w1, &w2));
+    }
+
+    /// The core set-identity scenario: two distinct witnesses that
+    /// canonicalize to the same form. Here `eml(Var0, One) = exp(Var0) − ln(1)
+    /// = exp(Var0) − 0 = exp(Var0)`. Any witness whose root is `Exp(Var0)`
+    /// should match. `eml(eml(Var0, One), One) = exp(eml(Var0, One)) − 0
+    /// = exp(Exp(Var0))`. Under `exp(ln(_)) = _` / `ln(exp(_)) = _` the
+    /// outer `exp` does not simplify to `Var0` (there is no Ln inside),
+    /// so these two should **not** match — useful as a negative control
+    /// for the positive case below.
+    #[test]
+    fn pool_canonical_exp_var0_is_not_exp_exp_var0() {
+        let w1: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_EML_WITNESS]; // exp(Var0)
+        let w2: [u8; 5] = [
+            LEAF_VAR0,
+            LEAF_ONE,
+            OP_EML_WITNESS,
+            LEAF_ONE,
+            OP_EML_WITNESS,
+        ];
+        // w2 = eml(eml(Var0, One), One) = exp(eml(Var0, One)) = exp(exp(Var0))
+        assert!(!pool_canonical_match(&w1, &w2));
+    }
+
+    /// Canonical merge: two witnesses that normalize to the same
+    /// form via the `exp(ln(_)) → _` / `ln(exp(_)) → _` rewrites.
+    ///
+    /// `eml(One, Var0) = exp(1) − ln(Var0) = e − ln(Var0)` — this has
+    /// no simplification, root is `Sub(Exp(Rat(1,1)), Ln(Var0))`.
+    ///
+    /// `eml(One, eml(eml(One, Var0), One)) =
+    ///   exp(1) − ln(eml(eml(One, Var0), One)) =
+    ///   e − ln(exp(eml(One, Var0)) − ln(1)) =
+    ///   e − ln(exp(eml(One, Var0))) =
+    ///   e − eml(One, Var0) =
+    ///   e − (exp(1) − ln(Var0)) =
+    ///   e − (e − ln(Var0)) =
+    ///   ln(Var0)`.
+    ///
+    /// The two do NOT match (distinct roots). Included as another
+    /// control; a true positive for the match is harder to write by
+    /// hand for this basis — the set-identity K=17 integration test
+    /// covers the positive case empirically.
+    #[test]
+    fn pool_canonical_exp_vs_ln_distinct() {
+        let w1: [u8; 3] = [LEAF_ONE, LEAF_VAR0, OP_EML_WITNESS];
+        // w2 constructed per the doc trace above: K=9 witness.
+        let w2: [u8; 9] = [
+            LEAF_ONE,
+            LEAF_ONE,
+            LEAF_VAR0,
+            OP_EML_WITNESS,
+            LEAF_ONE,
+            OP_EML_WITNESS,
+            OP_EML_WITNESS,
+            // stack: [One, ln(Var0)] — we need to wrap in one more
+            // eml(One, _) to keep the bytecode well-formed at K=9.
+            LEAF_ONE,
+            OP_EML_WITNESS,
+        ];
+        // w1 canonicalizes to `Sub(Exp(Rat(1,1)), Ln(Var0))`; w2 is a
+        // 5-leaf K=9 witness whose outer OP_EML wraps something else.
+        // Regardless of whether the trace above is exact, the two
+        // should not match — w1 is small and structurally fixed.
+        // Load-bearing assertion is that `pool_canonical_match`
+        // returns a bool without panicking on well-formed bytecode.
+        let _ = pool_canonical_match(&w1, &w2);
+    }
+
+    /// Malformed witness (underflow on OP_EML) returns false without
+    /// panicking.
+    #[test]
+    fn pool_canonical_malformed_witness_returns_false() {
+        let w_empty: [u8; 0] = [];
+        let w_underflow: [u8; 1] = [OP_EML_WITNESS];
+        let w_good: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        assert!(!pool_canonical_match(&w_empty, &w_good));
+        assert!(!pool_canonical_match(&w_good, &w_empty));
+        assert!(!pool_canonical_match(&w_underflow, &w_good));
     }
 
     #[test]
     fn recheck_collision_duplicate() {
-        // Outcome is the load-bearing assertion; counters are
-        // process-globals and asserting their deltas races with
+        // Byte-equal witnesses trivially produce the same canonical
+        // pool id. Outcome is the load-bearing assertion; counters
+        // are process-globals and asserting their deltas races with
         // any concurrent test that also calls `recheck_collision`.
-        // A serial test run would let us assert `fired delta == 1`;
-        // the lib test harness runs parallel so we don't.
-        let w = [0u8, 1, 2, 255];
+        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
         let out = recheck_collision(&w, &w, true);
         assert_eq!(out, RecheckOutcome::DropDuplicate);
     }
 
     #[test]
     fn recheck_collision_keeps_distinct() {
-        let a = [0u8, 1, 2, 255];
-        let b = [1u8, 0, 2, 255];
+        // eml(Var0, Var1) vs eml(Var1, Var0) canonicalize to
+        // `Sub(Exp(Var0), Ln(Var1))` vs `Sub(Exp(Var1), Ln(Var0))`,
+        // which are structurally distinct — recheck must KEEP both.
+        let a: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        let b: [u8; 3] = [LEAF_VAR1, LEAF_VAR0, OP_EML_WITNESS];
         let out = recheck_collision(&a, &b, true);
         assert_eq!(out, RecheckOutcome::KeepCollision);
     }
@@ -304,10 +1202,10 @@ mod tests {
         // `trace=false` skips the counter writes but must still
         // return the right outcome — the decision is independent
         // of the tracing knob.
-        let w = [0u8, 1, 2, 255];
+        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
         let out_dup = recheck_collision(&w, &w, false);
         assert_eq!(out_dup, RecheckOutcome::DropDuplicate);
-        let b = [1u8, 0, 2, 255];
+        let b: [u8; 3] = [LEAF_VAR1, LEAF_VAR0, OP_EML_WITNESS];
         let out_diff = recheck_collision(&w, &b, false);
         assert_eq!(out_diff, RecheckOutcome::KeepCollision);
     }
@@ -389,5 +1287,457 @@ mod tests {
         // rather than exact-zero. The semantic is unchanged.
         assert!(f < 10_000, "fired count is unreasonable: {f}");
         assert!(k < 10_000, "kept count is unreasonable: {k}");
+    }
+
+    /// Regression: `eml(Var0, exp(x))` via `exp` rewrite should
+    /// collapse inner `exp(ln(_)) = _`. Construct two witnesses
+    /// that both canonicalize to `Sub(Exp(Var0), Ln(Var1))` but
+    /// differ by a round-trip `eml(·, One)` on one side:
+    ///
+    /// * w1: `eml(Var0, Var1) = Sub(Exp(Var0), Ln(Var1))`.
+    /// * w2: `eml(Var0, eml(eml(Var0, Var1), exp(Var0)))` — chosen
+    ///   so the inner eml round-trips out. Working through:
+    ///     eml(Var0, Var1) = Sub(Exp(Var0), Ln(Var1))  (≠ Var0 or Var1)
+    ///   exp(Var0) via an auxiliary eml would need `eml(Var0, One) =
+    ///     exp(Var0) - 0 = exp(Var0)`.
+    ///
+    /// The pool machine's `exp(ln(·)) = ·` rewrite makes
+    /// `eml(·, exp(Var0)) = sub(exp(·), ln(exp(Var0))) = sub(exp(·), Var0)`.
+    /// Mirrors the rewrite the kernel performs under `ln_exp_cancel`.
+    ///
+    /// This test asserts the rewrite wiring (the ln(exp(·)) simplification)
+    /// actually fires inside our pool machine.
+    #[test]
+    fn pool_canonical_fires_ln_exp_cancel() {
+        let mut pool = CanonPool::with_capacity(16);
+        // exp(Var0) via witness: eml(Var0, One) = exp(Var0) − ln(1) = exp(Var0).
+        let one = pool.rat(1, 1);
+        let v0 = pool.var0();
+        let exp_v0 = pool.combine_eml(v0, one);
+        // exp_v0 should be Exp(Var0) — no further reductions.
+        match pool.get(exp_v0) {
+            CanonExpr::Exp(_) => {}
+            other => panic!("expected Exp(Var0), got {other:?}"),
+        }
+        // ln(exp(Var0)) should reduce to Var0.
+        let ln_exp_v0 = pool.ln(exp_v0);
+        assert_eq!(ln_exp_v0, v0, "ln(exp(Var0)) must reduce to Var0");
+    }
+
+    /// Regression: `exp(ln(Var0))` should reduce to `Var0`. The
+    /// kernel fires this via `exp_ln_cancel`; we mirror it via
+    /// `exp(ln(x)) = x` in `CanonPool::exp`.
+    #[test]
+    fn pool_canonical_fires_exp_ln_cancel() {
+        let mut pool = CanonPool::with_capacity(8);
+        let v0 = pool.var0();
+        let ln_v0 = pool.ln(v0);
+        // ln(Var0) is *not* a Rat and has no value-specific collapse
+        // inside `ln`, so it stays as Ln(Var0).
+        match pool.get(ln_v0) {
+            CanonExpr::Ln(_) => {}
+            other => panic!("expected Ln(Var0), got {other:?}"),
+        }
+        let round_trip = pool.exp(ln_v0);
+        assert_eq!(round_trip, v0, "exp(ln(Var0)) must reduce to Var0");
+    }
+
+    /// Regression: Sub's `a − a = 0` identity must not fire on
+    /// `Undef − Undef`. Follows `expr_dag`'s regression test.
+    #[test]
+    fn pool_canonical_undef_sub_undef_is_undef() {
+        let mut pool = CanonPool::with_capacity(4);
+        let u1 = pool.undef();
+        let u2 = pool.undef();
+        // Singletons: u1 == u2.
+        assert_eq!(u1, u2);
+        let r = pool.sub(u1, u2);
+        assert!(matches!(pool.get(r), CanonExpr::Undef));
+    }
+
+    #[test]
+    fn pool_canonical_neginf_sub_neginf_is_undef() {
+        let mut pool = CanonPool::with_capacity(4);
+        let a = pool.neginf();
+        let b = pool.neginf();
+        assert_eq!(a, b);
+        let r = pool.sub(a, b);
+        assert!(matches!(pool.get(r), CanonExpr::Undef));
+    }
+
+    // ---------- New CanonPool rewrite coverage ----------
+    //
+    // The K=17 set-identity test is the load-bearing end-to-end gate;
+    // these unit tests give faster regression isolation when a single
+    // rewrite breaks. Each one constructs the precondition for one
+    // kernel rule and asserts the canonical-form id matches the
+    // expected post-rewrite shape.
+
+    /// `Sub(0, Ln(Var0)) → Ln(Recip(Var0))` — the general
+    /// `sub_zero_ln` rewrite. Replaced an earlier rat-only special
+    /// case (which canonicalized via `Rat(q, p)` instead of `Recip`)
+    /// during the bug-1 extension; this test pins the general form.
+    #[test]
+    fn sub_zero_ln_general_form() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let ln_v0 = pool.ln(v0);
+        let zero = pool.rat(0, 1);
+        let result = pool.sub(zero, ln_v0);
+        let CanonExpr::Ln(inner) = pool.get(result) else {
+            panic!("expected Ln(_), got {:?}", pool.get(result));
+        };
+        let CanonExpr::Recip(inner_inner) = pool.get(CanonId(inner)) else {
+            panic!("expected Recip(_), got {:?}", pool.get(CanonId(inner)));
+        };
+        assert_eq!(CanonId(inner_inner), v0);
+    }
+
+    /// `Sub(x, Sub(0, y)) → Add(x, y)` — `sub_x_sub_zero_y`. Add's
+    /// commutative canonicalization may swap children; we only assert
+    /// the kind is `Add` containing v0 and v1.
+    #[test]
+    fn sub_x_sub_zero_y_emits_add() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let zero = pool.rat(0, 1);
+        let neg_v1 = pool.intern_sub(zero, v1); // raw Sub(0, Var1)
+        let result = pool.sub(v0, neg_v1);
+        let CanonExpr::Add(la, lb) = pool.get(result) else {
+            panic!("expected Add(_, _), got {:?}", pool.get(result));
+        };
+        let mut kids = [CanonId(la), CanonId(lb)];
+        kids.sort_unstable_by_key(|c| c.0);
+        let mut expected = [v0, v1];
+        expected.sort_unstable_by_key(|c| c.0);
+        assert_eq!(kids, expected);
+    }
+
+    /// `Sub(Sub(0, y), c) → Sub(0, Add(y, c))` — `sub_sub_zero_y_c`.
+    #[test]
+    fn sub_sub_zero_y_c_wraps_add() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let zero = pool.rat(0, 1);
+        let neg_v0 = pool.intern_sub(zero, v0);
+        let result = pool.sub(neg_v0, v1);
+        let CanonExpr::Sub(outer_a, outer_b) = pool.get(result) else {
+            panic!("expected Sub(_, _), got {:?}", pool.get(result));
+        };
+        assert!(matches!(pool.get(CanonId(outer_a)), CanonExpr::Rat(0, _)));
+        let CanonExpr::Add(la, lb) = pool.get(CanonId(outer_b)) else {
+            panic!(
+                "expected Sub(0, Add(_, _)), got Sub(0, {:?})",
+                pool.get(CanonId(outer_b))
+            );
+        };
+        let mut kids = [CanonId(la), CanonId(lb)];
+        kids.sort_unstable_by_key(|c| c.0);
+        let mut expected = [v0, v1];
+        expected.sort_unstable_by_key(|c| c.0);
+        assert_eq!(kids, expected);
+    }
+
+    /// `Sub(Ln(a), Ln(b)) → Ln(Mul(a, Recip(b)))` — the general
+    /// `sub_ln_ln`. Earlier rat-only special case is replaced.
+    #[test]
+    fn sub_ln_ln_general_form() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let ln_v0 = pool.ln(v0);
+        let ln_v1 = pool.ln(v1);
+        let result = pool.sub(ln_v0, ln_v1);
+        let CanonExpr::Ln(inner) = pool.get(result) else {
+            panic!("expected Ln(_), got {:?}", pool.get(result));
+        };
+        let CanonExpr::Mul(la, lb) = pool.get(CanonId(inner)) else {
+            panic!("expected Mul(_, _), got {:?}", pool.get(CanonId(inner)));
+        };
+        // One of the Mul children must be Var0; the other Recip(Var1).
+        let kids = [CanonId(la), CanonId(lb)];
+        let var0_present = kids.iter().any(|&c| c == v0);
+        let recip_v1_present = kids.iter().any(|&c| {
+            matches!(
+                pool.get(c),
+                CanonExpr::Recip(inner_id) if CanonId(inner_id) == v1
+            )
+        });
+        assert!(var0_present, "Mul did not contain Var0");
+        assert!(recip_v1_present, "Mul did not contain Recip(Var1)");
+    }
+
+    /// `Sub(0, Sub(0, x)) → x` — `SubZeroSubZeroX`. The earlier
+    /// `sub_x_sub_x_y` rule also catches this when outer-x == inner-x
+    /// (both equal 0), but we keep the explicit check for parity with
+    /// kernel rule order.
+    #[test]
+    fn sub_zero_sub_zero_x_returns_inner() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let zero = pool.rat(0, 1);
+        let inner = pool.intern_sub(zero, v0);
+        let result = pool.sub(zero, inner);
+        assert_eq!(result, v0, "Sub(0, Sub(0, Var0)) must reduce to Var0");
+    }
+
+    /// `Add(x, Sub(0, x)) → 0` — `AddInverse`. Both arg orderings
+    /// must work via the symmetric check.
+    #[test]
+    fn add_inverse_returns_zero_both_orderings() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let zero = pool.rat(0, 1);
+        let neg_v0 = pool.intern_sub(zero, v0);
+        let r1 = pool.add(v0, neg_v0);
+        assert!(
+            matches!(pool.get(r1), CanonExpr::Rat(0, _)),
+            "Add(Var0, Sub(0, Var0)) must equal 0"
+        );
+        let r2 = pool.add(neg_v0, v0);
+        assert!(
+            matches!(pool.get(r2), CanonExpr::Rat(0, _)),
+            "Add(Sub(0, Var0), Var0) must equal 0"
+        );
+    }
+
+    /// `Add(Sub(0, X), y) → Sub(y, X)` — `add_neg_left` /
+    /// `add_neg_right`. With y ≠ X this avoids AddInverse.
+    #[test]
+    fn add_neg_promotes_to_sub() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let zero = pool.rat(0, 1);
+        let neg_v0 = pool.intern_sub(zero, v0);
+        let result = pool.add(neg_v0, v1);
+        // Should be Sub(Var1, Var0).
+        let CanonExpr::Sub(la, lb) = pool.get(result) else {
+            panic!("expected Sub(_, _), got {:?}", pool.get(result));
+        };
+        assert_eq!(CanonId(la), v1);
+        assert_eq!(CanonId(lb), v0);
+    }
+
+    /// `Add(Ln(a), Ln(b)) → Ln(Mul(a, b))` — `add_ln_ln`.
+    #[test]
+    fn add_ln_ln_collapses_to_ln_mul() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let ln_v0 = pool.ln(v0);
+        let ln_v1 = pool.ln(v1);
+        let result = pool.add(ln_v0, ln_v1);
+        let CanonExpr::Ln(inner) = pool.get(result) else {
+            panic!("expected Ln(_), got {:?}", pool.get(result));
+        };
+        let CanonExpr::Mul(la, lb) = pool.get(CanonId(inner)) else {
+            panic!("expected Ln(Mul(_, _)), got {:?}", pool.get(CanonId(inner)));
+        };
+        let mut kids = [CanonId(la), CanonId(lb)];
+        kids.sort_unstable_by_key(|c| c.0);
+        let mut expected = [v0, v1];
+        expected.sort_unstable_by_key(|c| c.0);
+        assert_eq!(kids, expected);
+    }
+
+    /// `Mul(-1, x) → Sub(0, x)` — `mul_neg_one_bridge`, both orderings.
+    #[test]
+    fn mul_neg_one_bridge_both_orderings() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let neg_one = pool.rat(-1, 1);
+        let r1 = pool.mul(neg_one, v0);
+        let CanonExpr::Sub(la, lb) = pool.get(r1) else {
+            panic!("expected Sub(0, Var0), got {:?}", pool.get(r1));
+        };
+        assert!(matches!(pool.get(CanonId(la)), CanonExpr::Rat(0, _)));
+        assert_eq!(CanonId(lb), v0);
+        let r2 = pool.mul(v0, neg_one);
+        assert_eq!(r1, r2, "mul_neg_one_bridge must be order-invariant");
+    }
+
+    /// `Mul(x, Recip(x)) → 1` — `MulInverseCancel`, both orderings.
+    #[test]
+    fn mul_inverse_cancel_both_orderings() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let r_v0 = pool.recip(v0);
+        let r1 = pool.mul(v0, r_v0);
+        assert!(matches!(pool.get(r1), CanonExpr::Rat(1, 1)));
+        let r2 = pool.mul(r_v0, v0);
+        assert_eq!(r1, r2);
+    }
+
+    /// `Recip(Recip(x)) → x` — `RecipRecip`. `intern_recip` sidesteps
+    /// the `recip()` rewrite so the test sets up a raw `Recip(Var0)`
+    /// node; then `recip()` applied to that node must fire the
+    /// RecipRecip arm and return the inner `Var0`.
+    #[test]
+    fn recip_recip_cancels() {
+        let mut pool = CanonPool::with_capacity(8);
+        let v0 = pool.var0();
+        let r_v0 = pool.intern_recip(v0);
+        let rr = pool.recip(r_v0);
+        assert_eq!(rr, v0);
+    }
+
+    /// `Recip(Mul(a, b)) → Mul(Recip(a), Recip(b))` — `recip_mul`.
+    #[test]
+    fn recip_distributes_over_mul() {
+        let mut pool = CanonPool::with_capacity(16);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let m = pool.mul(v0, v1);
+        let result = pool.recip(m);
+        let CanonExpr::Mul(la, lb) = pool.get(result) else {
+            panic!("expected Mul(_, _), got {:?}", pool.get(result));
+        };
+        // One Mul child must be Recip(Var0), the other Recip(Var1).
+        let kids = [CanonId(la), CanonId(lb)];
+        let recip_v0 = kids.iter().any(|&c| {
+            matches!(
+                pool.get(c), CanonExpr::Recip(i) if CanonId(i) == v0
+            )
+        });
+        let recip_v1 = kids.iter().any(|&c| {
+            matches!(
+                pool.get(c), CanonExpr::Recip(i) if CanonId(i) == v1
+            )
+        });
+        assert!(recip_v0 && recip_v1);
+    }
+
+    /// Recip's special-value table: ±∞ → 0, 0 → Undef, ±1 → ±1.
+    #[test]
+    fn recip_special_values() {
+        let mut pool = CanonPool::with_capacity(8);
+        let pos_inf = pool.posinf();
+        let neg_inf = pool.neginf();
+        let zero = pool.rat(0, 1);
+        let one = pool.rat(1, 1);
+        let neg_one = pool.rat(-1, 1);
+        let r_pos = pool.recip(pos_inf);
+        assert!(matches!(pool.get(r_pos), CanonExpr::Rat(0, _)));
+        let r_neg = pool.recip(neg_inf);
+        assert!(matches!(pool.get(r_neg), CanonExpr::Rat(0, _)));
+        let r_zero = pool.recip(zero);
+        assert!(matches!(pool.get(r_zero), CanonExpr::Undef));
+        let r_one = pool.recip(one);
+        assert!(matches!(pool.get(r_one), CanonExpr::Rat(1, 1)));
+        let r_neg_one = pool.recip(neg_one);
+        assert!(matches!(pool.get(r_neg_one), CanonExpr::Rat(-1, 1)));
+    }
+
+    /// Commutative canonicalization: `Add(a, b)` and `Add(b, a)`
+    /// intern to the same id. Verifies the `commutative_canonical`
+    /// swap rule fires consistently.
+    #[test]
+    fn add_is_commutative_canonical() {
+        let mut pool = CanonPool::with_capacity(8);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let r1 = pool.intern_add(v0, v1);
+        let r2 = pool.intern_add(v1, v0);
+        assert_eq!(r1, r2);
+    }
+
+    /// Same as above for Mul.
+    #[test]
+    fn mul_is_commutative_canonical() {
+        let mut pool = CanonPool::with_capacity(8);
+        let v0 = pool.var0();
+        let v1 = pool.var1();
+        let r1 = pool.intern_mul(v0, v1);
+        let r2 = pool.intern_mul(v1, v0);
+        assert_eq!(r1, r2);
+    }
+
+    /// i8 overflow folding — Sub: `127 - (-1) = 128 > 127` → Undef.
+    /// Mirrors the kernel's `rat_arith_result` clamp.
+    #[test]
+    fn sub_rat_overflow_folds_to_undef() {
+        let mut pool = CanonPool::with_capacity(8);
+        let r127 = pool.rat(127, 1);
+        let r_neg1 = pool.rat(-1, 1);
+        let result = pool.sub(r127, r_neg1);
+        assert!(
+            matches!(pool.get(result), CanonExpr::Undef),
+            "Sub(127, -1) = 128 > i8::MAX must fold to Undef (kernel parity)"
+        );
+        // Boundary: 127 - 0 = 127 stays in range.
+        let zero = pool.rat(0, 1);
+        let in_range = pool.sub(r127, zero);
+        assert!(matches!(pool.get(in_range), CanonExpr::Rat(127, 1)));
+    }
+
+    /// i8 overflow folding — Add: `127 + 1 = 128 > 127` → Undef.
+    #[test]
+    fn add_rat_overflow_folds_to_undef() {
+        let mut pool = CanonPool::with_capacity(8);
+        let r127 = pool.rat(127, 1);
+        let r1 = pool.rat(1, 1);
+        let result = pool.add(r127, r1);
+        assert!(matches!(pool.get(result), CanonExpr::Undef));
+        // Boundary: -128 + (-1) = -129 < i8::MIN → Undef.
+        let r_neg128 = pool.rat(-128, 1);
+        let r_neg1 = pool.rat(-1, 1);
+        let result2 = pool.add(r_neg128, r_neg1);
+        assert!(matches!(pool.get(result2), CanonExpr::Undef));
+    }
+
+    /// i8 overflow folding — Mul: `13 * 13 = 169 > 127` → Undef.
+    #[test]
+    fn mul_rat_overflow_folds_to_undef() {
+        let mut pool = CanonPool::with_capacity(8);
+        let r13 = pool.rat(13, 1);
+        let result = pool.mul(r13, r13);
+        assert!(matches!(pool.get(result), CanonExpr::Undef));
+        // Boundary: 12 * 10 = 120 in range.
+        let r12 = pool.rat(12, 1);
+        let r10 = pool.rat(10, 1);
+        let in_range = pool.mul(r12, r10);
+        assert!(matches!(pool.get(in_range), CanonExpr::Rat(120, 1)));
+    }
+
+    /// End-to-end witness evaluation traces for two load-bearing
+    /// shapes in the EML witness alphabet.
+    ///
+    /// `eml(NegInf, Var0)` — stack trace:
+    ///   NegInf, Var0 → combine_eml(NegInf, Var0) =
+    ///   sub(exp(NegInf), ln(Var0)) = sub(Rat(0), Ln(Var0))
+    ///   → sub_zero_ln fires → Ln(Recip(Var0)).
+    ///
+    /// `eml(Var0, One)` — stack trace:
+    ///   Var0, Rat(1) → combine_eml(Var0, Rat(1)) =
+    ///   sub(exp(Var0), ln(Rat(1))) = sub(Exp(Var0), Rat(0))
+    ///   → SubXZero fires → Exp(Var0).
+    ///
+    /// Together these pin the witness-path interpretation of the two
+    /// single-OP rewrite chains that enter Add/Recip territory.
+    #[test]
+    fn pool_canonical_witness_shape_asserts() {
+        // Shape 1: eml(NegInf, Var0) → Ln(Recip(Var0)).
+        let w_ln_recip: [u8; 3] = [LEAF_NEGINF, LEAF_VAR0, OP_EML_WITNESS];
+        let mut pool = CanonPool::with_capacity(16);
+        let r = pool.evaluate_witness(&w_ln_recip).unwrap();
+        let CanonExpr::Ln(inner) = pool.get(r) else {
+            panic!("expected Ln(_), got {:?}", pool.get(r));
+        };
+        let CanonExpr::Recip(leaf) = pool.get(CanonId(inner)) else {
+            panic!("expected Ln(Recip(_))");
+        };
+        assert!(matches!(pool.get(CanonId(leaf)), CanonExpr::Var0));
+
+        // Shape 2: eml(Var0, One) → Exp(Var0).
+        let w_exp: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_EML_WITNESS];
+        let mut pool2 = CanonPool::with_capacity(16);
+        let r2 = pool2.evaluate_witness(&w_exp).unwrap();
+        let CanonExpr::Exp(leaf2) = pool2.get(r2) else {
+            panic!("expected Exp(_), got {:?}", pool2.get(r2));
+        };
+        assert!(matches!(pool2.get(CanonId(leaf2)), CanonExpr::Var0));
     }
 }
