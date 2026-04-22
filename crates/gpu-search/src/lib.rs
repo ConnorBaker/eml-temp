@@ -96,6 +96,7 @@ pub mod equiv_audit;
 pub mod launch_frontier;
 mod launch_pilot;
 mod launch_rewrite;
+pub mod launch_scatter;
 pub mod rule_tracing;
 
 /// PTX kernel entry-point names. One source of truth shared by
