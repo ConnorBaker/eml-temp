@@ -78,12 +78,33 @@ File references throughout:
   — `KindTraitsFor<Kinds, K>`, `KindOf<Kinds, K>`, `index_of_v`.
 - Kernel entry signatures: `/home/connorbaker/eml-temp/crates/gpu-search/src/kernel_frontier.cuh`
   — `fingerprints_lo_out`, `fingerprints_hi_out`, `valid_out`, `form_class_out`.
-- Scale (measured 2026-04-22, RTX 4090): **K=17 = 9.14×10⁷ forms**
-  (**1.46 GB at 16 B fp**); K=19/K=21/K=23 projected at 10⁹/10¹⁰/10¹¹
-  under ~10× per 2-layer growth (UNMEASURED above K=17). See
-  `streaming_frontier.md` §0 for the full measured |R_k| table (k ≤ 17)
-  and the corrected projections. Earlier drafts of this doc quoted
+- Scale (measured 2026-04-22, RTX 4090): **|R_17| = 9.14×10⁷ forms**
+  (**1.46 GB all_fps at 16 B/form**); K=19/K=21/K=23 projected at
+  10⁹/10¹⁰/10¹¹ under ~10× per 2-layer growth (UNMEASURED above K=17).
+  See `streaming_frontier.md` §0 for the full measured |R_k| table
+  (k ≤ 17) and the corrected projections. Earlier drafts quoted
   "|R_17| ~1.6×10⁸" — retracted; the measured value is 1.75× smaller.
+- **K=17 per-layer timing measured** (`streaming_frontier.md` §3.E):
+  dedup 4.25 s, kernel 598 ms — **dedup dominates kernel by ~7:1 at
+  K=17**. Earlier drafts framed Scheme A's win as "kernel
+  register/spill recovery" (upside pending Experiment 3). The
+  measurement inverts that narrative: the dedup-throughput win (u64
+  data sorted at 4.10 GB/s vs u128 at 4.42 GB/s — half the bytes) is
+  the load-bearing benefit. See §2A's measured-K=17 subsection and
+  §4's primary recommendation.
+- K=19 in-memory attempt **OOMed on 94 GB host** (2026-04-22; see
+  `streaming_frontier.md` §0 "K=19 in-memory attempt — retracted").
+  Scheme A's per-layer `fps` halving (8 GB u64 vs 16 GB u128
+  summed across retained K=19 layers) saves ~8 GB on the peak
+  working set; global `all_fps` itself is unchanged under Scheme
+  A because the 8 B locator consumes the 8 B fp saving (see
+  §2A storage table). Whether this ~8 GB closes the measured gap
+  depends on whether the OOM excess came from per-layer fps vs
+  from allocator/pinned-buffer effects (Scheme A does not touch
+  the latter). Combined with dropping R_k arenas after their
+  last decomp-consumer during the K=19 build, Scheme A *may*
+  enable K=19 in-memory on this host — a **contingent
+  fallback**, not a guarantee. See §4 rationale 4.
 - Node layout: `Node { uint8_t _disc, _c1, _c2, _pad }` (4 B per pool
   slot), `POOL_SIZE = 128` → ~512 B raw pool per form.
 
@@ -303,6 +324,35 @@ at stride `k` bytes), the pool-compare re-evaluates existing data. What
 the scheme *does* introduce is a witness-locator side table that maps
 each fp in `all_fps` back to its `(layer_k, row_offset)` — without
 that locator the recheck cannot find the stored witness.
+
+**Measured K=17 timing — dedup dominates kernel by 7:1.** Per
+`streaming_frontier.md` §3.E (RTX 4090, mul target, 2026-04-22), the
+K=17 layer break-down is dedup 4.25 s, kernel 598 ms. That's a **~7×
+ratio on the phase Scheme A most directly attacks**: the halved-data
+sort is a direct win on the 4.25 s dedup phase, not on the 598 ms
+kernel. Quantifying the halved-sort win against the measured rayon
+throughput (u128 sort 4.42 GB/s, u64 sort 4.10 GB/s per
+`streaming_frontier.md` §6.C):
+
+- K=19 sort cost, u128: 16 GB / 4.42 GB/s ≈ **3.6 s**.
+- K=19 sort cost, u64 (Scheme A): 8 GB / 4.10 GB/s ≈ **2.0 s**.
+- Relative sort wall-clock reduction: ~45%.
+
+The u64 per-entry throughput is marginally *lower* than u128 per-byte
+(0.93×), but Scheme A processes half the bytes for the same set of
+entries, so the net wall-clock drops roughly in proportion to the data
+shrink. The dedup-throughput argument makes Scheme A's case on its
+own terms — independent of kernel recovery, which is relegated to
+upside pending Experiment 3.
+
+A secondary benefit at the K=19 scale is RAM headroom: halving
+per-layer `fps` saves ~8 GB on the peak working set of the 94 GB
+host that OOMed on K=19 in-memory (`streaming_frontier.md` §0).
+The global `all_fps` registry itself is unchanged under Scheme A
+(the 8 B locator consumes the 8 B fp saving — see storage table
+below), so the saving is concentrated in per-layer retention.
+Whether Scheme A alone closes the gap depends on which peak
+contribution dominates (see §4 rationale 4).
 
 **Storage per form.**
 
@@ -545,6 +595,17 @@ remediations (sort-by-fp, end-of-layer deferral, probe-buffer
 partitioning) are still worth landing for locality hygiene and
 to keep margins comfortable as K grows, but they do not gate
 the ship-vs-fallback decision at current scales.
+
+**Cross-check against measured K=17 layer timing.** Even if
+Experiment 2 reports per-collision cost 10× higher than the
+~17 µs cold-cache point estimate (i.e., 100 µs per collision),
+the aggregate at K=21 is 100 µs × 2.7 ≈ 270 µs — compared
+against a measured K=17 layer wall-clock of ~7.7 s and a
+projected K=21 layer wall-clock in the tens of seconds (see
+`streaming_frontier.md` §3.E's 70-95 s RAID0 band). The recheck
+is noise even under a worst-case 10× cost miss. **Recheck cost
+is not a gating quantity at any practical K through K=23 under
+the measured layer-timing envelope.**
 
 **Conclusion.** Scheme A is shippable standalone at K ≤ 23
 without batching remediations. The fingerprint width is not
@@ -954,9 +1015,11 @@ done.
 ## 3. Storage comparison table
 
 Assumed |R_K|:
-- K=17 → 1.6×10⁸ forms (matches `launch_frontier.rs` module doc).
-- K=19 → 10⁹ forms.
-- K=21 → 10¹⁰ forms.
+- K=17 → 9.14×10⁷ forms (measured; see §0 and
+  `streaming_frontier.md` §0).
+- K=19 → 10⁹ forms (UNMEASURED; K=19 in-memory OOMed on 94 GB
+  host).
+- K=21 → 10¹⁰ forms (UNMEASURED).
 
 Per-layer `arena` storage is scheme-agnostic (stride = k) and **not**
 reported below. Per-form `form_classes: Vec<u8>` is **1 B/form
@@ -970,13 +1033,13 @@ separately (its peak coincides with `all_fps`'s peak).
 
 | Scheme | B/form (GLOBAL) | K=17 | K=19 | K=21 |
 |--------|------|------|------|------|
-| **Current (128-bit dual FNV)** | 16 | 2.6 GB | 16 GB | 160 GB |
-| **A. 64-bit + witness recheck** | 16 (8 fp + 8 locator) | 2.6 GB | 16 GB | 160 GB |
-| **B. 64-bit Rabin-Karp + recheck** | 16 (same as A) | 2.6 GB | 16 GB | 160 GB |
-| **C. Stronger canonicalization (128-bit)** | 16 (scale-shrink) | < 2.6 GB | < 16 GB | < 160 GB |
-| **D. 64-bit + xor filter + recheck** | 16 (A) + 1.8/form filter | 2.9 GB | 18 GB | 180 GB |
-| **E. MPH + 64-bit check + recheck** | 16 (A) + per-layer MPH | ~3 GB | ~17 GB | ~165 GB |
-| **F. 96-bit dual FNV (no recheck)** | 12 | 1.92 GB | 12 GB | 120 GB |
+| **Current (128-bit dual FNV)** | 16 | 1.46 GB | 16 GB | 160 GB |
+| **A. 64-bit + witness recheck** | 16 (8 fp + 8 locator) | 1.46 GB | 16 GB | 160 GB |
+| **B. 64-bit Rabin-Karp + recheck** | 16 (same as A) | 1.46 GB | 16 GB | 160 GB |
+| **C. Stronger canonicalization (128-bit)** | 16 (scale-shrink) | < 1.46 GB | < 16 GB | < 160 GB |
+| **D. 64-bit + xor filter + recheck** | 16 (A) + 1.8/form filter | ~1.6 GB | 18 GB | 180 GB |
+| **E. MPH + 64-bit check + recheck** | 16 (A) + per-layer MPH | ~1.6 GB | ~17 GB | ~165 GB |
+| **F. 96-bit dual FNV (no recheck)** | 12 | 1.10 GB | 12 GB | 120 GB |
 | **G. Shared-suffix trie** | speculative — measurement-gated | ? | ? | ? |
 
 ### Per-layer fps (retained for downstream layer joins)
@@ -986,13 +1049,13 @@ Geometric growth ⇒ dominated by the top layer.
 
 | Scheme | B/form (LAYER) | K=17 | K=19 | K=21 |
 |--------|------|------|------|------|
-| **Current (128-bit)** | 16 | 2.6 GB | 16 GB | 160 GB |
-| **A. 64-bit + recheck** | 8 | 1.3 GB | 8 GB | 80 GB |
-| **B. 64-bit R-K + recheck** | 8 | 1.3 GB | 8 GB | 80 GB |
-| **C. (scale-shrink at 128)** | 16 | < 2.6 GB | < 16 GB | < 160 GB |
-| **D. 64-bit + filter + recheck** | 8 + 1.8 filter | 1.6 GB | 10 GB | 100 GB |
-| **E. MPH** | 2.25 | 0.36 GB | 2.25 GB | 22.5 GB |
-| **F. 96-bit** | 12 | 1.92 GB | 12 GB | 120 GB |
+| **Current (128-bit)** | 16 | 1.46 GB | 16 GB | 160 GB |
+| **A. 64-bit + recheck** | 8 | 731 MB | 8 GB | 80 GB |
+| **B. 64-bit R-K + recheck** | 8 | 731 MB | 8 GB | 80 GB |
+| **C. (scale-shrink at 128)** | 16 | < 1.46 GB | < 16 GB | < 160 GB |
+| **D. 64-bit + filter + recheck** | 8 + 1.8 filter | ~900 MB | 10 GB | 100 GB |
+| **E. MPH** | 2.25 | ~205 MB | 2.25 GB | 22.5 GB |
+| **F. 96-bit** | 12 | 1.10 GB | 12 GB | 120 GB |
 | **G. trie** | speculative | ? | ? | ? |
 
 ### Per-layer `form_classes` (shipped today, scheme-agnostic)
@@ -1005,9 +1068,9 @@ retained layers, dominated by the top layer (geometric growth).
 
 | K | Storage |
 |---|---|
-| 17 | 160 MB |
-| 19 | 1 GB |
-| 21 | 10 GB |
+| 17 | 91 MB |
+| 19 | ~1 GB |
+| 21 | ~10 GB |
 
 At K=21 this is 10 GB — small vs the 160 GB per-layer-summed fp
 retention, but not negligible. Any future "drop form_class from
@@ -1048,51 +1111,94 @@ memory to pilot duration has not been established.
 ## 4. Recommendations
 
 **Primary recommendation: Scheme A (64-bit + witness recheck),
-ship directly at K ≤ 23.** Under the corrected birthday math
-(see Retraction at the top), the aggregate per-layer recheck
-cost is microseconds at K=19 (~0.03 expected collision pairs),
-tens of microseconds at K=21 (~2.7 pairs), and a few
-milliseconds at K=23 (~270 pairs). At all three scales the
-recheck cost is effectively free relative to the rest of the
-layer — so the scheme ships without the per-collision-cost
-decision ladder that earlier drafts centered on. The ladder
-is retained in §8 as forward-looking analysis in case future
-hash-quality degradation or a large |R_k| jump pushes the
-expected-pairs count up by 4-5 orders of magnitude, but none
-of its rungs fire at current scales.
+ship directly at K ≤ 23. The load-bearing argument is
+dedup-throughput, measured directly at K=17: dedup is 4.25 s,
+kernel is 598 ms, so a 7:1 ratio puts the phase Scheme A most
+directly accelerates (sort + binary search over halved data) on
+top of the layer-cost budget.** Kernel register/spill recovery
+is a secondary upside pending Experiment 3 — no longer the
+headline rationale. Under the corrected birthday math (see
+Retraction at the top), the aggregate per-layer recheck cost is
+microseconds at K=19 (~0.03 expected collision pairs), tens of
+microseconds at K=21 (~2.7 pairs), and a few milliseconds at
+K=23 (~270 pairs). At all three scales the recheck cost is
+effectively free relative to the rest of the layer — so the
+scheme ships without the per-collision-cost decision ladder
+that earlier drafts centered on. The ladder is retained in §8
+as dormant forward-looking analysis in case future hash-quality
+degradation or a large |R_k| jump pushes the expected-pairs
+count up by 4-5 orders of magnitude, but none of its rungs fire
+at current scales.
 
-Rationale:
-1. **Reduces kernel local memory by ~37%**. `Fp128 h[POOL_SIZE]`
-   drops from 2 KiB to 1 KiB per thread. Total per-thread local
-   (pool ~512 B + hash ~2 KiB + stacks + children ≈ 2.7 KiB
-   baseline) drops by the 1 KiB hash component, a **~37% total
-   reduction**, not 50%. Expected to recover most of the
-   frontier kernel's 28% slowdown; the magnitude of the pilot
-   kernel's 2× recovery is UNMEASURED as to mechanism (see §2A
-   item 3) and Experiment 3 identifies which ncu counters shift.
-2. **Halves per-thread output writes.** Pilot's extra 8-B store
-   (`fingerprints_hi_out`) is removed; frontier similarly ships
-   one fewer fp component. The delta output-bandwidth saving at
-   pilot is ~5 ms per §2A item 3 (NOT the full 91 ms pilot
-   slowdown) — but any additional pilot recovery beyond the
-   ~5 ms output-bandwidth contribution is explained by
-   register-pressure / local-memory reductions from item 1, not
-   by output-bandwidth. UNMEASURED until Experiment 3.
-3. **Halves per-layer `fps` storage** (8 GB instead of 16 GB at K=19;
+Rationale (ordered by load-bearing contribution at K=17-21):
+1. **Dedup-throughput win of ~45% at K=19+** — the
+   load-bearing benefit. Per `streaming_frontier.md` §6.C, the
+   measured rayon `par_sort_unstable` throughput is 4.42 GB/s on
+   u128 and 4.10 GB/s on u64 (a 0.93× per-byte ratio — u128 is
+   essentially free per byte on DDR5). But Scheme A halves the
+   data sorted: at K=19, 16 GB u128 / 4.42 GB/s ≈ 3.6 s vs 8 GB
+   u64 / 4.10 GB/s ≈ 2.0 s — a **~45% sort-phase reduction**.
+   Projected to K=21: 160 GB / 4.42 ≈ 36 s u128 vs 80 GB / 4.10
+   ≈ 20 s u64, again ~45% faster. At K=17 the measured dedup
+   phase is 4.25 s (§3.E of `streaming_frontier.md`); under
+   Scheme A that falls to the ~2.4 s range, moving the dedup
+   cost closer to the kernel cost.
+2. **Halves per-layer `fps` storage** (8 GB instead of 16 GB at K=19;
    80 GB vs 160 GB at K=21). The global registry does NOT shrink
    under an 8 B locator — the side-table consumes the savings — but
    per-layer retention does. See §2A for the 8 B locator (option (a))
    and §6 for 7 B as a future optimization gated on option (b).
-4. **Halves binary-search constant-factor cost**: u64 compare is one
+3. **Halves binary-search constant-factor cost**: u64 compare is one
    `cmpq` vs two for u128 (`launch_frontier.rs` module doc on the
-   binary-search constant factor).
-5. **Exact recheck on probabilistic probe** uses existing stored
+   binary-search constant factor). Compounds with rationale 1.
+4. **K=19 in-memory fallback path (contingent).** A K=19 in-memory
+   run OOMed on the 94 GB target host (`streaming_frontier.md`
+   §0). The nominal peak projection was 60-66 GB, within budget;
+   the measured OOM was higher due to allocator overhead,
+   pinned-buffer doubling, and post-sort materialization peaks
+   (§0 bullet list). Scheme A's per-layer `fps` halving saves
+   ~8 GB on the K=19 peak working set (summed across retained
+   layers; the global `all_fps` stays at 16 B/form because the
+   8 B locator consumes the fp saving). Whether this ~8 GB
+   suffices to close the measured OOM gap on this specific host
+   is **contingent**: it depends on how much of the measured
+   peak excess came from the per-layer `fps` allocations vs
+   from the other contributors (which Scheme A does not touch).
+   If the gap is dominated by allocator/pinned-buffer effects,
+   Scheme A alone won't help. Additional driver-level changes
+   — dropping each R_k arena immediately after its last
+   decomp-consumer finishes during the K=19 build (e.g.,
+   dropping R_1 after the (1, 17) decomp completes) — are
+   orthogonal headroom. Together they may make K=19 in-memory
+   tractable, deferring the need for Candidate A streaming
+   before K=19. This is a **possible** fallback, not a guarantee;
+   the landing path should include a K=19 in-memory run under
+   Scheme A as an empirical test.
+5. **Kernel local memory reduction ~37%** — upside pending
+   Experiment 3. `Fp128 h[POOL_SIZE]` drops from 2 KiB to 1 KiB
+   per thread. Total per-thread local (pool ~512 B + hash
+   ~2 KiB + stacks + children ≈ 2.7 KiB baseline) drops by the
+   1 KiB hash component, a **~37% total reduction**, not 50%.
+   Expected (not measured) to recover most of the frontier
+   kernel's 28% slowdown; the magnitude of the pilot kernel's
+   2× recovery is UNMEASURED as to mechanism (see §2A item 3).
+   Given the 7:1 dedup:kernel ratio at K=17, even a full pilot
+   recovery would shift the layer cost by a small fraction
+   compared to rationale 1's dedup win. Experiment 3 diagnoses
+   the mechanism; Scheme A's case does not depend on it.
+6. **Halves per-thread output writes.** Pilot's extra 8-B store
+   (`fingerprints_hi_out`) is removed; frontier similarly ships
+   one fewer fp component. The delta output-bandwidth saving at
+   pilot is ~5 ms per §2A item 3 (NOT the full 91 ms pilot
+   slowdown). Minor contributor; listed for completeness.
+7. **Exact recheck on probabilistic probe** uses existing stored
    witnesses. Per-collision cost is 2 × per-rebuild (candidate +
    stored witness): ~2 µs warm, ~17 µs cold (measured point
-   estimate target for Experiment 2; the 5-10 µs upper bound in
-   earlier drafts has been unified to ~8.5 µs per rebuild / ~17
-   µs per collision). The aggregate per-layer cost is
-   per-collision times the expected collision pair count:
+   estimate target for Experiment 2, **still unmeasured**; the
+   5-10 µs upper bound in earlier drafts has been unified to
+   ~8.5 µs per rebuild / ~17 µs per collision). The aggregate
+   per-layer cost is per-collision times the expected collision
+   pair count:
 
    | K | Expected pairs | Aggregate cold-cache | Aggregate warm-cache |
    |---|---|---|---|
@@ -1100,18 +1206,17 @@ Rationale:
    | 21 | ~2.7 | ~46 µs | ~5 µs |
    | 23 | ~270 | ~4.6 ms | ~540 µs |
 
-   Against K=19 full-layer wall-clock ~32-34 s single NVMe
-   (`streaming_frontier.md` §3.D; kernel+dedup phase ~16 s,
-   kernel alone ~3 s), the recheck impact is ~10⁻⁸. At K=21
-   layer ~120-180 s single NVMe (70-95 s RAID0), the recheck
-   impact is ~10⁻⁷. No Rayon parallelism needed; a single
-   thread handles the whole recheck budget in under a
-   millisecond through K=22.
-6. **Exact guarantee preserved.** The witness-pool memcmp is
+   Against the measured K=17 layer wall-clock of ~7.7 s
+   (`streaming_frontier.md` §0) and the projected K=21 layer
+   wall-clock of 70-95 s RAID0 (`streaming_frontier.md` §3.E),
+   the recheck impact is between 10⁻⁸ and 10⁻⁷ at K ≤ 21.
+   Even a 10× miss on per-collision cost (100 µs/collision)
+   leaves K=21 at ~270 µs aggregate — still noise.
+8. **Exact guarantee preserved.** The witness-pool memcmp is
    deterministic — the output set is byte-equal to the current
    128-bit scheme's output set modulo the kernel-theory completeness
    (which is unchanged).
-7. **Low integration cost** relative to B/D/E. The host-side changes
+9. **Low integration cost** relative to B/D/E. The host-side changes
    are isolated: change `fps` type from `u128` to `u64`, add a
    per-registry `all_fps_witness: Vec<(u32, u32)>`, and insert a
    recheck hook into the two binary-search probe sites (in-layer
@@ -1133,10 +1238,11 @@ Concrete workflow for pursuing Scheme C:
 pilot measurement** and are not citeable from current
 documentation. Previous iterations of this workflow cited
 specific |R_k| figures that violated monotonicity against the
-one measured anchor (|R_17| ≈ 1.6×10⁸) and have been retracted.
-The only measured |R_k| anchor is K=17; all lower and higher K
-values require direct pilot/frontier measurement before
-audit-regime decisions are made.
+one measured anchor (|R_17| = 9.14×10⁷; see `streaming_frontier.md`
+§0 for the full measured table) and have been retracted. The
+measured |R_k| anchors stop at K=17; all higher-K values require
+direct pilot/frontier measurement before audit-regime decisions
+are made.
 
 **Live-driver measurement first.** The first step in a Scheme C
 campaign is to **measure |R_k| at k ≤ K_test via the live
@@ -1144,7 +1250,7 @@ frontier driver**, not to extrapolate. For each target
 k ∈ {7, 9, 11, 13, 15, 17} that candidate-audit work intends to
 touch, run the pilot (`tree-search pilot --k-list k`) to record
 the actual per-K cardinality. Compare measured K=17 against the
-1.6×10⁸ anchor as a sanity check; report measured |R_k| at
+9.14×10⁷ anchor as a sanity check; report measured |R_k| at
 lower K directly.
 
 **Calibrate the audit cap against measurement.** `equiv-audit`'s
@@ -1505,8 +1611,19 @@ recheck ensures correctness-equivalence with the current pipeline.
 
 `docs/research/radix_partitioning.md` proposes splitting `all_fps`
 into P=256 independent registries indexed by the top 8 bits of the
-fingerprint. Under that scheme, Scheme A's witness locator naturally
-partitions the same way:
+fingerprint. **The partition-hash choice is validated**: radix E1
+measured `(fp_hi >> 56) & 0xff` at max/min = 1.012 (91M samples at
+K=17), and `streaming_frontier.md` §6.G measured `(fp_lo >> 56) &
+0xff` at **max/min = 1.011**, both well inside the 1.10 pass
+threshold. KL-divergence between K=15 and K=17 is
+**1.7×10⁻⁵ nats** (§6.F), three orders of magnitude below the 0.01
+stationarity threshold. The single-channel FNV's avalanche at the
+top 8 bits is indistinguishable from the dual-channel fp's, so
+**Scheme A's `fp_lo >> 56` partition key is sound without XOR-fold,
+Fibonacci mixing, or sampled-quantile splits.** The hypothesized
+"single-channel FNV might have worse avalanche than dual-channel"
+concern is disproven at K=17 production scale. Under that scheme,
+Scheme A's witness locator naturally partitions the same way:
 
 ```rust
 pub struct PartitionedRegistry {
@@ -1630,23 +1747,30 @@ flat layout does not.
 
 ## 7. Measurement plan
 
-The Scheme A recommendation above rests on three load-bearing
-claims that are currently derived, not measured:
+The Scheme A recommendation above rests primarily on
+**measured** K=17 dedup:kernel timing (7:1; §3.E of
+`streaming_frontier.md`) and **measured** rayon sort throughput
+(4.42 GB/s u128, 4.10 GB/s u64; §6.C of
+`streaming_frontier.md`). Two outstanding measurements refine
+the cost model but do not gate the ship decision:
 
 - The per-collision recheck cost (~2 µs warm / ~17 µs cold per
-  §2A). Because the aggregate per-layer cost is microseconds
-  through K=21 and a few milliseconds at K=23, this measurement
-  is no longer a gating quantity for ship/fallback — but it
-  anchors the error bars in the Retraction table.
+  §2A). **Still UNMEASURED.** Because the aggregate per-layer
+  cost is microseconds through K=21 and a few milliseconds at
+  K=23 even under a 10× cost miss, this measurement is no
+  longer a gating quantity for ship/fallback — but it anchors
+  the error bars in the Retraction table and resolves which
+  column of the §4 rationale table applies.
 - The claim that `R_k` output sets are identical between the
   128-bit and 64-bit+recheck paths (a correctness invariant, not
-  just a quality claim).
+  just a quality claim). This IS a hard correctness gate.
 - The ncu-measured kernel spill, register, and output-write
   bandwidth reduction (expected to recover the numbers in the
-  `launch_frontier.rs` module doc). **Mechanism is UNMEASURED**
-  (see §2A item 3); Experiment 3 identifies which of register
-  pressure, local-memory traffic, or output-bandwidth (ruled
-  out as primary by §2A's 5 ms estimate) drives recovery.
+  `launch_frontier.rs` module doc). **Still UNMEASURED as to
+  mechanism** (see §2A item 3). Given the measured 7:1
+  dedup:kernel ratio at K=17, kernel recovery is upside, not
+  the load-bearing win. Experiment 3 is now a diagnostic for
+  mechanism, not a gate for Scheme A's landing.
 
 Each should be validated by a concrete experiment before committing
 to the scheme. Each is targeted at < 1 hour of wall time on the
@@ -1681,8 +1805,8 @@ debuggable by hand and where the collision is *guaranteed*,
 not statistically improbable.
 
 **1b. K=17 set-identity under the production 64-bit path.** With
-|R_17| ≈ 1.6×10⁸, the real 64-bit expected collision pair
-count is (1.6×10⁸)² / 2⁶⁵ ≈ 7×10⁻⁴ — a non-zero but bounded
+|R_17| = 9.14×10⁷ (measured), the real 64-bit expected collision
+pair count is (9.14×10⁷)² / 2⁶⁵ ≈ 2.3×10⁻⁴ — a non-zero but bounded
 probability of any real collision during the K=17 run. If a
 collision fires, the recheck separates the forms and the
 output matches the 128-bit baseline; if no collision fires,
@@ -1707,6 +1831,12 @@ existing pipeline are ~2 minutes; full experiment fits in an
 hour including implementation of the sub-test 1a override.
 
 ### Experiment 2 — Recheck cost benchmark
+
+**Status: still UNMEASURED.** Reframed from a gating experiment
+to a diagnostic — under the measured K=17 dedup:kernel ratio
+and projected K=21 layer wall-clock (70-95 s RAID0), even a 10×
+miss on the predicted ~17 µs cold-cache per-collision cost
+leaves the aggregate at K=21 in the sub-millisecond range.
 
 Goal: measure the actual wall-clock cost per collision on the
 target hardware, replacing the §2A derivation with a direct number.
@@ -1742,7 +1872,17 @@ impact.
 Wall time: < 30 min for the benchmark itself, < 30 min to compile
 and iterate.
 
-### Experiment 3 — Kernel spill, register, and output-bandwidth measurement
+### Experiment 3 — Kernel spill, register, and output-bandwidth measurement (diagnostic)
+
+**Status: still UNMEASURED.** Reframed from a gating experiment
+to a diagnostic. Under the measured K=17 timing breakdown
+(dedup 4.25 s : kernel 598 ms = 7:1), the kernel is ~12.5% of
+the K=17 layer wall-clock; even a full kernel recovery to the
+pre-128-bit-widening numbers shifts the layer cost by a small
+fraction compared to Scheme A's ~45% dedup-throughput win.
+Experiment 3's purpose is now **identifying which kernel
+counter moves** (register pressure vs local-memory traffic
+vs output-bandwidth), not gating whether Scheme A lands.
 
 Goal: confirm the predicted kernel local-memory, register, and
 output-write-bandwidth improvements on the target hardware, and
@@ -1798,77 +1938,79 @@ measurement. Possible outcomes:
   estimate).** `lts__t_bytes_op_write.sum.per_second` drops and
   duration tracks it. This contradicts §2A's back-of-envelope
   but would be informative if observed.
-- **(E) Neither drop ≥ 10%, no recovery.** The scheme's kernel
-  motivation was misjudged; reassess whether fp-width should be
-  driven by host storage alone. Possible fallback: Scheme F
-  (96-bit, no recheck) as storage-only optimization.
+- **(E) Neither drop ≥ 10%, no recovery.** The kernel-win
+  hypothesis was misjudged; Scheme A still lands on its
+  measured dedup-throughput grounds. Scheme F is NOT a
+  fallback here — F's 25% fp-width reduction forgoes ~half of
+  Scheme A's dedup-throughput win (since F emits 12 B/form vs
+  A's 8 B/form, a 25% data shrink vs A's 50%). The right
+  response to outcome (E) is to land Scheme A anyway and
+  note the kernel no-op for future work.
 
-**Acceptance criteria for "land Scheme A on kernel grounds".**
-- Pilot recovers ≥ 50% of its 91 ms slowdown (target ~140 ms or
-  faster from 188 ms), **and** at least one of (A), (B), or
-  (C)'s counter signatures is present in the ncu data. The
-  scheme does not need to match a single hypothesized mechanism
-  — it just needs to recover measurably and we need to report
-  the actual mechanism in the commit message.
-- Frontier recovers ≥ 20% of its 28% slowdown (target ~57 ms
-  or faster from 64 ms).
-- If both fail to shift, this experiment alone rules out A on
-  kernel grounds; reassess whether host-storage savings are
-  sufficient motivation (per outcome (E)).
+**Reporting criteria (no longer gating).** Experiment 3 is a
+diagnostic; its findings are reported in the commit message but
+do not gate Scheme A's landing. The primary Scheme A case stands
+on the measured dedup-throughput win independent of kernel
+recovery.
+- If pilot recovers ≥ 50% of its 91 ms slowdown and at least
+  one of (A), (B), or (C)'s counter signatures is present:
+  name the mechanism in the commit message as "secondary win
+  confirmed".
+- If frontier recovers ≥ 20% of its 28% slowdown: same.
+- If neither shifts (outcome (E)): Scheme A still lands on
+  dedup-throughput grounds alone; note that kernel recovery did
+  not materialize and re-open §4 rationale 5-6 as open
+  questions for future work.
 
 Targeting these specific counters (rather than the blunt "2 KiB
 → 1 KiB") disambiguates mechanism. The conclusion in the commit
 message should NAME the mechanism observed, not recycle an
-unverified hypothesis.
+unverified hypothesis. Outcome (E) no longer disqualifies the
+scheme; it just narrows Scheme A's benefit surface to what has
+already been measured.
 
 Wall time: ~10 min per bench invocation; 2-3 invocations = < 1 hour.
 
 ### Experiment gates
 
-All three experiments must pass for Scheme A to land on main.
-Failing Experiment 1 (set identity) is non-negotiable. Failing
-Experiment 2 (per-collision cost) with a measurement well
-outside the 2-17 µs bracket invalidates the §2A cost model but
-does not by itself disqualify Scheme A — the aggregate
-per-layer cost is expected-pairs × per-collision, and the
-pair count at K ≤ 23 is small enough that even a 10× miss on
-per-collision cost leaves the aggregate in the milliseconds.
-Failing Experiment 3's kernel recovery is the only outcome
-that meaningfully weakens the Scheme A case, because kernel
-local-memory / register-pressure relief is one of the scheme's
-load-bearing wins.
+Only Experiment 1 (set-identity) is a hard gate. Experiments 2
+and 3 are diagnostics: their outcomes refine the cost model
+and characterize the kernel-level win, but neither can
+disqualify Scheme A given the measured K=17 dedup-throughput
+case.
 
 - **Experiment 1 (set-identity with injected collision) fails** →
   scheme is broken; rethink. No fallback — correctness is
-  non-negotiable.
+  non-negotiable. **Still UNMEASURED; hard gate.**
 
-- **Experiment 2 (per-collision cost benchmark):**
+- **Experiment 2 (per-collision cost benchmark) — diagnostic,
+  still UNMEASURED:**
   - Measurement in the 2-17 µs bracket → §2A model
     confirmed; Scheme A ships as designed with aggregate
     per-layer recheck cost per the Retraction table.
-  - Measurement > 100 µs → §2A model broke somewhere (likely
+  - Measurement > 100 µs → §2A model off by > 10× (likely
     allocator contention, cache-line thrashing, or L2/L3
     eviction bursts between Rayon workers). Diagnose the
     source and retry. Even at 100 µs/collision, K=21's ~2.7
     expected pairs yield a ~270 µs aggregate — still
-    effectively free. The only outcome that actually
-    disqualifies Scheme A is a per-collision cost so
-    catastrophic (e.g., > 100 ms each, which would only
-    happen under a severe implementation bug) that the
-    aggregate at K=21 exceeds layer-measurement tolerance.
+    effectively free against 70-95 s RAID0 layer wall-clock.
+  - No outcome of Experiment 2 (short of > 100 ms/collision,
+    which would signal a severe implementation bug)
+    disqualifies Scheme A.
 
-- **Experiment 3 (kernel spill / output-bandwidth):**
-  - Pilot recovers ≥ 50% of its 91 ms slowdown AND frontier
-    recovers ≥ 20% of its 28% slowdown → land Scheme A.
-    Report the mechanism observed (register pressure vs
+- **Experiment 3 (kernel spill / output-bandwidth) —
+  diagnostic, still UNMEASURED:**
+  - Pilot recovers ≥ 50% / frontier ≥ 20% → secondary-win
+    case confirmed; report mechanism (register pressure vs
     local memory) in the commit message.
-  - Neither shifts → reassess; the host-storage savings at
-    K=19 (8 GB layer fps) are still real, but without the
-    kernel recovery the scheme's value drops substantially.
-    Consider Scheme F (96-bit, no recheck) as a storage-only
-    compromise that forgoes kernel wins.
+  - Neither shifts → Scheme A still lands on
+    dedup-throughput grounds alone; note the no-op as
+    future work. Scheme F (96-bit, no recheck) is NOT a
+    fallback here because F loses Scheme A's dedup-throughput
+    win (12 B/form vs 8 B/form — only 25% data reduction vs
+    50%).
 
-**Forward-looking ladder (not binding at current scales).** If
+**Forward-looking ladder (dormant at current scales).** If
 hash quality or workload shifts ever raise expected collision
 pairs by 4-5 orders of magnitude — e.g., if the kernel hash
 regresses to a much narrower effective bit-width, or if |R_k|
@@ -1878,21 +2020,28 @@ ladder (≤ 5 µs ship / 5-15 µs with batching / 15-100 µs fall
 back to 128-bit / > 100 µs deeper redesign) would apply, with
 the understanding that Scheme D (xor filter) is not a fallback
 at any rung because it short-circuits negatives rather than
-suppressing true-positive collisions.
+suppressing true-positive collisions. At K ≤ 23 no rung fires.
 
 ## 8. Summary
 
-**Ship Scheme A at K ≤ 23.** Under the corrected birthday math
-(see Retraction), the aggregate per-layer recheck cost is
-microseconds at K=19 (~0.03 expected collision pairs),
-tens of microseconds at K=21 (~2.7 pairs), and ~4.6 ms at
-K=23 (~270 pairs). The scheme's load-bearing benefits (kernel
-local-memory win, per-layer fp storage halved, binary-search
-constant factor halved) are independent of collision count and
-land at every K. The per-collision cost (~2 µs warm / ~17 µs
-cold per §2A) is no longer a gating quantity for
-ship/fallback — only Experiment 3's kernel recovery
-measurement is a meaningful gate.
+**Ship Scheme A at K ≤ 23.** The load-bearing benefit is
+**measured dedup-throughput improvement of ~45%**: at K=17 the
+dedup phase is 4.25 s vs kernel 598 ms (7:1; measured in
+`streaming_frontier.md` §3.E), and rayon u64/u128 sort
+throughputs are 4.10 GB/s and 4.42 GB/s respectively (§6.C).
+Halving the sorted data via Scheme A cuts K=19 sort cost from
+~3.6 s u128 to ~2.0 s u64 and compounds at K=21+. Kernel
+register/spill recovery (§2A item 3 / §4 rationale 5-6) is
+upside pending Experiment 3 — no longer the headline rationale.
+
+Under the corrected birthday math (see Retraction), the
+aggregate per-layer recheck cost is microseconds at K=19
+(~0.03 expected collision pairs), tens of microseconds at K=21
+(~2.7 pairs), and ~4.6 ms at K=23 (~270 pairs). The per-collision
+cost (~2 µs warm / ~17 µs cold per §2A, still UNMEASURED) is
+noise even against K=17's 7.7 s layer wall-clock, and remains
+noise under a 10× cost miss. Only Experiment 1 (set-identity)
+is a hard gate.
 
 **Why the four-rung ladder is retained but dormant.** Earlier
 drafts centered a four-rung decision ladder (≤ 5 µs / 5-15 µs
@@ -1901,11 +2050,11 @@ that against *per-layer* budgets without multiplying through
 the expected collision pair count. That comparison was a
 category error: at K=19 with ~0.03 expected pairs, a 17 µs
 per-collision cost yields ~0.5 µs aggregate — well below any
-ladder rung's tolerance. The ladder is retained in §7 as
-forward-looking analysis in case future hash-quality
+ladder rung's tolerance. **The ladder is dormant** — retained
+in §7 as forward-looking analysis in case future hash-quality
 degradation or a large jump in |R_k| pushes the
 expected-pairs count up by 4-5 orders of magnitude. At
-current scales, none of its rungs fire.
+current scales (K ≤ 23), none of its rungs fire.
 
 **Why Scheme D is NOT a fallback for slow Scheme A rechecks.**
 An xor filter short-circuits true *negatives* — probes that
@@ -1931,43 +2080,51 @@ but they are not required to make Scheme A shippable at K
 ```
 PRIMARY: Scheme A (64-bit + witness recheck) — ship at K ≤ 23
   │
-  ├── Experiment 1 (set-identity with injected collision) PASS?
+  ├── Experiment 1 (set-identity) — HARD GATE, UNMEASURED
   │     fail → STOP, scheme is broken. No fallback.
   │     pass ↓
   │
-  ├── Experiment 2 (per-collision cost benchmark):
-  │     2-17 µs → model confirmed; aggregate per-layer is
+  ├── Experiment 2 (per-collision cost benchmark) — DIAGNOSTIC, UNMEASURED
+  │     2-17 µs → §2A model confirmed; aggregate per-layer is
   │               microseconds at K=19/21 and a few ms at K=23.
-  │     > 100 µs → investigate implementation pathology; even
-  │                at 100 µs/collision the K=21 aggregate is
-  │                ~270 µs, still trivially shippable.
-  │     gate passed ↓
+  │     > 100 µs → §2A model off by > 10×; diagnose. Even at
+  │                100 µs/collision the K=21 aggregate is ~270 µs,
+  │                still noise vs 70-95 s RAID0 layer wall-clock.
+  │     continue ↓
   │
-  └── Experiment 3 (kernel recovery):
+  └── Experiment 3 (kernel recovery) — DIAGNOSTIC, UNMEASURED
         ≥ 50% pilot AND ≥ 20% frontier speedup
-                 → LAND Scheme A. Report the mechanism
+                 → secondary win confirmed; name the mechanism
                    (register pressure vs local memory vs other)
-                   observed in the ncu data.
-        otherwise → re-evaluate; Scheme F (96-bit, no recheck)
-                    as a storage-only compromise that forgoes
-                    kernel wins.
+                   in the commit message.
+        otherwise → Scheme A still lands on dedup-throughput
+                    grounds alone; note the no-op for future work.
+                    F is NOT a fallback (F loses A's dedup win).
 ```
 
 The load-bearing corrections from earlier drafts:
 
-1. **Aggregate recheck cost is expected pairs × per-collision,
+1. **Dedup-throughput win is load-bearing; kernel recovery is
+   upside pending Experiment 3.** The measured K=17 layer
+   timing (dedup 4.25 s, kernel 598 ms, 7:1 ratio) inverts the
+   earlier framing. The u64 vs u128 rayon sort throughputs
+   (4.10 GB/s vs 4.42 GB/s; §6.C of `streaming_frontier.md`)
+   translate the halved-data storage into ~45% faster dedup at
+   K=19+ directly. Kernel register/spill recovery is a
+   secondary diagnostic (Experiment 3), not the headline.
+2. **Aggregate recheck cost is expected pairs × per-collision,
    not probability × |R_k|.** The correct expected-pairs
    formula `N²/(2·2^w)` gives ~0.03 pairs at K=19 under a
    64-bit fp; the earlier "2.7% × 10⁹ = 2.7×10⁷" was a category
    error. See Retraction for the corrected table through K=23.
-2. **Scheme A does not halve global host storage.** The GLOBAL
+3. **Scheme A does not halve global host storage.** The GLOBAL
    registry stays at 16 B/form because the 8 B locator consumes
    the 8 B saved on fp width. Per-layer `fps`, kernel local
    memory, and CPU binary-search constant factors are where the
    wins concentrate. The 8 B locator is §6 option (a)'s
    commitment; 7 B is only available under §6 option (b); the
    two are NOT composable.
-3. **Per-collision recheck cost is measured, not modelled.** The
+4. **Per-collision recheck cost is still UNMEASURED.** The
    previous derivation cited `bench_intern_8`, which benchmarks
    the SEARCH-pipeline's hashbrown `HashMap` — the wrong data
    structure. The recheck path uses `FlatPool::intern`'s linear
@@ -1976,22 +2133,43 @@ The load-bearing corrections from earlier drafts:
    cold-cache upper-bound is ~8.5 µs (17 × 500 ns).
    **Per-collision cost is 2× per-rebuild** because a collision
    rebuilds both the candidate and the stored witness:
-   **~2 µs warm / ~17 µs cold**. Experiment 2 commits the real
-   number. The earlier "5-10 µs upper bound" wording is unified
-   to the ~8.5 µs per-rebuild / ~17 µs per-collision point
-   estimate throughout the document.
-4. **Kernel local memory reduction is ~37%, not 50%.** The hash
+   **~2 µs warm / ~17 µs cold** predicted. Experiment 2 (still
+   UNMEASURED) commits the real number. Under the corrected
+   birthday math the aggregate per-layer cost is noise even
+   under a 10× prediction miss.
+5. **Kernel local memory reduction is ~37%, not 50%.** The hash
    array halves (2 KiB → 1 KiB) but per-thread local totals ~2.7
    KiB baseline; halving one component is not halving the whole.
-5. **Pilot's 91 ms slowdown mechanism is UNMEASURED.** Per
+6. **Pilot's 91 ms slowdown mechanism is UNMEASURED.** Per
    revised §2A item 3: the extra 8-B output store only accounts
    for ~5 ms of delta output-bandwidth; the remaining ~86 ms is
    plausibly register pressure and/or local-memory traffic from
-   the doubled hash accumulator, but this has not been isolated.
-   Experiment 3's ncu counters identify the actual mechanism.
-   The earlier claim that output-bandwidth was the primary
-   driver is corrected — output-bandwidth is NOT primary.
-6. **The integration sketch uses `BasisTraits<Tag>::visit_expr`
+   the doubled hash accumulator. Experiment 3 is now a
+   diagnostic for mechanism, not a gate.
+7. **Partition-hash choice is validated.** `streaming_frontier.md`
+   §6.G measured `fp_lo` top-8-bits max/min = 1.011 at K=17 (91M
+   samples); §6.F measured K=15-vs-K=17 KL-divergence at
+   1.7×10⁻⁵ nats. Single-channel FNV's avalanche is
+   indistinguishable from dual-channel at the top 8 bits; no
+   XOR-fold or Fibonacci mixing is needed for Scheme A's
+   partition key.
+8. **K=19 in-memory fallback via Scheme A + drop-prior-layers
+   is contingent, not guaranteed.** K=19 OOMed on the 94 GB
+   target host (`streaming_frontier.md` §0); the nominal peak
+   projection (60-66 GB) was within budget — the measured
+   excess came from allocator overhead, pinned-buffer doubling,
+   and post-sort materialization. Scheme A saves ~8 GB on the
+   K=19 peak working set (per-layer `fps` retention halved;
+   global `all_fps` unchanged because the 8 B locator consumes
+   the fp saving). Whether this ~8 GB closes the measured gap
+   depends on how much of the peak came from per-layer fps vs
+   the allocator/pinned-buffer contributors Scheme A does not
+   touch. Combined with dropping R_k arenas after their last
+   decomp-consumer during the K=19 build, this *may* enable
+   K=19 in-memory. An empirical K=19 run under Scheme A is the
+   right test; the fallback is not guaranteed from the numbers
+   alone (see §4 rationale 4).
+9. **The integration sketch uses `BasisTraits<Tag>::visit_expr`
    for dispatch-frame shape, but accesses children via raw node
    accessors.** The visitor's `Id` argument is consulted only
    for compile-time Kind traits; runtime child reads are
@@ -2002,24 +2180,26 @@ The load-bearing corrections from earlier drafts:
    kernel, but does NOT match `DispatchBinOp`'s usage of `Id`
    to read arity-safe typed children. Future genericization can
    promote the hash walk to use `Id` substantively.
-7. **Scheme F's rejection is on storage-goal grounds, not
-   language-support grounds.** `[u8; 12]` works fine in Rust; the
-   problem is that 25% fp savings don't help at K=21 where the
-   witness arena dominates.
-8. **Scheme G's trie variant is measurement-gated.** No
-   "0.1 uniqueness fraction" estimate should appear in the text
-   without §2G's measurement plan having been run.
-9. **Scheme A composes with radix partitioning.** The locator
-   interpretation under partitioning derives the partition `p`
-   from `fp >> 56` rather than widening the locator to carry `p`
-   explicitly, keeping the 8 B locator intact while the
-   per-partition arena layout holds. Recheck stays local to a
-   single partition.
-10. **The shipped `form_classes: Vec<u8>` is per-layer only.**
-    Not global; not in `all_fps`'s parallel arrays. The 1 GB at
-    K=19 / 10 GB at K=21 figures are per-layer retention, not
-    added to the global registry.
-11. **128-bit collision rate at K=19 is ~1.5×10⁻²¹, not ~5×10⁻¹².**
+10. **Scheme F's rejection is on storage-goal grounds, not
+    language-support grounds.** `[u8; 12]` works fine in Rust;
+    the problem is that 25% fp savings don't help where
+    Scheme A's 50% data reduction does (dedup sort throughput).
+    F is NOT a fallback for Exp 3 failing — F loses A's
+    dedup-throughput win.
+11. **Scheme G's trie variant is measurement-gated.** No
+    "0.1 uniqueness fraction" estimate should appear in the text
+    without §2G's measurement plan having been run.
+12. **Scheme A composes with radix partitioning.** The locator
+    interpretation under partitioning derives the partition `p`
+    from `fp >> 56` rather than widening the locator to carry
+    `p` explicitly, keeping the 8 B locator intact while the
+    per-partition arena layout holds. Recheck stays local to a
+    single partition.
+13. **The shipped `form_classes: Vec<u8>` is per-layer only.**
+    Not global; not in `all_fps`'s parallel arrays. The ~1 GB
+    at K=19 / ~10 GB at K=21 figures are per-layer retention,
+    not added to the global registry.
+14. **128-bit collision rate at K=19 is ~1.5×10⁻²¹, not ~5×10⁻¹².**
     True birthday probability at 10⁹ forms under a 128-bit hash
     is the standard formula `(10⁹)² / 2¹²⁹ ≈ 1.5×10⁻²¹` (and
     `(10¹⁰)² / 2¹²⁹ ≈ 1.5×10⁻¹⁹` at K=21). Earlier drafts
@@ -2030,12 +2210,9 @@ The load-bearing corrections from earlier drafts:
     `FrontierLevel::fps` field docstring, the FNV constant
     selection preamble, and the `kernel_pilot_fingerprint.cuh`
     module doc have been updated to 1.5×10⁻²¹/1.5×10⁻¹⁹.
-    (The `FrontierIndex` struct docstring in
-    `launch_frontier.rs` itself was NOT updated — it only
-    mentions cardinality; earlier drafts falsely claimed
-    otherwise.)
-12. **Three experiments gate the commit**, all achievable in < 3
-    hours of wall time on the target hardware.
+15. **Only Experiment 1 is a hard gate.** Exp 2 and Exp 3 are
+    diagnostics — neither disqualifies Scheme A under the
+    measured K=17 dedup-throughput case.
 
 ---
 
@@ -2101,11 +2278,12 @@ Notes on the composition:
 **Comparison to unpartitioned Scheme A at K=21.** Unpartitioned
 would require 80 + 80 = 160 GB of fps+locators plus the 210 GB
 flat arena (or 50 GB bit-packed) all resident on host. Either
-way, 370 GB (or 290 GB with Candidate C) exceeds 128 GB typical
-host RAM. Partitioning is what makes K=21 tractable; Scheme A's
-per-layer savings (80 GB fps vs 160 GB at 128-bit) are
-important but secondary to the streaming layout, and Candidate
-C's 4.2× arena shrink is a substantial additional win.
+way, 370 GB (or 290 GB with Candidate C) vastly exceeds the
+94 GB target host (and also typical 128 GB workstation RAM).
+Partitioning is what makes K=21 tractable; Scheme A's per-layer
+savings (80 GB fps vs 160 GB at 128-bit) are important and
+compound with the streaming layout and with Candidate C's 4.2×
+arena shrink.
 
 Scheme G's shared-suffix trie remains on the table as an even
 longer-term direction, but it is measurement-gated (§2G). Do not

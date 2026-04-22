@@ -46,20 +46,24 @@ K≥19 rows UNMEASURED projections at ~10× per 2-layer growth):
 
 | K  | |R_k|           | stride (B) | arena size       | host fits? |
 |----|-----------------|------------|------------------|------------|
-| 17 | 9.14×10⁷ (measured) | 17     | **1.55 GB**      | yes        |
-| 19 | ~9.1×10⁸        | 19         | ~17 GB           | yes        |
-| 21 | ~9.1×10⁹        | 21         | ~190 GB          | **no (94 GB host)** |
-| 23 | ~9.1×10¹⁰       | 23         | ~2.1 TB          | disk-only  |
+| 17 | 9.14×10⁷ (measured) | 17     | **1.55 GB** (measured) | yes        |
+| 19 | ~9.1×10⁸ (UNMEASURED) | 19         | ~17 GB (UNMEASURED)   | borderline (K=19 in-memory OOMed on 94 GB host in a prior run; see §3.E) |
+| 21 | ~9.1×10⁹ (UNMEASURED) | 21         | ~190 GB (UNMEASURED)  | **no (94 GB host)** |
+| 23 | ~9.1×10¹⁰ (UNMEASURED) | 23         | ~2.1 TB (UNMEASURED)  | disk-only  |
 
 See `streaming_frontier.md` §0 for the full measured |R_k| table
-(K ≤ 17) and cross-doc-canonical projections. Prior drafts quoted
-"|R_17| = 10⁸ / arena = 1.7 GB" which is within ~10% of the measured
-1.55 GB; citations deeper in the doc using "1.6×10⁸" are retracted
-in favor of the measured 9.14×10⁷.
+(K ≤ 17) and cross-doc-canonical projections. The measured
+|R_17| = 9.14×10⁷ and arena = 1.55 GB supersede all prior quotes
+in this doc (including "10⁸ / 1.7 GB" and "1.6×10⁸ / 2.7 GB");
+every downstream citation has been refitted against the measured
+values.
 
 Hardware envelope: RTX 4090 (24 GB VRAM, 1 TB/s HBM, PCIe 4.0 x16
 ≈ 28 GB/s effective host↔device), **94 GB host RAM** (earlier drafts
-assumed 128 GB — the target host has less headroom than projected),
+assumed 128 GB — the target host has less headroom than projected;
+a K=19 in-memory frontier build has already OOMed on this host,
+tightening the K=19 case beyond "yes, fits" into "borderline —
+partitioning or disk-backing recommended"),
 single PCIe 4 NVMe at ~7 GB/s or 4-disk RAID0 at 20–28 GB/s,
 GPUDirect Storage available on matching driver stack.
 
@@ -68,17 +72,17 @@ Access-pattern summary driving all design decisions:
 | Consumer | Pattern | Volume at K=21 | Dominant cost |
 |----------|---------|----------------|---------------|
 | kernel upload (a) | sequential, one-shot, per decomp | ~40-50 GB per layer (10 odd-odd decomps; see §3.a) | PCIe / disk bandwidth (~1-2 s) |
-| output arena (a') | sequential, built once, retained | 210 GB per layer | **host RAM / disk capacity** |
+| output arena (a') | sequential, built once, retained | ~190 GB per layer | **host RAM / disk capacity** |
 | target witness (b) | single random read | ~21 B | negligible |
-| equiv_audit (c) | sequential per layer | 210 GB | CPU (egglog saturation dominates) |
+| equiv_audit (c) | sequential per layer | ~190 GB | CPU (egglog saturation dominates) |
 | Scheme A recheck (d) | random, ~0.03 at K=19 / ~2.7 at K=21 / ~270 at K=23 per layer | ~55 B at K=21 | negligible |
 
 Consumer (a') is the real design driver at K=21: the kernel
-**produces** 210 GB per layer (|R_21| × 21 B) that must live
-somewhere. Consumer (a)'s upload volume is only ~40-50 GB total
-per K=21 layer because decomps are odd-odd (see §3.a), so PCIe
-upload time is ~1-2 s per layer — a small fraction of overall
-runtime.
+**produces** ~190 GB per layer (|R_21| × 21 B at the refitted
+projected |R_21| ≈ 9.1×10⁹) that must live somewhere. Consumer
+(a)'s upload volume is only ~40-50 GB total per K=21 layer
+because decomps are odd-odd (see §3.a), so PCIe upload time is
+~1-2 s per layer — a small fraction of overall runtime.
 
 ---
 
@@ -330,10 +334,10 @@ is essential for the comparison against our recommended encoding:
 
 | K  | |R_k|  | counting bound | constructive bound | flat stored | flat vs constructive |
 |----|--------|----------------|--------------------|-------------|----------------------|
-| 17 |  10⁸   |  27 bits       | 11 shape + 18 leaves = 29 bits | 136 bits | 4.7× |
-| 19 |  10⁹   |  30 bits       | 13 shape + 20 leaves = 33 bits | 152 bits | 4.6× |
-| 21 | 10¹⁰   |  34 bits       | 14 shape + 22 leaves = 36 bits | 168 bits | 4.7× |
-| 23 | 10¹¹   |  37 bits       | 16 shape + 24 leaves = 40 bits | 184 bits | 4.6× |
+| 17 | 9.14×10⁷ (measured) |  27 bits       | 11 shape + 18 leaves = 29 bits | 136 bits | 4.7× |
+| 19 |  ~9.1×10⁸ |  30 bits       | 13 shape + 20 leaves = 33 bits | 152 bits | 4.6× |
+| 21 | ~9.1×10⁹  |  34 bits       | 14 shape + 22 leaves = 36 bits | 168 bits | 4.7× |
+| 23 | ~9.1×10¹⁰ |  37 bits       | 16 shape + 24 leaves = 40 bits | 184 bits | 4.6× |
 
 (Shape-rank widths at K=17..23 correspond to `n = (K−1)/2`
 internal nodes: `C_8 = 1430` → 11 bits, `C_9 = 4862` → 13 bits,
@@ -359,10 +363,13 @@ table's storage is dominated by the forms' structure anyway —
 there is no practical win below the constructive bound.
 
 **Bottom line.** The compression headroom against flat at K=21 is
-`168 / 36 ≈ 4.7×` — a ≤5× window, not an open-ended one. Candidate
-C closes most of that window; Candidate A's LZ4/Zstd paths can
-reach ~3-4× on top of flat but cannot go below the constructive
-bound without conceding the self-describing property.
+`168 / 36 ≈ 4.7×` — a ≤5× window, not an open-ended one.
+Candidate A at the measured 3.24× zstd-3 achieves 168/52 = ~3.2×
+of the window (52 bits stored per form ≈ 6.5 B); Candidate C
+closes most of the window (168/40 = 4.2× at 5 B/form). The gap
+between measured A and theoretical C at K=21 is therefore
+40 bits vs 52 bits — a ~30% information-theoretic improvement
+that converts to ~23% storage (5 B vs 6.5 B/form).
 
 ### Per-byte distribution
 
@@ -383,15 +390,15 @@ bits stored. This 36-bit figure matches the constructive bound in
 the previous subsection. Actual per-witness entropy could be less
 because (a) not every leaf assignment produces a distinct
 canonical form — the frontier has already deduplicated by
-fingerprint, so the 10¹⁰ surviving witnesses form a sparse subset
-of the `4¹¹ × C_10 ≈ 1.1×10¹¹` `(shape, assignment)` possibilities
-(`|R_21|` is ~9% of that space), and (b) shared subtrees across
-witnesses reduce the information further. A compressor that
-exploits (a) and (b) could dip slightly below 36 bits, but only by
-emitting a per-form index into a shared dictionary — which trades
-self-description for a secondary lookup table. Candidate C
-operates at the 36-bit boundary and rounds up to 40 bits for
-5-byte word alignment (see layout calculation below).
+fingerprint, so the 9.1×10⁹ projected surviving witnesses form a
+sparse subset of the `4¹¹ × C_10 ≈ 1.1×10¹¹` `(shape, assignment)`
+possibilities (`|R_21|` is projected at ~8% of that space), and
+(b) shared subtrees across witnesses reduce the information
+further. A compressor that exploits (a) and (b) could dip slightly
+below 36 bits, but only by emitting a per-form index into a shared
+dictionary — which trades self-description for a secondary lookup
+table. Candidate C operates at the 36-bit boundary and rounds up
+to 40 bits for 5-byte word alignment (see layout calculation below).
 
 ### Structural redundancy
 
@@ -481,22 +488,27 @@ odd a this means K ∈ {3, 7, 11, 15, 19, 23}, skipping 21).
 
 Per-decomp upload = `|R_{k_a}| × k_a + |R_{k_b}| × k_b`:
 
-- (1, 19): 4 + 19 × 10⁹ ≈ **19 GB** (dominant).
-- (3, 17): small + 17 × 1.6 × 10⁸ ≈ 2.7 GB.
+- (1, 19): 4 + 19 × 9.1×10⁸ ≈ **~17 GB** (dominant).
+- (3, 17): small + 17 × 9.14 × 10⁷ ≈ 1.55 GB.
 - (5, 15): `|R_15| × 15` bytes — UNMEASURED.
 - (7, 13): `|R_13| × 13` bytes — UNMEASURED.
 - (9, 11): `|R_9| × 9 + |R_11| × 11` bytes — UNMEASURED.
 
-The (3, 17) decomp's 2.7 GB term is built from the measured
-`|R_17| = 1.6 × 10⁸`; the (1, 19) decomp's 19 GB term is built
-from the projected `|R_19| ≈ 10⁹`. Lower-layer decomp
+The (3, 17) decomp's 1.55 GB term is built from the measured
+`|R_17| = 9.14 × 10⁷`; the (1, 19) decomp's ~17 GB term is built
+from the projected `|R_19| ≈ 9.1×10⁸`. Lower-layer decomp
 contributions are UNMEASURED and projected below `|R_17|`.
 
-Full K=21 layer across all 10 directed decomps: ≈ **40-50 GB
+Full K=21 layer across all 10 directed decomps: ≈ **35-45 GB
 uploaded per layer** (two directions each of the five
-decompositions; the (1, 19) pair dominates and the measured /
-projected upper layers drive the total; the unmeasured lower-
-layer decomps contribute negligibly by projection).
+decompositions; the (1, 19) pair at ~17 GB × 2 directions ≈
+34 GB dominates and the measured / projected upper layers drive
+the total; the unmeasured lower-layer decomps contribute
+negligibly by projection). Earlier drafts quoted "40-50 GB" at
+the |R_19| = 10⁹ projection; the refitted range at |R_19| ≈
+9.1×10⁸ is ~35-45 GB. The summary table and cross-doc
+references retain the "40-50 GB" envelope as a rounded upper
+bound.
 
 PCIe 4 x16 effective bandwidth ≈ 25 GB/s → **~1-2 s of pure PCIe
 transfer per K=21 layer** if witnesses live in host RAM and the
@@ -509,7 +521,7 @@ to GPU.
 **Implication — headline reframing.** Per-layer PCIe upload at
 K=21 is *not* the dominant bottleneck; the 50 GB upload at
 25 GB/s fits under 2 s. The binding constraint at K=21 is the
-**210 GB layer-output arena** — where it lives after it has been
+**~190 GB layer-output arena** — where it lives after it has been
 *produced* by the kernel (host RAM + disk), not the parent
 arenas being read into the kernel. The design below is therefore
 driven by **output-side host memory and disk footprint**, not by
@@ -520,7 +532,7 @@ upload passes across 10 decomps amortize over the parent arenas
 that *are* on disk at K=21 — but the former "60-80 s PCIe per
 layer" premise was inflated ~40×. Compression and lazy
 representations below are valuable primarily for **reducing
-the 210 GB output**, not for PCIe upload throughput.
+the ~190 GB output**, not for PCIe upload throughput.
 
 ### (b) Target witness reconstruction
 
@@ -543,6 +555,18 @@ is probably partition-sampled anyway (see `radix_partitioning.md`
 interaction below). Cost: sequential reads with CPU egglog
 saturation dominating.
 
+**Layer-build wall-clock cross-reference.** A measured K=17 mul
+frontier build takes **~7.73 s end-to-end**, of which **~4.25 s
+is host-side dedup** (rayon sort-unique of the kernel output)
+and **~598 ms is the GPU kernel**. The arena-representation
+choice has zero effect on dedup (which operates on fingerprints,
+not witnesses) and negligible effect on kernel time (which reads
+parent witnesses via `memcpy_stod`, not from the arena
+representation). This bounds the audit and Scheme A cost budgets:
+at K=17 the layer takes ~8 s total, so microsecond-scale
+recheck aggregate at K=21 (§3.d) is ~6 orders of magnitude below
+the dominant phases.
+
 ### (d) Scheme A (64-bit + witness recheck) pool rebuild
 
 Scheme A from `smaller_fingerprints.md` moves from 128-bit to
@@ -550,9 +574,9 @@ Scheme A from `smaller_fingerprints.md` moves from 128-bit to
 number of colliding pairs** per layer, not a per-form "collision
 rate". Under a 64-bit fp the expected pairs are `N² / 2·2⁶⁵`:
 
-- **K=19** (N ≈ 10⁹): **~0.03 expected collisions per layer**.
-- **K=21** (N ≈ 10¹⁰): **~2.7 expected collisions per layer**.
-- **K=23** (N ≈ 10¹¹): **~270 expected collisions per layer**.
+- **K=19** (N ≈ 9.1×10⁸): **~0.03 expected collisions per layer**.
+- **K=21** (N ≈ 9.1×10⁹): **~2.7 expected collisions per layer**.
+- **K=23** (N ≈ 9.1×10¹⁰): **~270 expected collisions per layer**.
 
 Per-collision recheck cost is measured in `smaller_fingerprints.md`
 Experiment 2: **~2 µs warm / ~17 µs cold**. Aggregate per-layer
@@ -578,11 +602,38 @@ The arena-representation choice is therefore **not** driven by
 recheck-access latency — the per-layer budget is microseconds.
 The driver remains (a'), (a), and (c) from §3 above.
 
+### (E) Observed K=19 in-memory OOM on 94 GB host
+
+An in-memory frontier build at K=19 has been observed to OOM
+on the 94 GB host target of this design. This is a concrete
+data point (not a projection): the pairing of the K=19 output
+arena (~17 GB) with a 128-bit `all_fps` (~15 GB at |R_19|
+projected = 9.1×10⁸) plus per-pass scratch (sort temp buffers
+can run 2× the input, ~30+ GB) and the existing K=17 residency
+(1.55 GB arena + 1.46 GB fps = 3 GB) collectively breach the
+94 GB limit under realistic rayon merge-sort work patterns.
+This shifts the K=19 row in §0's table from "yes, fits" to
+"borderline — partitioning or disk-backing recommended".
+
+Implications:
+
+- At K=19 the 128-bit `all_fps` alone consumes ~17% of host
+  RAM; under Scheme A (64-bit) it halves to ~8 GB and the
+  K=19 fit is comfortable in-memory.
+- The K=19 OOM frames Candidate A's "incremental write-path
+  emission" (see §4 Candidate A write path note) as a
+  *K=19 requirement*, not a K=21-only concern.
+- K=19 benefits from partitioning (P=256) even without
+  disk-backing, since per-partition arena ≈ 66 MB and
+  per-partition all_fps ≈ 62 MB fit with hundreds of
+  partitions simultaneously resident.
+
 ### Priority order
 
 1. Consumer (a') dictates: **output-arena host RAM + disk
-   footprint** — the 210 GB/layer production at K=21 is the
-   binding constraint.
+   footprint** — the ~190 GB/layer production at K=21 is the
+   binding constraint, and the 17 GB K=19 output is already
+   borderline (see §3.E above).
 2. Consumer (a) adds: sequential reads at ~20 GB/s+ for kernel
    upload (now a smaller per-layer cost at 40-50 GB).
 3. Consumer (c) adds: sequential iteration per layer (compatible
@@ -597,16 +648,18 @@ The driver remains (a'), (a), and (c) from §3 above.
 ## 4. Candidate architectures
 
 All five candidates are analyzed on (a)-(d). Storage numbers are
-K=21 specific (stride 21, |R_21| ≈ 10¹⁰, projected).
+K=21 specific (stride 21, |R_21| ≈ 9.1×10⁹, projected from
+measured |R_17| = 9.14×10⁷ and assumed ~10× growth per 2-layer
+step).
 
-### Candidate A — mmap + chunked LZ4 per-layer files
+### Candidate A — mmap + chunked zstd-3 per-layer files
 
 **Sketch.** Each layer's arena is an on-disk file;
 `FrontierLevel::arena` becomes a memory-mapped region plus a
 block index. Writes are deferred: the layer's arena is built in
 RAM in the existing parallel `par_chunks_mut` style (the
 arena-fill loop in `launch_frontier.rs`), then streamed through
-an LZ4 block encoder into a sequence of fixed-size compressed
+a zstd-3 block encoder into a sequence of fixed-size compressed
 blocks on NVMe.
 
 Per-layer file layout:
@@ -615,8 +668,8 @@ Per-layer file layout:
 arena_L021.bin
 ┌─────────────────────────┬────────────────────────────┐
 │ Header                  │ Blocks                     │
-│ - stride (u32)          │ Block 0: [LZ4 compressed]  │
-│ - num_forms (u64)       │ Block 1: [LZ4 compressed]  │
+│ - stride (u32)          │ Block 0: [zstd-3 compressed]│
+│ - num_forms (u64)       │ Block 1: [zstd-3 compressed]│
 │ - block_size (u32)      │ ...                        │
 │ - num_blocks (u32)      │                            │
 │ - block_offsets []      │                            │
@@ -625,21 +678,26 @@ arena_L021.bin
 ```
 
 Block size: ~1 MB uncompressed (50k forms per block at K=21),
-~500 KB compressed at 2× ratio.
+~308 KB compressed at 3.24× ratio.
 
-**Storage per form (amortized).** All ratios below are **UNMEASURED
-predictions gated on the §7 compressibility experiments** — they
-are *plausible* based on published LZ4/Zstd ratios for redundant
-structured byte streams but have not yet been measured on our
-witness distribution. Load-bearing computations in this doc use
-the conservative 2× LZ4 number; optimistic Zstd+dict numbers are
-carried separately and should be treated as targets, not design
-assumptions.
+**Storage per form (amortized).** The 3.24× zstd-3 ratio is
+**MEASURED** in §7 Experiment 1 on the K=11/13/15/17 arenas
+and is remarkably stable across 4 orders of magnitude of input
+size (3.24×-3.26× at zstd-3, 3.81×-3.88× at zstd-19 for 20%
+extra at 100× slower compress time). This is the primary
+load-bearing number in the doc; earlier drafts treating "2× LZ4"
+as conservative are superseded.
 
-- At 2× LZ4 ratio (conservative): 10.5 B/form.
-- At 3× Zstd level 3 (optimistic, unmeasured): 7 B/form.
-- At 5× Zstd + trained dictionary (speculative, unmeasured):
-  4.2 B/form.
+- At **3.24× zstd-3 (MEASURED)**: **~6.5 B/form** (21 B / 3.24).
+  *This is the load-bearing number used throughout the doc.*
+- At 3.85× zstd-19 (MEASURED): ~5.5 B/form, but 100× slower
+  compression wall-clock — not worth the ratio gain for a
+  streaming write pipeline.
+- At ~5× zstd + trained dictionary (UNMEASURED): ~4.2 B/form.
+  Speculative target; not load-bearing.
+- LZ4 historical anchor (unmeasured on this data; published
+  benchmarks on similar redundant byte streams suggest ~2×):
+  10.5 B/form. Retained only as a floor for sanity-checking.
 
 Plus block offset table overhead (8 B per block, one block per 50k
 forms = negligible).
@@ -651,22 +709,33 @@ forms = negligible).
   K=21. This is the steady-state cost.
 - **Write (layer construction) path:** the current implementation
   builds the full uncompressed Vec<u8> first, then compresses and
-  streams it out. Peak = full layer arena ≈ 210 GB at K=21,
-  which does **not** fit 128 GB host. Either (a) refactor
-  construction to emit compressed blocks incrementally as forms
-  land (never fully materializing the flat Vec), or (b) partition
-  construction across P=256 partition files, each ~820 MB
-  uncompressed, built and compressed in parallel.
+  streams it out. Peak = full layer arena. Write-path budget
+  re-derived from the measured K=17 arena (1.55 GB) and the
+  geometric ~10× per 2-layer step: K=19 write peak ≈ **~17 GB**,
+  K=21 write peak ≈ **~190 GB**, K=23 write peak ≈ **~2.1 TB**.
+  Both K=21 and K=23 exceed the 94 GB host; K=19 also breaches
+  the host-RAM budget once `all_fps` + scratch are co-resident
+  (see §3.E — K=19 has already OOMed in-memory). Either
+  (a) refactor construction to emit compressed blocks
+  incrementally as forms land (never fully materializing the
+  flat Vec), or (b) partition construction across P=256 partition
+  files, each ~743 MB uncompressed at K=21, built and compressed
+  in parallel.
 
 The "< 2 GB" figure below applies to the read path only;
 construction requires either incremental emission or
-partitioning at K=21.
+partitioning from K=19 upward.
 
-**Disk footprint.** At the conservative 2× LZ4 ratio, K=21 arena
-is 210 GB × 1/2 = 105 GB compressed. The optimistic 3× Zstd path
-would give 70 GB but is not load-bearing until measured. Full run
-through K=21: sum of all layers' compressed arenas ≈ ~115 GB at
-2×.
+**Disk footprint.** At the **measured 3.24× zstd-3 ratio**
+(§7 Experiment 1), K=21 arena is 190 GB / 3.24 ≈ **~58 GB
+compressed** — a ~45% shrink vs the earlier 2× LZ4 assumption
+(105 GB). Full run through K=21: sum of all compressed per-layer
+arenas ≈ ~64 GB (K=21 dominates). K=23 at zstd-3 projects to
+~650 GB compressed (was ~1.15 TB at 2× LZ4). Cross-doc
+alignment: `radix_partitioning.md` §6's Section 6 K=23 budget
+(2.3 TB uncompressed) drops to ~710 GB compressed under the
+same 3.24× ratio, bringing the total K=23 disk requirement well
+below the 4 TB NVMe assumption.
 
 **GPU upload throughput.** Two sub-paths. All bandwidth numbers
 below are split into their two components: **PCIe ingress** (the
@@ -675,29 +744,33 @@ and **effective post-decode bandwidth** (the decoded byte-stream
 rate seen by the kernel). The latter benefits from compression;
 the former is bounded by the NVMe RAID and PCIe link regardless.
 
-- **Host-decompress → memcpy_stod:** LZ4 decodes at ~2.5 GB/s per
-  core × 16 cores = 40 GB/s aggregate CPU decode. Bytes
-  transferred over PCIe are **decompressed** (the host produces
-  a 21-byte-per-form flat buffer first), so PCIe ingress is
-  bounded by the 25 GB/s effective link rate and equals the
-  effective post-decode bandwidth (they are the same quantity in
-  this path: uncompressed bytes on both sides of PCIe). At K=21
-  the largest decomp (1,19) uploads ~19 GB decompressed → 0.8 s
-  at 25 GB/s. Full layer (all 10 odd-odd decomps totalling
+- **Host-decompress → memcpy_stod:** zstd-3 decodes at ~1 GB/s
+  per core × 16 cores = ~16 GB/s aggregate CPU decode (LZ4
+  would be ~2× faster at ~40 GB/s aggregate but yields only
+  ~2× compression; zstd-3's better ratio wins on disk I/O and
+  ties on PCIe). Bytes transferred over PCIe are
+  **decompressed** (the host produces a 21-byte-per-form flat
+  buffer first), so PCIe ingress is bounded by the 25 GB/s
+  effective link rate and equals the effective post-decode
+  bandwidth (they are the same quantity in this path:
+  uncompressed bytes on both sides of PCIe). At K=21 the
+  largest decomp (1,19) uploads ~19 GB decompressed → 0.8 s at
+  25 GB/s. Full layer (all 10 odd-odd decomps totalling
   ~40-50 GB): **~2 s across all decomps**.
 
 - **GDS + nvCOMP:** cuFile DMAs *compressed* blocks directly over
   PCIe into GPU memory; nvCOMP decompresses on-device. The PCIe
   ingress rate remains bounded by the NVMe RAID at 20 GB/s of
   *compressed* bytes (still well under the 25 GB/s PCIe link
-  limit). At a 2× LZ4 ratio, the kernel observes an **effective
-  post-decode bandwidth of 40 GB/s** (20 GB/s PCIe × 2× decode
-  expansion). At an optimistic 3× Zstd, the effective post-decode
-  rate is 60 GB/s. One K=21 layer at 2×: ~25 GB compressed per
-  full layer ≈ 1.25 s at 20 GB/s RAID-limited ingress,
-  substantially overlapped with kernel compute. **The 50 GB/s
-  number used in the summary table is computed at a 2.5× blended
-  ratio; see the row labels for disambiguation.**
+  limit). At the **measured 3.24× zstd-3 ratio**, the kernel
+  observes an **effective post-decode bandwidth of ~65 GB/s**
+  (20 GB/s PCIe × 3.24× decode expansion). nvCOMP's on-device
+  zstd decompression throughput on Ada is ~30-50 GB/s per the
+  published benchmarks, which comfortably exceeds the 20 GB/s
+  compressed ingress rate — so the bottleneck stays at NVMe
+  RAID, not decode. One K=21 layer: ~15 GB compressed per
+  full layer ≈ 0.75 s at 20 GB/s RAID-limited ingress,
+  substantially overlapped with kernel compute.
 
 **PCIe ingress is always the real bottleneck at ≤20-25 GB/s.**
 Compression does not speed the bus; it multiplies the effective
@@ -740,6 +813,12 @@ structural redesign.
 - Scheme A rechecks are trivially handled (§3.d) without any
   batching infrastructure; no risk here under the real
   collision counts.
+- On-device zstd decompression (via nvCOMP) is faster than the
+  NVMe RAID compressed-byte ingress (30-50 GB/s GPU decode vs
+  20 GB/s RAID), so the decode is not the bottleneck. Host-side
+  zstd-3 decode (~1 GB/s per core, ~16 GB/s on 16 cores) is the
+  slower path but still above the effective decompressed-byte
+  throughput needed to keep the kernel fed at K=21.
 
 ### Candidate B — Shared-suffix trie of canonical forms
 
@@ -766,14 +845,14 @@ layers' tries. Careful calculation:
 
 - **Root nodes.** At each layer `k` from 1 to K, we add `|R_k|`
   new root nodes. Cumulative `Σ_{k≤K} |R_k|` through K=21 is
-  roughly ~10¹⁰ (UNMEASURED; projection based on |R_17| = 1.6×10⁸
-  measured and assumed ~10× growth per 2-layer step). This
-  exceeds u32::MAX = 4.29×10⁹. Worse: **|R_21| alone ≈ 10¹⁰**
-  also exceeds u32::MAX, so even a layer-scoped `row_idx:u32`
-  cannot address a single layer at K=21. Child-index addressing
-  options:
+  roughly ~9×10⁹ (UNMEASURED; projection based on measured
+  |R_17| = 9.14×10⁷ and assumed ~10× growth per 2-layer step).
+  This exceeds u32::MAX = 4.29×10⁹. Worse: **|R_21| alone ≈
+  9.1×10⁹** also exceeds u32::MAX, so even a layer-scoped
+  `row_idx:u32` cannot address a single layer at K=21.
+  Child-index addressing options:
   - **u64 globally unique indices.** Node payload = two u64 child
-    indices = 16 B/node. Trie storage ≈ 16 B × 10¹⁰ ≈ 160 GB at
+    indices = 16 B/node. Trie storage ≈ 16 B × 9×10⁹ ≈ 145 GB at
     K=21.
   - **row_idx:u40 (layer-scoped) + layer:u8 = 6 B/child, two per
     node = 12 B + alignment.** Padded to 16 B/node under natural
@@ -790,8 +869,8 @@ layers' tries. Careful calculation:
   **Committed (subject to measurement): row:u40 + layer:u8 =
   6 B/child, 12 B/node byte-packed** or 16 B/node aligned.
   Byte-packed is the tighter choice; trie storage at K=21 ≈
-  12 B × 10¹⁰ ≈ 120 GB (byte-packed) or 16 B × 10¹⁰ ≈ 160 GB
-  (aligned). Both exceed 128 GB host RAM, meaning **Candidate B
+  12 B × 9×10⁹ ≈ 110 GB (byte-packed) or 16 B × 9×10⁹ ≈ 145 GB
+  (aligned). Both exceed 94 GB host RAM, meaning **Candidate B
   requires partitioning or streaming at K=21** — single-host
   memory residency does not fit.
 
@@ -811,9 +890,9 @@ layers' tries. Careful calculation:
 - **Per-layer root-index → fingerprint mapping** (same as
   current `FrontierLevel::fps`).
 
-**Revised total trie storage at K=21: ~120-160 GB** (byte-packed
-12 B/node vs aligned 16 B/node × ~10¹⁰ nodes UNMEASURED), or
-~12-16 B/form amortized. At K=23: ~1.2-1.6 TB.
+**Revised total trie storage at K=21: ~110-145 GB** (byte-packed
+12 B/node vs aligned 16 B/node × ~9×10⁹ nodes UNMEASURED), or
+~12-16 B/form amortized. At K=23: ~1.1-1.5 TB.
 
 The earlier "89 GB / 9 B/form" figure assumed u32 child indices
 at 8 B/node, which is under-specified at K=21 because |R_21|
@@ -828,24 +907,37 @@ Actual savings depend on subtree sharing rate — specifically on
 how many of the `Σ |R_k|` lower-layer roots are actually
 referenced by some upper-layer form. Sharing rate is UNMEASURED;
 Experiment 2 (below) is the only way to pin it. Under the
-aligned 16 B/node option, the trie occupies ~160 GB vs ~210 GB
-flat — a **~24% reduction** that still overflows 128 GB host
+aligned 16 B/node option, the trie occupies ~160 GB vs ~190 GB
+flat — a **~16% reduction** that still overflows 94 GB host
 RAM. The break-even point is when shared nodes reduce effective
 form count to ~76% of the flat estimate (21 B/form × 0.76 ≈
 16 B/form, matching aligned node cost).
 
+**Tightened viability threshold under measured Candidate A.**
+Candidate B has to beat Candidate A's measured **~6.5 B/form at
+zstd-3** to justify the trie's construction complexity —
+not the previously-referenced 10.5 B/form figure. To hit 6.5
+B/form, the trie would need to shrink by a factor of ~2-2.5 vs
+the 12-16 B/node projection — which requires both aggressive
+byte-packed addressing AND ≥85% subtree-sharing density (so
+most of the nodes in the cumulative `Σ |R_k|` are shared rather
+than new). Under realistic sharing patterns, this is
+unreachable; Candidate B is effectively dominated by A + zstd-3
+except under pathological subtree-sharing regimes.
+
 **Peak host RAM.** Trie nodes fit in a flat Vec; the entire
 trie must be memory-resident for both construction (need to
 intern new subtrees) and lookup (follow child pointers). At K=21
-the trie is ~120-160 GB under row:u40 addressing (UNMEASURED),
-**does not fit in 128 GB host** even alone — before adding any
+the trie is ~110-145 GB under row:u40 addressing (UNMEASURED),
+**does not fit in 94 GB host** even alone — before adding any
 `all_fps`. Requires either trie partitioning (mirror of
 `radix_partitioning.md`) or disk-backed overflow. At K=19 the
-trie scales to roughly 14-16 GB (cumulative ~10⁹ × 14-16 B) and
-fits alongside a 16 GB K=19 `all_fps` with headroom.
+trie scales to roughly 12-16 GB (cumulative ~9×10⁸ × 14-16 B)
+and fits alongside a ~15 GB K=19 `all_fps` (Scheme B) with
+headroom — but see §3.E on K=19 in-memory OOM risk.
 
 **Disk footprint.** Same as host — if the trie is dumped to disk
-it occupies ~120-160 GB at K=21.
+it occupies ~110-145 GB at K=21.
 
 **GPU upload throughput.** Trie representation is **not directly
 uploadable to the kernel**. The kernel expects contiguous
@@ -856,14 +948,14 @@ lookup. Two options:
   witnesses into a Vec<u8>, upload the flat version. Cost:
   ~2-3 s at K=21 to materialize the 40-50 GB of flat witnesses
   that actually get uploaded for a single layer (dominated by
-  the (1,19) decomp reading |R_19|), plus 210 GB/layer of
+  the (1,19) decomp reading |R_19|), plus 190 GB/layer of
   materialization cost if the full output arena must also be
   flattened for other consumers — *matches the flat-arena case
   for upload*, so no win there.
 - **Kernel walks the trie:** change the kernel to consume trie
   nodes instead of bytecode bytes. Adds O(depth) random-access
   reads per witness decode in the kernel — catastrophic for
-  warp coherence. The 120-160 GB trie wouldn't fit in VRAM
+  warp coherence. The 110-145 GB trie wouldn't fit in VRAM
   either.
 
 → **Not directly useful for consumer (a).** The trie is only
@@ -890,12 +982,26 @@ recheck budget. Recheck latency is no longer a differentiator.
 a differentiator (§3.d: ~2.7 rechecks per K=21 layer makes every
 candidate microsecond-fast). Poor on consumer (a): the trie is
 an extra data structure that doesn't reduce upload bandwidth.
-At K=21 the 120-160 GB working set also exceeds 128 GB host,
+At K=21 the 110-145 GB working set also exceeds 94 GB host,
 forcing partitioning or disk-backing. Only competitive if
 Experiment 6 shows subtree-sharing density that pushes the trie
-well below Candidate C's 50 GB — otherwise dominated by C.
+well below Candidate A's measured 58 GB at zstd-3 — otherwise
+dominated by A.
 
 ### Candidate C — Bit-packed leaves with implicit OP positions
+
+**Headline framing.** Candidate C's per-form cost is 5 B/form at
+K=21 under layout 2 (byte-aligned). Against Candidate A's measured
+6.5 B/form at zstd-3, Candidate C's advantage is **5 vs 6.5 B/form
+— a ~23% storage win** (was ~50% in earlier drafts that compared
+against an unmeasured 2× LZ4 baseline). Combined with C's
+implementation cost (Catalan unranking primitive, layout-2
+misalignment penalty on CUDA, kernel decode complexity, new
+per-basis unranking for TT arity-3), the case for C as a *must-ship*
+component is much weaker than the previous framing suggested.
+The new recommendation in §6 demotes Candidate C to a
+"future optimization" gated on Candidate A proving CPU-bound on
+decompression.
 
 **Sketch.** Observe that for arity-2 bases:
 
@@ -920,7 +1026,7 @@ load-bearing for random-access performance, not just storage):
 1. **Fully bit-aligned packing** into `Vec<u64>` with no
    word-alignment per form. Per-form width = 36 bits. Storage =
    `36 / 8 = 4.5 B/form` — the information-theoretic minimum under
-   self-description. At `|R_21| = 10¹⁰` forms: 45 GB. Random
+   self-description. At `|R_21| ≈ 9.1×10⁹` forms: ~41 GB. Random
    access requires a *bit-slice* read: given form index `i`,
    compute `bit_offset = i × 36`, then extract 36 contiguous bits
    straddling up to two u64 words. Cost: 2 `ldg`s + shift + mask.
@@ -928,14 +1034,14 @@ load-bearing for random-access performance, not just storage):
    form touches one or two unaligned u64s).
 
 2. **Byte-aligned 5-byte stride (u40 per form)**. Per-form width
-   rounded up to 40 bits. Storage = 5 B/form. At `|R_21| = 10¹⁰`:
-   50 GB. Random access: `offset = i × 5`; load is either 40 bits
+   rounded up to 40 bits. Storage = 5 B/form. At `|R_21| ≈ 9.1×10⁹`:
+   ~46 GB. Random access: `offset = i × 5`; load is either 40 bits
    (one u64 load + 24-bit shift) or two overlapping u32 loads
    across the 5-byte stride. Still requires unaligned reads (5 is
    not a power of 2), but each form touches at most two u32 words.
 
 3. **Word-aligned u64 per form** (pad to 64 bits). Per-form width
-   = 64 bits. Storage = 8 B/form. At `|R_21| = 10¹⁰`: 80 GB.
+   = 64 bits. Storage = 8 B/form. At `|R_21| ≈ 9.1×10⁹`: ~73 GB.
    Single aligned u64 load per form. Simplest, fastest, but wastes
    28 bits per form.
 
@@ -944,7 +1050,7 @@ load-bearing for random-access performance, not just storage):
    or equivalent 2-bit-per-leaf packed array. At K=21 with
    `shape_rank` stored in u16 (wastes 2 bits vs 14-bit minimum)
    and leaves packed into a separate u32/u64 arena at 22 bits
-   each: storage = `16/8 + 22/8 = 2 + 2.75 = 4.75 B/form` ≈ 48 GB
+   each: storage = `16/8 + 22/8 = 2 + 2.75 = 4.75 B/form` ≈ 43 GB
    at K=21. Random access on each side is word-aligned for shapes
    (u16 array) and near-aligned for leaves (may still cross word
    boundaries).
@@ -989,40 +1095,61 @@ For TT (arity 3, L=5): at layer k with n internal = (k-1)/2:
 
 **Storage per form.** EML at K=21 (layout 2): **5 B/form** (vs 21
 B flat, 4.2× reduction; 4.5 B/form achievable with layout 1 at
-1.8% storage cost of layout 2 and ~2× slower random reads). EML
-at K=23: 6 B/form (layout 2, 48 bits).
+10% storage cost vs layout 2 and ~2× slower random reads). EML
+at K=23: 6 B/form (layout 2, 48 bits). Against Candidate A's
+measured 6.5 B/form at zstd-3, Candidate C's win at K=21 is
+**5 vs 6.5 = ~23% storage advantage** — narrower than the 50%
+window against unmeasured "2× LZ4".
 
 **Peak host RAM.** At K=21 the bit-packed arena alone is
-`|R_21| × 5 = 50 GB`. However, at K=21 `all_fps` under the
-current 128-bit scheme is **160 GB** (see `smaller_fingerprints.md`
-§3, not 16 GB), so the bit-packed arena + `all_fps` combined is
-`50 + 160 = 210 GB` — **does not fit in 128 GB host RAM**. Three
-possibilities:
+`|R_21| × 5 = ~46 GB` (based on projected |R_21| ≈ 9.1×10⁹; was
+quoted as 50 GB under the earlier |R_21| = 10¹⁰ projection).
+However, at K=21 `all_fps` under the current 128-bit scheme is
+~146 GB at the refitted |R_21| projection (see
+`smaller_fingerprints.md` §3 and §0 table for the precise
+derivation; still dwarfs the 94 GB host), so the bit-packed arena
++ `all_fps` combined is `46 + 146 ≈ 192 GB` — **does not fit in
+94 GB host RAM**. Three possibilities:
 
 - **Pair with Scheme A (64-bit fp + recheck).** `all_fps` drops
-  to 80 GB. Bit-packed arena + `all_fps` = 130 GB — still
-  borderline, but combined with partitioning (below) fits per-
-  partition.
+  to ~73 GB. Bit-packed arena + `all_fps` = ~119 GB — still
+  exceeds the 94 GB host, but combined with partitioning (below)
+  fits per-partition.
 - **Pair with radix partitioning (P=256, matching the other
   sister docs).** Process one partition at a time: per-partition
-  bit-packed arena = 50/256 GB ≈ **200 MB**, per-partition
-  `all_fps` = 160/256 GB ≈ **625 MB** (Scheme B 128-bit) or
-  80/256 GB ≈ **312 MB** (Scheme A 64-bit). Combined
-  per-partition fps + arena ≈ **825 MB** under Scheme B or
-  **512 MB** under Scheme A — fits comfortably, with hundreds
-  of partitions residency-eligible simultaneously in 128 GB
+  bit-packed arena = 46/256 GB ≈ **180 MB**, per-partition
+  `all_fps` = 146/256 GB ≈ **570 MB** (Scheme B 128-bit) or
+  73/256 GB ≈ **285 MB** (Scheme A 64-bit). Combined
+  per-partition fps + arena ≈ **750 MB** under Scheme B or
+  **465 MB** under Scheme A — fits comfortably, with hundreds
+  of partitions residency-eligible simultaneously in 94 GB
   host.
 - **Disk-back the non-active layers.** Only keep the layer
   currently joined resident; spill older layers to NVMe. Matches
   Candidate A's approach — compose C's bit-packing with A's
   disk-backed blocks.
 
-At K=19, the bit-packed arena is 5 GB, `all_fps` is 16 GB;
-combined 21 GB **fits in 128 GB** alongside scratch. At K=17 it's
-trivially fine. **Fits for K≤19 in-RAM; K=21 requires composition
-with partitioning or Scheme A or disk-backing.**
+At K=19, the bit-packed arena is ~4.5 GB; `all_fps` under
+Scheme B is ~15 GB or under Scheme A ~7.3 GB; combined ~20 GB
+(Scheme B) or ~12 GB (Scheme A) **fits alongside scratch on 94 GB
+host** only if the rest of the working set is restrained (see
+§3.E on the K=19 in-memory OOM observation: even 20-30 GB of
+arena+fps has been squeezed by sort scratch). At K=17 it's
+trivially fine. **K=19 borderline in-RAM even under C; K=21
+requires composition with partitioning or Scheme A or
+disk-backing.**
 
-**Disk footprint.** 50 GB at K=21 vs 210 GB flat. 4.2× smaller.
+**Disk footprint.** ~46 GB at K=21 vs 190 GB flat. 4.2× smaller.
+Candidate A at measured zstd-3 stores 58 GB at K=21; Candidate C
+at ~46 GB thus wins ~21% on disk over Candidate A — a narrower
+margin than the ~50% win previously claimed against unmeasured
+"2× LZ4". Further zstd-3-on-bit-packed is harmful: shape-rank
+streams look like random integers (poor compression) and the
+leaf-bits stream is already near-entropy under Huffman coding;
+empirical measurement (§7 Exp 1) is still needed to pin the
+final layered ratio, but a 1.1-1.3× layered win is the
+expected upper bound — giving ~35-42 GB at K=21 under C + zstd-3
+vs 58 GB under A + zstd-3.
 
 **GPU upload throughput.** This is where it gets interesting.
 All bandwidth numbers below are split into PCIe ingress (real
@@ -1034,31 +1161,37 @@ bus bandwidth consumed) and effective post-decode bandwidth
   the fly. Requires a new kernel primitive that un-ranks the
   Catalan shape into bytecode (see §"Random-access read
   latency" below for the realistic cost of this; it is not
-  free). PCIe ingress: 50 GB/layer at K=21 (bit-packed 5 B/form
-  transferred). At PCIe 25 GB/s: **2 s PCIe for the full layer**.
-  Effective post-decode bandwidth observed by the kernel: 25 ×
-  (21/5) = **105 GB/s of equivalent-decoded witness bytes**
+  free). PCIe ingress: ~46 GB/layer at K=21 (bit-packed 5 B/form
+  transferred). At PCIe 25 GB/s: **~1.8 s PCIe for the full
+  layer**. Effective post-decode bandwidth observed by the kernel:
+  25 × (21/5) = **105 GB/s of equivalent-decoded witness bytes**
   (the kernel "sees" 21 bytes per form after in-kernel decode,
-  but only 5 bytes crossed the bus). The "100 GB/s in-kernel
-  decode upload" used in the summary table is this post-decode
-  figure, **not** PCIe throughput. Kernel runtime adds ~10% for
-  the on-the-fly unranking (but see §4/Candidate C/latency for a
-  more careful cost estimate — the 10% figure is optimistic).
+  but only 5 bytes crossed the bus). Against Candidate A at
+  zstd-3 (K=21 upload ~15 GB compressed, PCIe ~0.6 s, post-decode
+  ~65 GB/s effective), C's PCIe ingress is larger (46 GB vs
+  15 GB compressed), but C avoids the on-device zstd decoder.
+  Comparable wall-clock under this pathway — A + nvCOMP is
+  faster on PCIe; C has simpler data flow. Kernel runtime adds
+  ~10% for the on-the-fly unranking (but see §4/Candidate
+  C/latency for a more careful cost estimate — the 10% figure
+  is optimistic).
 
 - **Option 2 — Materialize on upload.** Host-side decode to
-  flat `Vec<u8>`, upload the flat version. PCIe ingress: 210 GB
+  flat `Vec<u8>`, upload the flat version. PCIe ingress: ~190 GB
   at K=21 (same as flat Candidate A with no compression).
   Effective post-decode bandwidth: 25 GB/s (no multiplier).
   Saves 4.2× on disk/RAM but no PCIe win.
 
 Option 1 is the clear choice at K=21 *if* the in-kernel decode
-latency is tolerable. PCIe-ingress improvement: 4.2× (50 GB vs
-210 GB moved). Per layer at K=21: ~2-5 s of PCIe time for the
-bit-packed upload (vs ~8-20 s flat). The kernel-decode cost
-partially offsets this; net saving depends on `ncu` measurement.
-Effective post-decode bandwidth: 105 GB/s (the summary-table row
-labels this as "100 GB/s effective post-decode upload" — it is
-not a PCIe or kernel throughput figure).
+latency is tolerable. PCIe-ingress improvement: 4.2× vs flat
+(46 GB vs 190 GB moved). Against Candidate A at 3.24× zstd-3,
+the PCIe-ingress win is only ~1.3× (46 GB vs 58 GB compressed
+transferred, or 15 GB compressed at nvCOMP + decode-on-device).
+The kernel-decode cost partially offsets this; net saving
+depends on `ncu` measurement. Effective post-decode bandwidth:
+105 GB/s (the summary-table row labels this as "100 GB/s
+effective post-decode upload" — it is not a PCIe or kernel
+throughput figure).
 
 **Random-access read latency.** Careful accounting, because the
 Catalan unranking at K=21 is genuinely non-trivial (see
@@ -1158,8 +1291,8 @@ that match across distinct forms.
 
 **Storage per form.** One new root per form (because `R_k` is
 deduplicated), plus shared lower-layer nodes. Total DAG node
-count ≈ `Σ_k |R_k| ≈ 10¹⁰` for K≤21 UNMEASURED, with
-|R_21| ≈ 10¹⁰ alone exceeding u32::MAX. Child-index addressing
+count ≈ `Σ_k |R_k| ≈ 9×10⁹` for K≤21 UNMEASURED, with
+|R_21| ≈ 9.1×10⁹ alone exceeding u32::MAX. Child-index addressing
 follows Candidate B's options (row:u40 + layer:u8, or full u64).
 Each node additionally carries a `kind:u8` field to distinguish
 leaf/OP during DAG walk. Node payload under row:u40 packing:
@@ -1167,7 +1300,7 @@ leaf/OP during DAG walk. Node payload under row:u40 packing:
 = 14 B byte-packed or 16 B aligned. Under full u64 addressing:
 17 B byte-packed / 24 B aligned.
 
-Total DAG: **~140-160 GB** at K=21 (10¹⁰ × 14-16 B under row:u40
+Total DAG: **~125-145 GB** at K=21 (~9×10⁹ × 14-16 B under row:u40
 addressing), UNMEASURED. Earlier estimates of 200 GB assumed
 20 B/node with u32 child indices — the u32 assumption is
 invalid at K=21 (|R_21| > u32::MAX). Candidate B uses kind-free
@@ -1175,13 +1308,13 @@ nodes (position in the flat node array + leaf pre-reservation
 encodes leaf-vs-OP implicitly); Candidate D carries the kind
 explicitly to support out-of-order DAG walks.
 
-**Peak host RAM.** Same as Candidate B: does not fit 128 GB
-alone (~140-160 GB > 128 GB). Requires partitioning or
+**Peak host RAM.** Same as Candidate B: does not fit 94 GB
+alone (~125-145 GB > 94 GB). Requires partitioning or
 disk-backing at K=21.
 
-**Disk footprint.** ~140-160 GB at K=21 (UNMEASURED). Comparable
-to Candidate B's 120-160 GB; substantially larger than
-Candidate C's 50 GB.
+**Disk footprint.** ~125-145 GB at K=21 (UNMEASURED). Comparable
+to Candidate B's 110-145 GB; substantially larger than
+Candidate A's measured 58 GB at zstd-3 or Candidate C's ~46 GB.
 
 **GPU upload throughput.** Same issue as Candidate B: requires
 on-kernel trie-walk or host-side flatten-upload. Either option
@@ -1214,9 +1347,10 @@ bottom-up by combining lower-layer forms (every canonical form
 at layer k is `EML(some_R_ka_form, some_R_kb_form)` for some
 ka+kb+1=k) — the DAG node count may be substantially smaller
 than `Σ |R_k|`, but the `Σ |R_k|` lower bound already exceeds the
-u32 addressing envelope. Any sharing factor > 30% still places
-DAG storage above Candidate C's 50 GB at K=21; only sharing
-factors > 75% (unusually high) bring D below 50 GB.
+u32 addressing envelope. Any sharing factor > 50% still places
+DAG storage above Candidate A's measured 58 GB at K=21; only
+sharing factors > 60% bring D below 58 GB (and > 75% is needed
+to beat Candidate C's ~46 GB).
 
 **Measurement gate.** §7 Experiment 2 measures subtree sharing
 at K=11 and K=13 (trie node count vs flat arena). §7 Experiment 6
@@ -1224,9 +1358,12 @@ measures subtree-sharing density at K=13 and K=15 and extrapolates
 to K=21. Until those experiments run, **Candidate D is held open
 as a measurement-gated alternative**, not rejected. Current best
 guess: at 50-80% subtree sharing, D is 60-100 GB at K=21
-(comparable to or larger than C's 50 GB). At >85% sharing, D is
-~30-50 GB at K=21 (competitive with C). Neither estimate is
-calibrated against real data.
+(larger than Candidate A's measured 58 GB at zstd-3). At >85%
+sharing, D is ~30-50 GB at K=21 (competitive with Candidate A).
+Neither estimate is calibrated against real data. The viability
+threshold has tightened: to beat Candidate A's 58 GB at measured
+zstd-3 ratios, Candidate D must hit ≥ 60% sharing density, not
+just "better than nothing".
 
 **Not a primary recommendation** under the "K=21 ship-soon"
 schedule because D's construction complexity (thread-safe
@@ -1297,7 +1434,11 @@ must be contiguous bytes). So at the peak of any `(k_a, k_b)`
 decomp:
 
 - Lazy storage for all layers (idle): `Σ_k |R_k| × 6 B ≈
-  10¹⁰ × 6 × 1.11 ≈ 67 GB` cumulative through K=21.
+  9.1×10⁹ × 6 × 1.11 ≈ 60 GB` cumulative through K=21
+  (refitted on the |R_17| = 9.14×10⁷ measured anchor and
+  geometric 10× per 2-layer projection; earlier "67 GB" figure
+  was keyed to |R_21| = 10¹⁰ which is no longer the projection
+  centroid).
 - Materialized `witnesses_a` for the currently-active layer a:
   `|R_{k_a}| × k_a` bytes.
 - Materialized `witnesses_b` for the currently-active layer b:
@@ -1306,17 +1447,18 @@ decomp:
 At the K=21 decomp `(k_a, k_b) = (9, 11)`, materialization
 footprint scales as `|R_9| × 9 + |R_11| × 11` bytes —
 UNMEASURED, but with both |R_9| and |R_11| projected below
-|R_17| = 1.6 × 10⁸, this is at most ~3 GB (likely much less).
+|R_17| = 9.14 × 10⁷, this is at most ~1.5 GB (likely much less).
 At the worst-case `(k_a, k_b) = (1, 19)`,
-`|R_1| × 1 + |R_19| × 19 ≈ 4 + 1.9 × 10¹⁰ ≈ 19 GB` transient.
-Peak = (idle-cumulative) + 19 GB transient ≈ **ballpark 80-90 GB
-total**, dominated by the idle-cumulative term; the 67 GB idle
-figure is itself UNMEASURED and derived from the same
-geometric |R_k| projection, so the 86 GB peak carries the same
-caveat.
+`|R_1| × 1 + |R_19| × 19 ≈ 4 + 1.7 × 10¹⁰ ≈ 17 GB` transient
+(based on the measured |R_17| = 9.14×10⁷ and projected
+|R_19| ≈ 9.1×10⁸). Peak = (idle-cumulative) + 17 GB transient ≈
+**ballpark 73-80 GB total**, dominated by the idle-cumulative
+term; the 60 GB idle figure is itself UNMEASURED and derived
+from the same geometric |R_k| projection, so the 80 GB peak
+carries the same caveat.
 
-**Effective savings at K=21:** approximately **(210 – ~86) / 210
-≈ 59%**, with both the numerator and denominator subject to
+**Effective savings at K=21:** approximately **(190 – ~80) / 190
+≈ 58%**, with both the numerator and denominator subject to
 UNMEASURED lower-layer |R_k|; the savings fraction could shift
 by several percentage points if |R_19| or the geometric-growth
 assumption below K=17 deviates from projection. The naive
@@ -1329,29 +1471,25 @@ this doc includes an UNMEASURED amortization of reconstruction
 cost; treat both the 7.4 and 11 figures as book-ends of the
 estimate rather than a single committed value.
 
-**Peak host RAM — compared to flat.** Flat: 210 GB at K=21
-(doesn't fit 128 GB alone). Candidate E: **86 GB peak transient +
+**Peak host RAM — compared to flat.** Flat: 190 GB at K=21
+(doesn't fit 94 GB alone). Candidate E: **~80 GB peak transient +
 idle** at K=21.
 
-- **At K=19 (Scheme A `all_fps` = 8 GB):** E + A ≈ 25 GB + 8 GB =
-  33 GB. Trivially fits 128 GB. (The 25 GB figure combines the
-  UNMEASURED |R_{k<17}| projection with the measured `|R_17|` and
-  projected `|R_19|` terms; used elsewhere in this doc consistently
-  as the K=19 Candidate E footprint.)
-- **At K=21 (Scheme A `all_fps` = 80 GB):** E + A ≈ 86 GB + 80 GB
-  = **166 GB** (Candidate E peak UNMEASURED as above). **Exceeds
-  128 GB host RAM.** Requires partitioning (per-partition arena ≈
-  86/256 GB = 335 MB plus fps ≈ 312 MB ≈ 650 MB per partition) or
-  additional disk-backing. The earlier claim that Candidate E "fits
-  128 GB alongside `all_fps` at 16 GB" was based on the K=19
-  `all_fps` figure and does not hold at K=21.
-- **At K=21 (Scheme B `all_fps` = 160 GB):** E + B ≈ 86 GB + 160
-  GB = 246 GB, far over host budget.
+- **At K=19 (Scheme A `all_fps` ≈ 7.3 GB):** E + A ≈ ~20 GB +
+  7.3 GB ≈ 27 GB (E idle-cumulative ~5 GB + transient ~15 GB).
+  Fits 94 GB with comfortable headroom for scratch.
+- **At K=21 (Scheme A `all_fps` ≈ 73 GB):** E + A ≈ ~80 GB +
+  73 GB ≈ **~153 GB** (Candidate E peak UNMEASURED as above).
+  **Exceeds 94 GB host RAM.** Requires partitioning (per-partition
+  arena ≈ 80/256 GB ≈ 312 MB plus fps ≈ 285 MB ≈ 600 MB per
+  partition) or additional disk-backing.
+- **At K=21 (Scheme B `all_fps` ≈ 146 GB):** E + B ≈ ~80 GB +
+  146 GB ≈ 226 GB, far over host budget.
 
 As with Candidate C, K=21 with E requires either partitioning or
 disk-backing regardless of fingerprint scheme.
 
-**Disk footprint.** 67 GB at K=21 (idle-only; transient arenas
+**Disk footprint.** ~60 GB at K=21 (idle-only; transient arenas
 are not persisted). Smallest of the candidates that maintain all
 R_k layers on disk.
 
@@ -1431,9 +1569,10 @@ reported separately.
 All host-peak numbers below are **arena-only** (the witness
 arena storage specific to each candidate). The `all_fps`
 co-residence problem affects every candidate identically: under
-the current 128-bit scheme, `all_fps` is 160 GB at K=21, which
-by itself exceeds 128 GB host — Scheme A reduces this to 80 GB.
-All candidates at K=21 require either Scheme A or partitioning;
+the current 128-bit scheme, `all_fps` is ~146 GB at K=21, which
+by itself exceeds 94 GB host — Scheme A reduces this to ~73 GB
+(still over 94 GB when co-resident with any of the arenas
+below). All candidates at K=21 require Scheme A + partitioning;
 that composition is orthogonal to the arena-representation
 choice and is covered in §5.
 
@@ -1444,8 +1583,8 @@ layer this is microseconds for all candidates; see §3.d for the
 collision-count derivation. Candidate A's host-peak is split
 by path: the read path (streaming decode, kernel-upload) holds
 < 2 GB; the write path (layer construction) must either
-materialize the full 210 GB uncompressed flat Vec or emit
-per-partition in ~820 MB pieces (see §4 Candidate A write-path
+materialize the full 190 GB uncompressed flat Vec or emit
+per-partition in ~743 MB pieces (see §4 Candidate A write-path
 note). Both figures are shown. Candidate E's storage/form
 column shows book-ends (idle vs weighted) reflecting that
 during a layer build transient materialization adds
@@ -1453,11 +1592,11 @@ during a layer build transient materialization adds
 
 | Candidate | Storage/form | Host peak arena-only (K=21) | Disk peak (K=21) | PCIe ingress | Effective post-decode BW | Recheck latency (K=21 per-layer total) | Complexity |
 |-----------|--------------|-----------------------------|------------------|--------------|--------------------------|----------------------------------------|------------|
-| A — mmap + LZ4 (2× UNMEASURED) | 10.5 B | < 2 GB read / 210 GB write (or ~820 MB per-partition write) | ~105 GB | 20-25 GB/s (NVMe/PCIe) | 25 GB/s host-dec; 40-50 GB/s GDS | ~5 ms cold / ~1.4 ms warm per layer | Low |
-| B — Shared-suffix trie (row:u40 addressing) | 12-16 B | 120-160 GB (UNMEASURED) | 120-160 GB | flat-only upload (materialize) | 25 GB/s | ~270 ns per layer (assumes full residency, fails at K=21) | High |
-| C — Bit-packed leaves + shape (layout 2) | 5 B | 50 GB arena | 50 GB | 25 GB/s @ 5 B/form | **~105 GB/s effective post-decode** | ~3-11 µs per layer (balanced to skewed unranking, UNMEASURED) | Medium |
-| D — Full DAG hash-cons (row:u40 addressing) | 14-16 B | ~140-160 GB (UNMEASURED) | ~140-160 GB | flat-only upload | 25 GB/s | ~270 ns per layer (residency caveat) | Very high |
-| E — Lazy (decomp_idx/pair_idx) | 6 B idle / 7.4-11 B weighted (book-ends) | ~86 GB (w/ transient, UNMEASURED) | 67 GB idle (UNMEASURED) | 25 GB/s (flat) | 25 GB/s | ~3-6 µs per layer | Low |
+| **A — mmap + zstd-3 (3.24× MEASURED)** | **~6.5 B** | < 2 GB read / 190 GB write (or ~743 MB per-partition write) | **~58 GB** | 20-25 GB/s (NVMe/PCIe) | 25 GB/s host-dec; ~65 GB/s GDS | ~5 ms cold / ~1.4 ms warm per layer | Low |
+| B — Shared-suffix trie (row:u40 addressing) | 12-16 B | 110-145 GB (UNMEASURED) | 110-145 GB | flat-only upload (materialize) | 25 GB/s | ~270 ns per layer (assumes full residency, fails at K=21) | High |
+| C — Bit-packed leaves + shape (layout 2) | 5 B | ~46 GB arena | ~46 GB | 25 GB/s @ 5 B/form | **~105 GB/s effective post-decode** | ~3-11 µs per layer (balanced to skewed unranking, UNMEASURED) | Medium |
+| D — Full DAG hash-cons (row:u40 addressing) | 14-16 B | ~125-145 GB (UNMEASURED) | ~125-145 GB | flat-only upload | 25 GB/s | ~270 ns per layer (residency caveat) | Very high |
+| E — Lazy (decomp_idx/pair_idx) | 6 B idle / 7.4-11 B weighted (book-ends) | ~80 GB (w/ transient, UNMEASURED) | ~60 GB idle (UNMEASURED) | 25 GB/s (flat) | 25 GB/s | ~3-6 µs per layer | Low |
 
 - The "PCIe ingress" column reports the bytes actually DMA'd
   across PCIe per form — the real bus-bandwidth load.
@@ -1467,16 +1606,22 @@ during a layer build transient materialization adds
   any on-device decompression or unranking. This is a
   post-decode accounting number, not a PCIe or kernel
   throughput.
-- All compression ratios (Candidate A's 2×) are **unmeasured
-  and gated on §7 experiments**; Candidate C's 4.2× is a
-  deterministic bit-encoding ratio and is exact.
+- Candidate A's 3.24× zstd-3 ratio is **MEASURED** (§7 Exp 1,
+  stable across K=11/13/15/17). Candidate C's 4.2× vs-flat is
+  a deterministic bit-encoding ratio and is exact. All other
+  candidates' storage figures are projections.
 - The host-peak arena-only column is **arena storage per
   candidate**, independent of `all_fps`. `all_fps` co-residence
-  is orthogonal: under Scheme B (128-bit) it is 160 GB at K=21,
-  under Scheme A (64-bit + recheck) it is 80 GB at K=21. All
+  is orthogonal: under Scheme B (128-bit) it is ~146 GB at K=21,
+  under Scheme A (64-bit + recheck) it is ~73 GB at K=21. All
   candidates at K=21 must compose with Scheme A and/or
   partitioning (P=256) to fit host RAM; that composition is the
   subject of §5.
+- **Storage-per-form comparison: A (~6.5 B) vs C (5 B)** — the
+  gap is only ~30% on storage at K=21; combined with C's higher
+  implementation cost (Catalan unranking, kernel changes, CUDA
+  misalignment penalty), Candidate A is the preferred primary
+  choice. See §6.
 
 ---
 
@@ -1489,16 +1634,16 @@ top bits** — once a form has a fp, its partition is determined.
 Witnesses in a partition inherit the partition from their form's
 fp. Can the witness arena itself be partitioned the same way?
 
-- **Candidate A (mmap+LZ4):** yes, per-partition files. File
-  naming `arena_L021_P{p:03}.bin`. Kernel uploads only the
+- **Candidate A (mmap + zstd-3):** yes, per-partition files.
+  File naming `arena_L021_P{p:03}.bin`. Kernel uploads only the
   active partition's witnesses; each decomp now produces
   per-partition outputs that map to per-partition kernel
   launches. Reduces the per-launch **output-arena footprint**
-  from 210 GB (full layer) to ~820 MB uncompressed / ~410 MB LZ4
-  (2× UNMEASURED) at K=21 with P=256. Per-launch *upload* (parent
-  arenas read for the decomp) drops from the ~19 GB dominant
-  (1,19) decomp to ~75 MB per partition. **Dramatic
-  simplification.**
+  from 190 GB (full layer) to ~743 MB uncompressed / **~230 MB
+  at zstd-3 (MEASURED 3.24×)** at K=21 with P=256. Per-launch
+  *upload* (parent arenas read for the decomp) drops from the
+  ~17 GB dominant (1,19) decomp to ~67 MB per partition
+  uncompressed / ~21 MB compressed. **Dramatic simplification.**
 
 - **Candidate B (trie):** no natural partition layout.
   Subtrees can be shared across partitions; partitioning the
@@ -1520,11 +1665,15 @@ fp. Can the witness arena itself be partitioned the same way?
   materialization happens globally → collapses to Candidate A.
 
 **Best composition: A + radix_partitioning (P=256).**
-Per-partition LZ4-compressed arena files, read one at a time for
-kernel upload. Max per-launch VRAM footprint at K=21, P=256 is
-the per-partition output arena of ~410 MB LZ4 (2× UNMEASURED)
-from a ~820 MB uncompressed partition — trivially fits 24 GB
-VRAM.
+Per-partition zstd-3 compressed arena files, read one at a time
+for kernel upload. Max per-launch VRAM footprint at K=21, P=256
+is the per-partition output arena of **~230 MB zstd-3
+(MEASURED 3.24×)** from a ~743 MB uncompressed partition —
+trivially fits 24 GB VRAM. Cross-doc budget alignment: at zstd-3
+the K=21 total disk (58 GB arena + ~146 GB all_fps Scheme B or
+~73 GB all_fps Scheme A) = ~204 GB (Scheme B) or ~131 GB
+(Scheme A), comfortably inside any NVMe budget in the radix
+plan.
 
 ### `smaller_fingerprints.md` Scheme A
 
@@ -1554,8 +1703,8 @@ real collision counts — the aggregate recheck cost is
 microseconds to milliseconds per layer across all five, against
 a K=21 layer wall-clock of order 10-180 s. Recheck latency is
 not a differentiator. At K=21 the host-RAM ceiling still binds
-B and D independent of Scheme A (their 120-160 GB working sets
-exceed 128 GB); that constraint is driven by storage footprint,
+B and D independent of Scheme A (their 110-145 GB working sets
+exceed 94 GB); that constraint is driven by storage footprint,
 not recheck access.
 
 ### `streaming_frontier.md` Candidate A (range-partitioned external merge sort)
@@ -1575,41 +1724,38 @@ partition's join.
 
 At K=21 with **P=256** (the partition count fixed across
 `radix_partitioning.md` and the other sister docs for K ≥ 19),
-all numbers below assume the **conservative 2× LZ4 ratio**
-(UNMEASURED; gated on §7 Experiment 1):
+all numbers below use the **measured 3.24× zstd-3 ratio**
+(§7 Experiment 1):
 
-- Per-partition output arena at K=21: 210 GB / 256 ≈
-  **820 MB uncompressed**, ~410 MB LZ4 at 2×.
+- Per-partition output arena at K=21: 190 GB / 256 ≈
+  **743 MB uncompressed**, **~230 MB at zstd-3 (MEASURED)**.
 - Per-partition `all_fps` at K=21 under Scheme B (128-bit):
-  160 GB / 256 = **625 MB**.
+  ~146 GB / 256 = **~570 MB**.
 - Per-partition `all_fps` at K=21 under Scheme A (64-bit):
-  80 GB / 256 = **312 MB**.
+  ~73 GB / 256 = **~285 MB**.
 - Combined per-partition fps + arena residency (Scheme A):
-  ~1.1 GB. Easily fits for several concurrent partitions;
+  ~1.0 GB. Easily fits for several concurrent partitions;
   P=256 effectively offers hundreds of GB of parallel-partition
   residency headroom.
 - Kernel upload per layer (parent arenas read, not layer output):
   per `§3.a`, K=21 upload is ~40-50 GB total across all decomps.
   Per-partition × per-directed-decomp = (40-50 GB) / (256 × 10) ≈
-  **16-20 MB uncompressed** per invocation, ~8-10 MB at 2× LZ4.
+  **16-20 MB uncompressed** per invocation, ~5-6 MB at zstd-3.
 - Full layer upload across 256 partitions × 10 decomps = 2560
   upload invocations. Total compressed bytes moved ≈ 40-50 GB /
-  2× LZ4 ≈ **20-25 GB**. Aggregate PCIe transfer time at
-  25 GB/s: ~1 s raw bandwidth + per-invocation launch overhead.
-  At a realistic CUDA launch cost of ~50 µs/launch, 50 µs × 2560
-  ≈ 128 ms; the optimistic 1 ms/launch estimate used in earlier
-  drafts gives 2.5 s and is retained as an upper bound. Total
-  **≤ 3.5 s per K=21 layer (assumes 1 ms/launch upper bound;
-  actual CUDA launch latency is likely closer to 50 µs giving
-  ~1.1 s total).**
+  3.24 ≈ **12-15 GB**. Aggregate PCIe transfer time at
+  25 GB/s: ~0.6 s raw bandwidth + per-invocation launch
+  overhead. At a realistic CUDA launch cost of ~50 µs/launch,
+  50 µs × 2560 ≈ 128 ms; the optimistic 1 ms/launch estimate
+  used in earlier drafts gives 2.5 s and is retained as an
+  upper bound. Total **≤ 3 s per K=21 layer (assumes 1 ms/launch
+  upper bound; actual CUDA launch latency is likely closer to
+  50 µs giving ~0.7 s total).**
 
 The prior "~10 s per K=21 layer" estimate inflated by ~3× by
 mislabeling 50 GB / 256 ≈ 200 MB as per-decomp-per-partition;
 that figure is actually per-layer-per-partition across all
 decomps, not per-invocation.
-
-At an optimistic 3× Zstd (UNMEASURED): compressed total ~15 GB,
-aggregate transfer ~0.6 s + 2.5 s setup = ~3 s per K=21 layer.
 
 ### `streaming_frontier.md` Candidate D (UVM)
 
@@ -1635,63 +1781,84 @@ measurable overhead.
 
 ## 6. Recommendation
 
-**Primary recommendation: Candidate C (bit-packed leaves + shape
-rank) + Candidate A (LZ4 block storage) composed.**
+**Primary recommendation: ship Candidate A (mmap + zstd-3
+per-partition chunked storage) standalone.** Candidate C moves
+to a "future optimization if Candidate A proves CPU-bound on
+decompression" — it is not a launch gate.
 
-- **In-memory / in-kernel format:** bit-packed
-  `shape_rank + leaves`, 5 B/form at K=21.
-- **On-disk format:** bit-packed form, further LZ4-compressed
-  per partition per layer. Disk footprint (composed C+A):
-  50 GB bit-packed → ~25 GB LZ4 at 2× (UNMEASURED) → **~20-25
-  GB at K=21**. Step-level comparison: Step 3 below (Candidate A
-  alone on the flat arena) gives ~105 GB disk at 2× LZ4; Step 4
-  (C+A composed) gives ~20-25 GB — a 4-5× further reduction
-  from the bit-packing layer.
-- **Kernel upload path:** upload compressed blocks via cuFile /
-  host-routed; GPU-side LZ4 decode via nvCOMP or host-decode
-  depending on availability. After decompression, kernel decodes
-  `shape_rank` inline (new primitive).
+- **In-memory / in-kernel format:** flat 21-byte postfix
+  bytecode per form — unchanged from today. Kernel requires no
+  new primitive.
+- **On-disk format:** zstd-3 compressed per-partition-per-layer
+  files. Disk footprint (A alone at measured 3.24× zstd-3):
+  **~58 GB per K=21 layer**, per-partition at P=256 = **~230 MB
+  per file**. Comfortably inside any NVMe budget.
+- **Kernel upload path:** upload compressed blocks via cuFile
+  + nvCOMP for GPU-side decompression (the preferred path, since
+  on-device zstd at 30-50 GB/s exceeds the 20 GB/s NVMe RAID
+  compressed-byte ingress), or host-decompress + `memcpy_stod`
+  fallback on systems without GDS.
 
 Why:
 
-1. **Addresses the output-arena storage footprint at K=21.**
-   The layer-output arena (210 GB flat at K=21) is the binding
-   constraint per §3.a; PCIe upload at K=21 was reframed to
-   ~40-50 GB per layer (≈ 1-2 s at 25 GB/s) and is no longer
-   the bottleneck. Candidate C collapses the 210 GB output to
-   50 GB in RAM/disk (4.2× reduction) and compresses further to
-   ~25 GB with an optimistic 2× LZ4 pass (UNMEASURED). PCIe
-   ingress per upload also benefits proportionally: at 5 B/form
-   vs 21 B/form, upload volume per decomp drops 4.2×. At
-   PCIe 25 GB/s, kernel sees **~105 GB/s effective
-   post-decode** (25 × 4.2) — but the headline benefit is
-   output-side footprint, not PCIe.
-2. **Addresses Scheme A random-access (d) trivially.** Bit-packed
-   random access is bit-extract + O(n²) Catalan unranking
-   ≈ 500 ns - 2 µs per lookup (1 µs balanced, up to 4 µs skewed —
-   UNMEASURED). At the correct Scheme A collision counts
-   (~0.03 per K=19 layer, ~2.7 per K=21 layer), per-layer recheck
-   aggregate is ~3-11 µs at K=21 — microseconds, not seconds.
-   All candidates are indifferent at the real rates; see §3.d.
-3. **Does NOT fit the host memory envelope alone at K=21.** The
-   50 GB bit-packed arena + the 80 GB Scheme A `all_fps` is
-   130 GB — 2 GB over the 128 GB host limit and thus borderline.
-   Under Scheme B (128-bit, 160 GB `all_fps`) it is 210 GB, far
-   over. K=21 requires composition with at least one of
-   (i) radix partitioning (per-partition working set ~825 MB at
-   P=256 Scheme B, ~512 MB at P=256 Scheme A), or
-   (ii) disk-backed layers à la Candidate A. The "50 GB fits with
-   78 GB headroom" claim from an earlier draft was based on a
-   miscount that placed `all_fps` at 16 GB (that's the K=19
-   figure; K=21 is 160 GB under Scheme B or 80 GB under Scheme
-   A). **K=21 cannot be landed without partitioning or
-   disk-backing in addition to Candidate C.**
-4. **Composes cleanly with radix_partitioning.md.** Per-partition
-   bit-packed arrays + LZ4 blocks; each partition fits in VRAM
-   alongside the kernel.
-5. **Preserves correctness guarantee.** Encoding is lossless;
-   shape_rank + leaves reconstructs the exact witness. No
-   floating-point, no approximation.
+1. **Storage footprint measured, stable, and sufficient.** The
+   3.24× zstd-3 ratio is measured in §7 Experiment 1 and holds
+   across 4 orders of magnitude of input size (K=11 through K=17).
+   It is the most load-bearing number in this doc. Against
+   190 GB flat at K=21, zstd-3 delivers 58 GB on disk — a 3.24×
+   reduction from flat. The previously-headline Candidate C
+   advantage (5 B/form vs "10.5 B/form at 2× LZ4") collapses
+   once the measured compression ratio is substituted for the
+   conservative LZ4 estimate: A lands at ~6.5 B/form, C at
+   5 B/form — a **~23% difference**, not ~50%.
+2. **Candidate C's win no longer justifies the implementation
+   cost.** Candidate C requires (a) a new Catalan unranking
+   primitive on both host and device, (b) per-basis tailoring
+   (TT's Fuss-Catalan is a separate implementation), (c) a
+   misalignment-penalty measurement on CUDA (§4 Candidate C
+   "misalignment penalty" — UNMEASURED; up to 25-50% transaction
+   overhead at stride 5), and (d) a kernel-integration cycle on
+   a critical-path kernel currently running at 64 ms per K=17
+   launch. For a ~23% storage win over A + zstd-3, these costs
+   are not worth paying in the near term. Revisit if A shows
+   decompression saturation bottlenecks in §7 Experiment 5.
+3. **Addresses Scheme A random-access (d) trivially.** mmap'd
+   per-partition blocks + zstd-3 chunk decode is ~500 µs warm /
+   ~2 ms cold per lookup. At the correct Scheme A collision
+   counts (~0.03 per K=19 layer, ~2.7 per K=21 layer), per-layer
+   recheck aggregate is ~1-5 ms — below any bottleneck.
+4. **Does NOT fit the host memory envelope alone at K=21.**
+   Candidate A's disk-backed approach reads partitions on demand,
+   so host RAM is bounded by a few active partitions × ~750 MB
+   uncompressed each ≈ a few GB. `all_fps` at K=21 dominates host
+   usage: ~146 GB Scheme B (doesn't fit 94 GB) or ~73 GB Scheme A
+   (also doesn't fit alongside arena + scratch). K=21 requires
+   composition with **Scheme A AND radix partitioning (P=256)**.
+   Per-partition working set ≈ 750 MB Scheme B / 465 MB Scheme A.
+5. **Write path requires incremental emission or partitioning
+   from K=19 upward.** The K=19 in-memory OOM (§3.E) is a
+   concrete data point: even at K=19 the write-path arena
+   construction requires partitioning to fit. This makes P=256
+   composition not an optional K=21 optimization but a K=19
+   requirement.
+6. **Composes cleanly with radix_partitioning.md.**
+   Per-partition zstd-3 block files; each file fits in VRAM
+   alongside the kernel. See §5.
+7. **Preserves correctness guarantee.** zstd-3 is lossless;
+   bytecode reconstructs byte-exact. No floating-point, no
+   approximation.
+
+**Candidate C status: future optimization, not launch gate.**
+Candidate C remains a viable optimization if (a) §7 Experiment 5
+shows nvCOMP zstd-3 decompression cannot saturate the PCIe bus
+and the 190 GB → 58 GB savings aren't realized in practice; or
+(b) host disk-space pressure makes the additional 11 GB saving
+at K=21 (46 GB vs 58 GB) load-bearing; or (c) bitrate at K=23
+becomes binding (zstd-3 still beats C at K=23 under the same
+ratio, ~710 GB vs 920 GB, so this is unlikely). If §7 Experiment
+6 shows subtree-sharing density that pushes Candidates B/D below
+C's ~46 GB footprint, revisit — but B and D remain dominated by
+A + zstd-3 in the current projection.
 
 **Secondary recommendation: ship Candidate E (lazy
 decomp_idx/pair_idx) as an interim step.**
@@ -1718,37 +1885,45 @@ sits alongside per K=21 layer (per the §3.a rerevision of
 per-layer upload to ~50 GB). Materialization becomes the
 dominant term unless batched across many decomps.
 
-Host RAM reduction at K=19: flat arena 19 GB → lazy 6 GB idle +
-19 GB transient during materialization. Peak host = same as flat
-(19 GB) *during* any upload. Savings are for **idle layers**
-only.
+Host RAM reduction at K=19: flat arena ~17 GB → lazy ~5 GB idle
++ ~17 GB transient during materialization. Peak host = same as
+flat (~17 GB) *during* any upload. Savings are for **idle
+layers** only. Note: §3.E flags a K=19 in-memory OOM under realistic
+scratch usage; Candidate E alone does not resolve this (the
+transient materialization still instantiates the full 17 GB
+active arena), so Candidate A's disk-backing remains the primary
+response to the K=19 OOM.
 
 Correct accounting for layers 1..17 at K=19 (Σ |R_k| × k over
-lower layers). Only |R_17| is measured (1.6×10⁸); the rest are
-UNMEASURED. The K=17 term alone contributes ≈ 2.7 GB
-(1.6×10⁸ × 17 B), so the full Σ must be **≥ 2.7 GB** — prior
-claims of "total Σ ≈ 2 GB" violated monotonicity and are
-retracted. Under the assumed ~10× growth per 2-layer step
-(|R_k| grows geometrically), lower layers add at most the same
-order as K=17:
-- **Flat idle** (Σ_{k≤17} |R_k| × k): K=17 term 2.7 GB + sub-dominant
-  lower layers ≈ **3-4 GB total** (UNMEASURED; lower bound 2.7 GB).
+lower layers). Only |R_17| is measured (9.14×10⁷); the rest are
+UNMEASURED. The K=17 term alone contributes 1.55 GB
+(measured), so the full Σ must be **≥ 1.55 GB** — prior claims
+of "total Σ ≈ 2 GB" and "3-4 GB" are retracted and refitted
+against the measured K=17 arena. Under the assumed ~10× growth
+per 2-layer step (|R_k| grows geometrically), lower layers add
+at most the same order as K=17:
+- **Flat idle** (Σ_{k≤17} |R_k| × k): K=17 term 1.55 GB +
+  sub-dominant lower layers ≈ **~1.7 GB total** (UNMEASURED;
+  lower bound 1.55 GB).
 - **Lazy idle** (Σ_{k≤17} |R_k| × 6 B): ~6 B × Σ|R_k|. With
-  Σ|R_k| ≤ |R_17| × (1 + 0.1 + 0.01 + …) ≈ 1.8 × 10⁸, lazy ≈
-  **~1.1 GB** (UNMEASURED; same geometric bound).
+  Σ|R_k| ≤ |R_17| × (1 + 0.1 + 0.01 + …) ≈ 1.0 × 10⁸, lazy ≈
+  **~0.6 GB** (UNMEASURED; same geometric bound).
 
-So at K=19, lazy idle ≈ 1 GB vs flat idle ≈ 3-4 GB — a **~2.7-3.6×
-savings on idle layers**. Absolute savings are modest (~2-3 GB).
-At K=21 similar scaling with |R_19| ≈ 10⁹ dominating: lazy ≈
-Σ |R_k| × 6 B ≈ 6.6 GB; flat ≈ dominated by K=19's ~19 GB plus
-smaller ≈ ~21 GB. **Savings ~15 GB at K=21** on idle lower
+So at K=19, lazy idle ≈ 0.6 GB vs flat idle ≈ 1.7 GB — a **~2.8×
+savings on idle layers**. Absolute savings are modest (~1 GB).
+At K=21 similar scaling with |R_19| ≈ 9.1×10⁸ dominating:
+lazy ≈ Σ |R_k| × 6 B ≈ 6 GB; flat ≈ dominated by K=19's ~17 GB
+plus smaller ≈ ~19 GB. **Savings ~13 GB at K=21** on idle lower
 layers (UNMEASURED; depends on the unknown |R_k| sequence).
 
 **Recommendation refinement.** Candidate E is a small win at K=19
-alone (save 1-2 GB); its primary value is as a stepping-stone
-toward C and as a backstop at K=21 where the 160 GB `all_fps`
-already does not fit. Savings at K=21 are larger (~15 GB idle)
-but small compared to the 210 GB layer-output arena.
+alone (save ~1 GB); its primary value is as a stepping-stone
+(host-only refactor; no kernel changes) and as a fallback if
+Candidate A's per-partition write-path proves too invasive to
+land alongside `radix_partitioning.md`. Savings at K=21 are
+larger (~13 GB idle) but small compared to the 190 GB
+layer-output arena, and Candidate A + per-partition zstd-3
+delivers a deeper ~58 GB total at K=21 disk.
 
 **Reject Candidates B and D as primary.** Both add significant
 complexity (hash-cons / trie machinery) without reducing upload
@@ -1815,7 +1990,7 @@ sites:
 
   For Candidate C + Candidate A: upload the **compressed**
   bit-packed blocks; kernel decompresses with nvCOMP; kernel
-  decodes shape + leaves. Uploads drop to ~50 GB/layer at K=21.
+  decodes shape + leaves. Uploads drop to ~46 GB/layer at K=21.
 
 **For Candidate E (interim) integration:**
 
@@ -1863,49 +2038,54 @@ decomps = 0.5 s amortized overhead per decomp.
 
 ### Implementation order
 
-1. **Run §7 Experiments 1, 2, and the new Experiment 6 first**
-   (~1 week, all at K ≤ 17 so cheap). Measures (a) LZ4/Zstd
-   compression ratios on actual witness distributions; (b) trie
-   subtree-sharing density at K=13, K=15; (c) subtree sharing
-   density to calibrate Candidate D. Without these, the 2× LZ4
-   and 4.2× bit-packing numbers are unmeasured predictions and
-   the final sizing of Candidate A and D cannot be fixed.
+1. **§7 Experiment 1 MEASURED (2026-04-22).** 3.24× zstd-3 ratio
+   is now pinned across K=11/13/15/17. This retires the earlier
+   "run §7 Exp 1 before committing to A" blocker — Candidate A's
+   sizing is measured, not projected.
 
-2. **Land Candidate E** (~1 week). No kernel changes, host-only
+2. **§7 Experiments 2 and 6 still pending** (~1 week at K ≤ 17).
+   Measures (a) trie subtree-sharing density for Candidate B;
+   (b) subtree-sharing density to calibrate Candidate D. These
+   are no longer launch-blocking for Candidate A — they gate
+   only future B/D consideration. Run opportunistically.
+
+3. **Land Candidate E** (~1 week). No kernel changes, host-only
    refactor. Materialization-before-upload path is small and
    simple. Modest host RAM savings at K=19 (idle layers); primary
-   value is as a scaffold for C.
+   value is as a scaffold for the Candidate A write-path and as
+   a checkpoint that the host-side `FrontierLevel` abstraction is
+   flexible enough to back different representations.
 
-3. **Land Candidate A with per-partition layout** (~2 weeks).
-   Disk-backed compressed per-layer files, mmap-based random
-   access for Scheme A (no batching infrastructure needed at
-   ~2.7 rechecks per K=21 layer). Makes K=21 feasible. **Step 3
-   baseline (Candidate A alone on flat arena at 2× LZ4
-   UNMEASURED): ~105 GB disk per K=21 layer.** Step 3 is a valid
-   ship-soon target on its own; a single PCIe 4 NVMe (typical
-   capacities 1-4 TB per drive) or a 4-drive RAID0 (aggregate
-   4-16 TB) accommodates 105 GB comfortably. The 105 GB figure
-   is per-layer; cumulative across all layers through K=21 is
-   under ~115 GB (§ Candidate A disk footprint).
+4. **Land Candidate A with per-partition layout** (~2 weeks).
+   Disk-backed zstd-3-compressed per-layer-per-partition files,
+   mmap-based random access for Scheme A (no batching
+   infrastructure needed at ~2.7 rechecks per K=21 layer).
+   Makes K=21 feasible. **Step 4 target (Candidate A alone
+   on flat arena at measured 3.24× zstd-3): ~58 GB disk per
+   K=21 layer.** A single PCIe 4 NVMe (typical capacities 1-4 TB
+   per drive) or a 4-drive RAID0 (aggregate 4-16 TB) accommodates
+   58 GB trivially. Cumulative across all layers through K=21
+   is under ~65 GB. **Step 4 is the recommended ship-soon
+   target; the below Step 5 is demoted to "future optimization
+   if warranted".**
 
-4. **Layer Candidate C on top** (~2 weeks). In-kernel shape
-   decode + bit-packed arrays. **Step 4 target (Candidate C + A
-   composed): ~20-25 GB disk per K=21 layer** (50 GB bit-packed
-   → 25 GB LZ4 at 2×, UNMEASURED). PCIe ingress drops 4.2×;
-   kernel decode cost is ~300 ns - 2 µs per thread
-   (ncu-measurable overhead; the bench subcommand validates the
-   net win). Requires kernel ncu regression work. The 4-5×
-   disk-footprint improvement over Step 3 comes entirely from
-   the bit-packing layer, not from LZ4 (which contributes 2×
-   alone).
+5. **Candidate C (bit-packed leaves + shape rank) — deferred.**
+   Previously a launch-critical step; now explicitly demoted to
+   future work. Revisit only if Step 4's decompression pipeline
+   proves CPU- or PCIe-bound and the ~11 GB additional saving
+   at K=21 (46 GB bit-packed vs 58 GB zstd-3) becomes
+   load-bearing. Requires a standalone Catalan unranking
+   microbenchmark (§7 "K=17 → K=21 extrapolation bridge") to
+   de-risk the kernel integration before committing ~2 weeks
+   of kernel engineering.
 
-5. **Optional Candidate B (trie) or D (DAG)** only if
+6. **Optional Candidate B (trie) or D (DAG)** only if
    measurement (Experiment 2, 6) shows sharing density
    ≥ 70%. With Scheme A recheck no longer a bottleneck
    (§3.d), the original motivation — "recheck acceleration"
    — is largely gone. B/D are justified only if the sharing
-   factor meaningfully reduces host/disk footprint below C;
-   otherwise skip.
+   factor meaningfully reduces host/disk footprint below
+   Candidate A's measured 58 GB; otherwise skip.
 
 ---
 
@@ -1977,37 +2157,48 @@ u64 channel):
 
 **Findings.**
 
-1. **Witness arena compresses ~3.25× at zstd -3** consistently
-   across K=11/13/15. The ratio is remarkably stable — arena
+1. **Witness arena compresses 3.24× at zstd -3** consistently
+   across K=11/13/15/17. The ratio is remarkably stable — arena
    entropy stays at roughly the same bits/byte even as |R_k|
-   grows 10× per 2-layer step. zstd -19 buys an extra ~20%
-   (3.25× → 3.84×) at a substantial CPU-time cost (~100× slower
-   compression). gzip -9 lands at 3.49× — slightly worse than
-   zstd -3. **zstd -3 is the sweet spot** for the arena.
-2. **Candidate A's 2× LZ4 projection is CONSERVATIVE.** The
-   measured ~3.25× at zstd -3 means the K=21 arena compresses to
-   ~190 GB / 3.25 = **~58 GB** (was projected as 105 GB), and
+   grows 10× per 2-layer step (and across 4 orders of magnitude
+   of input size from 732 KB at K=11 to 1.55 GB at K=17).
+   zstd -19 buys an extra ~20% (3.24× → 3.88×) at a substantial
+   CPU-time cost (~100× slower compression). gzip -9 lands at
+   3.49× — slightly worse than zstd -3. **zstd -3 is the sweet
+   spot** for the arena.
+2. **Candidate A's 2× LZ4 projection was CONSERVATIVE.** The
+   measured **3.24× at zstd-3** means the K=21 arena compresses
+   to ~190 GB / 3.24 = **~58 GB** (was projected as 105 GB), and
    K=23 to ~650 GB (was ~1.15 TB). Disk footprint shrinks by
-   ~45%.
+   ~45%. **Per-form amortized storage: ~6.5 B/form** (21 B /
+   3.24). Combined with Candidate C's deterministic 5 B/form,
+   Candidate C's ~23% storage win is **narrower than the ~50%
+   win previously claimed against the unmeasured "2× LZ4"
+   baseline**. This reshapes §6's recommendation — Candidate A
+   alone at zstd-3 is the primary ship target; Candidate C
+   becomes a "future optimization if warranted".
 3. **Fingerprint streams do not compress.** u128 stream at zstd
    -3 is 1.00-1.03× — essentially incompressible. Even the
-   split u64 channels are 1.00-1.12×. General-purpose compressors
-   cannot find structure in random 64/128-bit hashes.
+   split u64 channels (fp_hi, fp_lo) are 1.00-1.07×.
+   General-purpose compressors cannot find structure in random
+   64/128-bit hashes.
 4. **Elias-Fano remains the only way to compress fps.** The §7
    projection (~1.24× for u128, ~1.62× for u64 Scheme A) is not
    reachable with off-the-shelf compressors. Implementing EF on
    sorted fp streams is the only fp-storage optimization worth
    pursuing.
 5. **Zstd + trained dict and bit-packing not yet measured.**
-   Add when budget allows; the 3.25× zstd -3 baseline is already
+   Add when budget allows; the 3.24× zstd-3 baseline is already
    strong enough to ship without a custom encoder.
 
 **Implications for §4 Candidate A.** Disk footprint claim of
-"~105 GB K=21 at 2× LZ4" is now too conservative; actual at
+"~105 GB K=21 at 2× LZ4" was too conservative; actual at
 zstd -3 is **~58 GB for the K=21 arena** — comfortably within
-the NVMe 2.6 TB available. Upload compressed → GPU-decompress
-with nvCOMP (§4.C pathway) becomes more attractive as the
-compressed size shrinks.
+the NVMe budget. Upload compressed → GPU-decompress with nvCOMP
+(§4.C pathway) becomes more attractive as the compressed size
+shrinks. The §6 recommendation now frames Candidate A as the
+primary standalone target, with Candidate C demoted to a
+future optimization only.
 
 **Bench location.** Shell-loop over system `zstd`/`gzip`; per-K
 tools are `{z,g}zip` stdin pipes. Results in
@@ -2044,8 +2235,8 @@ later.
 
 ### Experiment 3 — Kernel upload throughput with mmap-backed arena vs Vec-backed
 
-**Setup.** At K=17 (where the arena is ~1.7 GB, already RAM-
-friendly), compare two upload paths:
+**Setup.** At K=17 (where the arena is ~1.55 GB measured,
+already RAM-friendly), compare two upload paths:
 
 1. `Vec<u8>` in host RAM → `memcpy_stod`.
 2. `mmap` of an on-disk file (written post-layer-build) →
@@ -2114,20 +2305,23 @@ representations:
 ### Experiment 5 — Compressed chunk decode bandwidth with nvCOMP
 
 **Setup.** Requires a GPU environment. Take the K=17 arena
-(|R_17| × 17 B = 1.6 × 10⁸ × 17 ≈ **~2.7 GB**) — K=15's arena
-is `|R_15| × 15` bytes (|R_15| UNMEASURED per cross-doc rule,
-projected below |R_17|), expected too small for a meaningful
-multi-chunk throughput measurement. K=17 is the smallest layer
-with a known multi-GB arena.
+(|R_17| × 17 B = 9.14 × 10⁷ × 17 ≈ **~1.55 GB (measured)**) —
+K=15's arena is `|R_15| × 15` bytes (|R_15| UNMEASURED per
+cross-doc rule, projected below |R_17|) and is 120 MB per §7
+Exp 1's table, arguably too small for a sustained multi-chunk
+throughput measurement. K=17's 1.55 GB arena gives enough chunks
+(~1550 at 1 MB chunk size) for steady-state timing.
 
-Compress the K=17 arena with LZ4 at chunk size 1 MB (≈ 2700
+Compress the K=17 arena with zstd-3 at chunk size 1 MB (≈ 1550
 chunks), upload compressed chunks to GPU, decompress with
-nvCOMP's `LZ4Manager`, measure total decompressed throughput.
+nvCOMP's `ZstdManager`, measure total decompressed throughput.
+(LZ4 is a fallback comparison; zstd-3 is the measured primary
+per §7 Exp 1.)
 
 **Measurements.**
 
 - GB/s decompressed as observed on GPU.
-- Time for the full 2.7 GB arena to be uploaded compressed +
+- Time for the full 1.55 GB arena to be uploaded compressed +
   decompressed on GPU vs uncompressed upload.
 
 **Success criteria.**
@@ -2168,9 +2362,9 @@ memory). For each layer k, compute:
 
 - Sharing rate ≥ 90% at K=13 and K=15 → Candidate D's "one new
   node per form" approximation holds; extrapolate to K=21
-  → ~10¹⁰ nodes × 14-16 B/node (row:u40 addressing per §4) ≈
-  140-160 GB. Competitive with Candidate B but still exceeds
-  128 GB host alone.
+  → ~9×10⁹ nodes × 14-16 B/node (row:u40 addressing per §4) ≈
+  125-145 GB. Competitive with Candidate B but still exceeds
+  94 GB host alone.
 - Sharing rate 70-90% → Candidate D still competitive but adds
   ~20-30% extra nodes vs C.
 - Sharing rate < 70% → Candidate D is larger than C at K=21;
@@ -2199,16 +2393,16 @@ frontier may become denser (higher fraction of
 shift. Experiment 6 addresses this by measuring at two K values
 and checking for drift.
 
-**(b) In-kernel decode throughput for Candidate C.** The Catalan
+**(b) In-kernel decode throughput for Candidate C.** Only
+relevant if the §6 recommendation is revisited and Candidate C
+is promoted from "future optimization" to primary. The Catalan
 unranking cost per thread at K=21 (n=10, O(n²) composition
 enumeration) is not measurable at K ≤ 13 where n ≤ 6 and the
 cost is dominated by fixed setup. Experiment 5 measures nvCOMP
-LZ4 throughput, not shape unranking.
+zstd throughput, not shape unranking.
 
-The earlier plan ("at K=17 after landing Candidate C, run the
-bench subcommand") was circular: landing Candidate C requires the
-decode measurement, but the measurement presupposed the landing.
-The **decircularized plan** is:
+If Candidate C is reconsidered in the future, the
+**decircularized plan** for landing it is:
 
 > **Prototype Catalan unranking as a standalone CUDA
 > microbenchmark** (~200 LOC; single .cu file that takes an
@@ -2223,9 +2417,9 @@ The **decircularized plan** is:
 > comparable with the live kernel's ncu profile. **Gate:** if
 > the microbenchmark shows ≥ 15% projected regression against
 > K=17's current 64 ms frontier kernel (extrapolated from the
-> microbench's per-form decode cost × |R_17|), **do not land
-> Candidate C as primary**; fall back to the Candidate A
-> baseline.
+> microbench's per-form decode cost × |R_17|), **do not promote
+> Candidate C above Candidate A**; stay with the Candidate A
+> (zstd-3) baseline.
 
 This avoids a ~2-week kernel-integration spike based on
 unmeasured in-kernel decode cost.

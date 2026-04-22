@@ -1,17 +1,23 @@
 # Radix-partitioned frontier construction
 
-Research-only design note. Target: drive the `launch_frontier` pipeline
-beyond K=19 without the single 16 GB `all_fps: Vec<u128>` host
-allocation becoming the scaling ceiling. Every estimate here is an
-up-front design-time projection; nothing in the kernel or driver is
-modified by this document.
+Research-only design note. Target: enable the `launch_frontier`
+pipeline at **K=19 and beyond** on the 94 GB target host. The
+in-memory driver **already OOMs at K=19** (streaming_frontier.md
+§0 / §3.E) — partitioning is no longer a K=21-stretch concern,
+it is the immediate unblock for K=19 on this hardware. Every
+estimate below is an up-front design-time projection; nothing
+in the kernel or driver is modified by this document.
 
 The hot facts the design rests on:
 
-- `FrontierIndex::all_fps` is a sorted `Vec<u128>` whose length grows
-  super-linearly across layers. At K=19 it already reaches ~16 GB
-  host RAM (see `launch_frontier.rs` module doc, "Output memory grew
-  ~89%").
+- `FrontierIndex::all_fps` is a sorted `Vec<u128>` whose length
+  grows super-linearly across layers. K=17 is 1.46 GB (9.14×10⁷
+  entries × 16 B, measured 2026-04-22). At K=19 projections land
+  near ~16 GB for `all_fps` alone and ~40-60 GB combined peak
+  working set (UNMEASURED); the measured K=19 in-memory attempt
+  on a 94 GB host OOMed, so the real peak is higher than the
+  projection (see streaming_frontier.md §0/§3.E "K=19 in-memory
+  attempt — retracted").
 - Per-kernel-launch output is **18 B/thread** (8 B fp_lo + 8 B fp_hi
   + 1 B valid + 1 B form_class — see the `launch_frontier.rs` module
   doc and the `JoinOutputs` struct). At K=19 with the measured
@@ -24,8 +30,11 @@ The hot facts the design rests on:
   filter per-pair outputs against `all_fps` via binary search,
   (phase 2) sort-unique the candidate stream across all
   decompositions, then a sorted merge into `all_fps`.
-- The GPU is a single RTX 4090, 24 GB VRAM, sm_89. Host has 128 GB
-  DDR and NVMe-class secondary storage.
+- The GPU is a single RTX 4090, 24 GB VRAM, sm_89. Host has
+  **94 GB DDR** (not 128 GB — streaming_frontier.md §6.C
+  "Caveat on hardware") and NVMe-class secondary storage (ZFS
+  on-top of the NVMe; §5 disk-budget notes on ARC caching
+  below).
 - Witness bytecode stride is `k` bytes per entry; at K=19 with
   ~10⁹ forms the per-layer witness arena is ~19 GB on its own.
 
@@ -134,17 +143,21 @@ This has two load-bearing properties:
 1. **The partition of a fingerprint depends only on the fingerprint**,
    not on which kernel launch produced it. So dedup can be done
    per-partition with no cross-partition communication.
-2. **The 128-bit FNV-1a dual-channel output is assumed uniform in
-   its high bits.** Avalanche on FNV's primes is well-studied for
-   low-entropy input and statistically indistinguishable from
-   random for this construction, but that uniformity has NOT been
-   empirically validated at the scales this doc targets. Section 10
-   specifies a measurement plan (histogram `(fp >> 56)` over all
-   K=17 forms and chi-squared against uniform).
+2. **The 128-bit FNV-1a dual-channel output is measured uniform in
+   its high bits.** Avalanche on FNV's primes was previously
+   only argued from theory. Experiment E1 (§10) has now MEASURED
+   `(fp_hi >> 56)` at K=17 scale (91M samples, ratio 1.012,
+   χ² = 303 on 255 dof) — PASS, no structured bias. `fp_lo`
+   cross-checked at 1.011 (also PASS; relevant to Scheme A
+   composition). The XOR-fold / Fibonacci / xxh3-128 / quantile
+   remediation ladder in §10 and §3 "Non-uniform bins" is
+   retained as documented contingency but is **not triggered
+   under the measured distribution** and is not on the
+   implementation critical path.
 
 **Choice of R.** Three constraints:
 
-- Per-partition host buffer must fit comfortably in the 128 GB
+- Per-partition host buffer must fit comfortably in the 94 GB
   host budget alongside witness arenas. At K=21 with |R_21| ≈
   10¹⁰ (UNMEASURED projection), each partition holds
   ~10¹⁰/P entries × 16 B ≈ 160 GB / P. We need 160/P ≤ 16 GB →
@@ -165,7 +178,7 @@ identifies the partition; the scatter kernel's per-thread bin
 lookup is a `fp_hi >> 56` shift. 8-bit radix matches CUB's
 internal default. Largest partition at K=21 under the |R_21| ≈
 10¹⁰ projection (UNMEASURED) is ~10¹⁰/256 × 16 B ≈ 625 MB —
-comfortably in-core on the 128 GB host. Storage of P × P =
+comfortably in-core on the 94 GB host. Storage of P × P =
 65,536 metadata entries per layer is ~1 MB; negligible.
 
 ### Cross-layer dedup registry
@@ -218,33 +231,45 @@ partition hash changes. Specifics:
   their top bytes are statistically independent.
 - **Adopting Scheme A mid-build requires a one-time
   re-partitioning pass** over every retained layer. At K=21
-  with 370 GB per layer on disk, the decomposed I/O cost is
-  `sequential read at ~6 GB/s = 62 s` plus `scatter write at
-  ~5 GB/s = 74 s`, summing to **136 s of I/O**. The
-  re-scattered output is **unsorted in the new ordering** —
-  partitioning is by `fp_lo >> 56`, while the source was
-  sorted by full `fp_hi`. Every destination partition needs a
-  post-scatter sort. On the host this is DRAM-bandwidth-
-  limited: a parallel sort of ~160 GB of fingerprints moves
-  roughly 8× the data as a multi-pass RMW, giving 160 GB × 8
-  passes / (25-50 GB/s) ≈ **30-55 s per layer of host sort**
-  (note: the ×8 pass factor for merge-sort RMW is what keeps
-  this from being the nominal `160 GB / 25-50 GB/s ≈ 3-6 s`
-  single-pass figure). Total realistic K=21 re-partitioning
-  summed strictly (no I/O overlap with sort): **166-191 s**
-  (62 s read + 74 s write + 30-55 s sort). With some
-  read/write overlap the lower end tightens modestly.
-  Smaller layers (K ≤ 19) combine to <10 s.
-- **E1 must be run separately for `fp_lo >> 56`.** The
-  Section 10 E1 uniformity measurement on the top 8 bits of
+  with 370 GB per layer on disk (uncompressed; compressed
+  arena ~58 GB at zstd-3 per witness_arena_streaming.md §7),
+  the disk-I/O budget is now bounded by merge bandwidth, not
+  raw drive throughput. On the measured ZFS-ARC-warm target
+  filesystem, bulk sequential read/write for a 625 MB buffer
+  clocks 12-14 GB/s (streaming_frontier.md §6.D MEASURED),
+  but single-threaded merge code caps end-to-end at 2.11 GB/s.
+  Taking the merge-capped path: `merge-bound read+write ≈
+  370 GB / 2 GB/s = 185 s` worst case (single-threaded);
+  rayon-parallel merge would project 5-10× higher (UNMEASURED
+  — see §5 "Disk budget under ZFS-ARC"). The re-scattered
+  output is **unsorted in the new ordering** — partitioning
+  is by `fp_lo >> 56`, while the source was sorted by full
+  `fp_hi`. Every destination partition needs a post-scatter
+  sort. On the host this has now been measured: `rayon
+  par_sort_unstable` on a 625 MB u128 buffer sustains
+  **4.42 GB/s** (streaming_frontier.md §6.C MEASURED), so
+  sorting 160 GB serialized is `160 / 4.42 ≈ 36 s`
+  (DRAM-bandwidth-shared across partitions — parallelizing
+  across partitions does not meaningfully accelerate past
+  the first concurrent sort). Total realistic K=21
+  re-partitioning summed strictly (no I/O overlap with sort):
+  **~220 s worst-case single-threaded merge + 36 s sort =
+  ~256 s**; or **~60-80 s under rayon-parallel merge
+  (UNMEASURED)**. Smaller layers (K ≤ 19) combine to <10 s.
+- **E1 MEASURED for `fp_lo >> 56` as well as `fp_hi >> 56`.**
+  The §10 E1 uniformity measurement on the top 8 bits of
   the 128-bit `fp_hi` is **NOT** automatically a uniformity
-  proof for `fp_lo >> 56`. The two channels use different FNV
-  primes and may have independent distributional properties
-  on pool-structured input. Before committing to Scheme A,
-  run an E1-style experiment on `fp_lo >> 56` at K=17 and
-  check max/min ≤ 1.10. If it fails, use a structurally
-  different hash (see Remediation ladder in §10 E1 below) —
-  not the sibling 128-bit channel.
+  proof for `fp_lo >> 56` — the two channels use different
+  FNV primes and may have independent distributional
+  properties on pool-structured input — but both channels
+  have been measured independently at K=17. Measured
+  2026-04-22: `fp_hi >> 56` ratio = 1.012; `fp_lo >> 56`
+  ratio = 1.011 (cross-checked in §10 E1 and
+  streaming_frontier.md §6.B/§6.G). Both channels are
+  individually suitable as the partition key under Scheme A.
+  The "run E1 on fp_lo before committing to Scheme A" step
+  is retired. Contingency if a future workload regresses:
+  the remediation ladder in §10 E1 still applies.
 
 - **Per-entry registry size** drops from 16 B (u128) to 8 B
   (u64) plus a side channel for the witness index used by
@@ -284,7 +309,9 @@ partition hash changes. Specifics:
 Integration bookkeeping when both land:
 
 1. One-time re-partition pass over every retained layer
-   (~166-191 s at K=21 — see cost breakdown above).
+   (~60-80 s under rayon-parallel merge + ~36 s sort at K=21,
+   UNMEASURED for the parallel-merge path; ~256 s on
+   single-threaded merge code — see cost breakdown above).
 2. Collision-recheck compare-function slot on
    `PartitionedRegistry::contains()`. If the match returns
    true but the pool recheck fails, the probe is demoted to
@@ -294,6 +321,10 @@ Integration bookkeeping when both land:
    recheck path runs a handful of times per layer at most;
    it does not dominate any phase of dedup.
 3. Independent E1 validation of `fp_lo >> 56` uniformity.
+   **MEASURED**: at K=17 scale, `fp_lo >> 56` ratio = 1.011
+   (PASS, matches fp_hi result within measurement noise).
+   See §10 E1 and streaming_frontier.md §6.B for the
+   cross-doc record.
 
 ### The Catalan pair-join complication
 
@@ -492,14 +523,18 @@ overflow event, amortized cost is negligible unless overflow
 is frequent — which Section 10 measures via a dedicated bin
 uniformity experiment at K=13.
 
-**Non-uniform bins.** If the Section 10 chi-squared test rejects
-uniformity, the fix is either (a) XOR-fold the top 64 bits of
-`fp_hi` before extracting partition id (adds one `xor` and one
-`shift` per output thread, preserves the partition-id-from-fp-alone
-property) or (b) use a multiplicative mixer (e.g. Fibonacci
-hashing: `p = (fp_hi * 0x9E3779B97F4A7C15) >> (64 - R)`). Both
-are drop-in and preserve all correctness properties; only their
-k-sigma sizing stays the same.
+**Non-uniform bins (not triggered under measured E1 PASS).**
+The §10 chi-squared test was measured at K=17 with ratio
+1.012 / χ² = 303 on 91M samples (PASS). Retained as
+contingency: if a future workload regresses uniformity, the
+fix is either (a) XOR-fold the top 64 bits of `fp_hi`
+before extracting partition id (adds one `xor` and one
+`shift` per output thread, preserves the partition-id-from-
+fp-alone property) or (b) use a multiplicative mixer (e.g.
+Fibonacci hashing: `p = (fp_hi * 0x9E3779B97F4A7C15) >> (64
+- R)`). Both are drop-in and preserve all correctness
+properties; only their k-sigma sizing stays the same. Not on
+the critical path for the initial landing.
 
 ---
 
@@ -630,38 +665,39 @@ depends strongly on the partition-id distribution:
   `__match_any_sync` + `__popc` instructions, single-issue on
   Ada; the downside risk is near-zero.
 
-**Recommendation ladder (conditional on E1 outcome):**
+**Recommendation ladder (E1 MEASURED PASS — branch 1
+selected; 2 and 3 remain as contingency):**
 
-1. **If E1 shows max/min ≤ 1.10 (uniform, expected case):**
-   warp aggregation is a **tactical 7% optimization**, not a
-   qualitative change. The *primary* mechanism that avoids
-   the naive per-thread atomic cliff is simply that per-line
-   contention at P=256 / 10⁹ threads is already absorbed by
-   L2 under any reasonable scatter implementation; naive
-   `atomicAdd` on u32 counters spread across 16 cache lines
-   is not the kernels-of-seconds disaster the naive analysis
-   above suggests once warp scheduling is accounted for.
-   **Preferred path at uniform: CUB `DeviceHistogram` +
-   exclusive-scan scatter (two passes)** — simpler code, no
-   warp-primitive subtleties, two passes at 1 TB/s VRAM for
-   21 GB output is ~42 ms, same ballpark as the warp-
-   aggregated single-pass.
-2. **If E1 shows max/min ∈ [1.10, 1.25]:** warp aggregation
-   absorbs the skew; keep it as primary.
-3. **If E1 shows max/min > 1.25:** fix the partition hash
-   (XOR-fold or Fibonacci mixing, §3 "Non-uniform bins")
-   *before* choosing the scatter primitive; the scatter
-   primitive decision is then downstream of a uniform
-   post-remix distribution.
+1. **E1 MEASURED max/min = 1.012 (well below 1.10; uniform
+   as expected):** warp aggregation is a **tactical 7%
+   optimization**, not a qualitative change. The *primary*
+   mechanism that avoids the naive per-thread atomic cliff
+   is simply that per-line contention at P=256 / 10⁹ threads
+   is already absorbed by L2 under any reasonable scatter
+   implementation; naive `atomicAdd` on u32 counters spread
+   across 16 cache lines is not the kernels-of-seconds
+   disaster the naive analysis above suggests once warp
+   scheduling is accounted for. **Preferred path at measured
+   uniformity: CUB `DeviceHistogram` + exclusive-scan
+   scatter (two passes)** — simpler code, no warp-primitive
+   subtleties, two passes at 1 TB/s VRAM for 21 GB output is
+   ~42 ms, same ballpark as the warp-aggregated single-pass.
+2. **Contingency (not triggered) — max/min ∈ [1.10, 1.25]:**
+   warp aggregation absorbs the skew; keep it as primary.
+3. **Contingency (not triggered) — max/min > 1.25:** fix
+   the partition hash (XOR-fold or Fibonacci mixing, §3
+   "Non-uniform bins") *before* choosing the scatter
+   primitive; the scatter primitive decision is then
+   downstream of a uniform post-remix distribution.
 
 The earlier draft claimed warp aggregation as the primary
-recommendation unconditionally. Under the E1 acceptance
-criterion (uniform FNV-128), that claim is not justified by
-a large intrinsic win; warp aggregation is a modest tactical
-improvement worth ~7% of scatter time. The two-pass
-`DeviceHistogram` + scan is the equally-good low-complexity
-alternative. Defer the final choice to the E2 measurement
-(Section 10).
+recommendation unconditionally. Under the MEASURED E1 result
+(uniform FNV-128 at ratio 1.012), that claim is not
+justified by a large intrinsic win; warp aggregation is a
+modest tactical improvement worth ~7% of scatter time. The
+two-pass `DeviceHistogram` + scan is the equally-good low-
+complexity alternative. Defer the final choice to the E2
+measurement (Section 10).
 
 Throughput projection (scatter, either variant): write-heavy
 (2× u64 per valid thread), minimal input reads. At 21 GB
@@ -750,67 +786,102 @@ at K=21. Section 5 quantifies it against per-kernel times.
 At K=21, layer 21 has `|R_21|` ≈ 10¹⁰ forms (per DESIGN
 projections):
 
-| Data | Bytes |
-| --- | --- |
-| Fingerprints | 10¹⁰ × 16 = 160 GB |
-| Witnesses (stride 21) | 10¹⁰ × 21 = 210 GB |
-| Total per layer | 370 GB |
+| Data | Bytes (uncompressed) | Bytes (zstd-3) |
+| --- | --- | --- |
+| Fingerprints | 10¹⁰ × 16 = 160 GB | ~160 GB (measured fp streams zstd-3 = 1.00-1.05×, essentially incompressible — witness_arena_streaming.md §7) |
+| Witnesses (stride 21) | 10¹⁰ × 21 = 210 GB | ~65 GB (measured 3.24× on the K=17 arena, projects to ~58-65 GB at K=21) |
+| Total per layer | 370 GB | ~225 GB |
 
-NVMe on the target machine is a PCIe 4.0 drive at ~6 GB/s read,
-~5 GB/s write. Full layer write is 370 GB / 5 = 74 s. Full
-layer read (for subsequent layers' join) is 370 / 6 ≈ 62 s.
+**Disk budget under ZFS-ARC.** The earlier draft's
+`~5-6 GB/s per NVMe drive` steady-state model is no longer
+the binding constraint. streaming_frontier.md §6.D (MEASURED,
+ZFS on NVMe, 2026-04-22) clocks sequential writes at
+**12.38 GB/s** and reads at **14.55 GB/s** on 625 MB buffers
+— but these reflect the ZFS ARC + page cache, not bare-metal
+NVMe. The merge step in the same benchmark caps end-to-end at
+**2.11 GB/s (single-threaded)**. Under the warm-cache /
+ARC-hit path (which covers layer-write-then-reread patterns
+within a single layer), the disk budget simplifies to:
+
+- Bulk write of the new layer: 370 GB / 12.4 GB/s ≈ **30 s**
+  (warm-cache, zstd-3-in-flight would write ~225 GB / 12.4 ≈
+  **18 s**).
+- Bulk sequential read of a prior layer: 370 GB / 14.5 GB/s ≈
+  **26 s** (warm), or ~16 s at zstd-3.
+- **Single-threaded merge is the real bottleneck**: 370 GB /
+  2 GB/s ≈ **185 s**, which swamps the raw disk figures. A
+  rayon-parallel k-way merge is projected to 10-15 GB/s
+  aggregate (5-10× over single-threaded) → **~25-40 s**, but
+  **UNMEASURED**. Until 6.D.1 lands, treat 2 GB/s as the
+  ceiling on merge-dominated phases.
+
+Under cold-cache (fresh-boot) conditions, bare-metal NVMe on
+PCIe 4.0 sustains 2-5 GB/s per drive; the warm-cache numbers
+apply only to layer-write + immediate-reread patterns within
+a single layer.
 
 But we don't need to read the full layer every time: a join
 at layer k+2 (=23) with decomposition (k_a, k_b) reads
 `R_{k_a}` and `R_{k_b}` *once*. Decomposition at k=23 where
-k_a = 21 is a single load of R_21 = 370 GB.
+k_a = 21 is a single load of R_21 = 370 GB (or ~225 GB at
+zstd-3 inline).
 
-Per-layer total disk I/O for a single layer:
+Per-layer total disk I/O for a single layer (K=21):
 
-- Write new layer (370 GB): 370 / 5 = ~74 s
+- Write new layer (370 GB raw or 225 GB at zstd-3 inline):
+  370 GB / 12.4 ≈ 30 s raw or 225 GB / 12.4 ≈ **18 s
+  compressed** under warm-cache (§6.D). Cold-cache would be
+  ~60-150 s per drive, out of scope for the within-run budget
+  but relevant for job restart.
 - Read R_k inputs for this layer's decompositions (pairs like
   (k_a=1..19, k_b = k-1-k_a)): sum of all `R_k'` for k' < k.
-  At layer 21: roughly 16 GB (R_19) plus 2.6 GB (R_17) plus
-  lower → ~22 GB total kernel-input read at ~6 GB/s ≈
-  **4 s**. Not dominant.
-- **Prior-layer registry merge read.** The streaming flow in
-  §5 "Streaming discipline" loads each prior-layer partition's
-  fp+witness *from disk* during the merge step (step 4, sub-
-  step "Load prior layer's partition p"). Per partition that's
-  625 MB fp + 820 MB witness = 1.45 GB; summed across 256
-  partitions it is the full 370 GB prior-layer footprint,
-  read at ~6 GB/s = **62 s**. This read cost is distinct from
-  the kernel-input read above: kernel-input reads `R_{k_a}`
-  and `R_{k_b}` once per decomp (22 GB total across the
-  layer); the merge read pulls the prior layer's own
-  partition of the `all_fps` registry so the new-layer
-  ingress can be merged against it before the partition is
-  flushed back to disk.
+  At layer 21: roughly 16 GB (R_19) plus 1.46 GB (R_17
+  fingerprints, measured) plus lower → ~17-19 GB total
+  kernel-input read at 14 GB/s ≈ **1.5 s**. Not dominant.
+- **Prior-layer registry merge is the binding constraint.**
+  The streaming flow in §5 "Streaming discipline" loads each
+  prior-layer partition's fp+witness *from disk* during the
+  merge step (step 4, sub-step "Load prior layer's partition
+  p"). Per partition that's 625 MB fp + 820 MB witness =
+  1.45 GB; summed across 256 partitions that is the full
+  370 GB prior-layer footprint. At warm-cache read speed
+  (14 GB/s) the raw read is ~26 s; at zstd-3 it's ~16 s. But
+  the **merge step itself is single-threaded at 2.11 GB/s**
+  (§6.D) — sort-merging the new ingress against the resident
+  prior-layer partition moves 2× the data and clocks
+  `740 GB / 2 GB/s ≈ 370 s` in the naive serial path. Under
+  rayon-parallel merge (projected 10-15 GB/s, UNMEASURED),
+  the same work is 50-75 s.
 - **Re-partitioning** (if adaptive R changes across layers):
   one radix pass per k' < k = one full read + one full write
   of each prior layer's files. At layer 21 re-partitioned once
-  at startup, that's roughly 16 + 2.6 GB = 19 GB * (read +
-  write) = 38 GB → 7 s. Negligible if R is fixed; O(layers)
-  passes if R adapts.
+  at startup, that's roughly 16 + 1.46 GB = 17.5 GB × (read +
+  write) = 35 GB → **~2.5 s** under warm cache. Negligible if
+  R is fixed; O(layers) passes if R adapts.
 
-**Disk bandwidth budget for K=21 (single NVMe)**: 74 s write
-+ 62 s prior-layer merge read + 4 s kernel-input read ≈
-**140 s per layer** (sort-dominated once DRAM-bound host sort
-is added in §7). Under RAID0 across 4 PCIe 4.0 NVMe drives
-(aggregate ~20 GB/s write / 24 GB/s read), the same budget
-falls to 370/20 + 370/24 + 22/24 ≈ 19 s + 15 s + 1 s =
-**~35-40 s**. Summed across layers 1–21: most layers are
-tiny, so the K=21 cost dominates. Total disk time across
-the full sweep on single NVMe: ~140 s per layer at K=21
-plus <3 s at K ≤ 19 ≈ ~143 s.
+**Disk+merge budget for K=21 (single NVMe, warm ZFS-ARC):**
+on the rayon-parallel-merge projection (UNMEASURED,
+§6.D.1 follow-up), the per-layer total lands at
+**~65-95 s**: 18 s compressed write + 16 s compressed
+prior-layer read + 50-75 s rayon merge + ~1.5 s kernel-input
+read. On the single-threaded-merge path that is currently
+measured, the merge step alone balloons to 370 s, dominating
+every other phase. RAID0 across 4 PCIe 4.0 drives does not
+help: the bottleneck is merge code, not aggregate drive
+bandwidth. The optimization ladder for K=21 wall-clock is
+therefore (a) rayon-parallel merge (§6.D.1 follow-up, highest
+payoff), (b) zstd-3 inline compression (measured 3.24× on
+the witness arena, ~45% disk footprint reduction), (c)
+witness_arena_streaming.md §7's lazy-rehydrate schemes.
 
 ### Streaming discipline: strict one-partition-at-a-time
 
-The 128 GB host cannot hold all 256 partitions of a K=21
+The 94 GB host cannot hold all 256 partitions of a K=21
 layer simultaneously — that is 256 × 625 MB = 160 GB of
 fingerprints plus 256 × 820 MB = 210 GB of witnesses = 370 GB.
-Host RAM caps the working set. **The design is therefore
-strict one-partition-at-a-time:**
+Host RAM caps the working set even at the earlier 128 GB
+assumption. **The design is therefore strict one-partition-
+at-a-time:**
 
 1. At layer start, all 256 partitions of the prior layer are
    on disk; the in-memory state of `PartitionedRegistry` is
@@ -863,7 +934,7 @@ LRU cache in this design**; LRU only enters for
 `equiv-audit` consumers that want to walk the whole layer
 (Section 8 "Equiv-audit compatibility"). The one-at-a-time
 discipline is a property of the main frontier build loop and
-not negotiable for K=21 on 128 GB hosts.
+not negotiable for K=21 on 94 GB hosts.
 
 Peak VRAM after step 2: ~21 GB (one K=19 launch's output at
 18 B/pair × 1.17×10⁹ pairs). After step 3: ~21 GB scatter
@@ -900,7 +971,7 @@ pair count, so per-decomposition cost is linear in pair count
 
 ## 6. Memory budgets
 
-### K=17 (baseline today)
+### K=17 (baseline today, in-memory works)
 
 - |R_17| = **9.14×10⁷ forms** (measured 2026-04-22 on RTX 4090;
   prior drafts cited 1.6×10⁸ — retracted, the measured value is
@@ -912,24 +983,39 @@ pair count, so per-decomposition cost is linear in pair count
 - Kernel output: at most 10⁸ pairs / launch × 18 B = 1.8 GB.
   Fits 24 GB VRAM.
 - **Conclusion**: partitioning is pure overhead at K=17. No
-  benefit, some cost. Decision: enable partitioning only at
-  K ≥ 19 (runtime flag `FRONTIER_PARTITION_FROM_K=19`).
+  benefit, some cost. Full K=17 build completes in 7.73 s
+  in-memory (streaming_frontier.md §3.A MEASURED).
 
-### K=19 (current ceiling)
+### K=19 (MEASURED OOM on 94 GB host — partitioning is now mandatory)
 
-- |R_19| ≈ 10⁹ forms (UNMEASURED projection).
-- all_fps: 10⁹ × 16 B = 16 GB. Host fits but near the 128 GB
-  limit when combined with witness arenas.
-- Witnesses: 10⁹ × 19 B = 19 GB on host.
-- Kernel output per largest-decomp launch: 1.17×10⁹ × 18 B =
-  **21.1 GB**. **Does not fit** in 24 GB VRAM if both input
-  R_k witnesses and output are resident. Must tile.
+- |R_19| ≈ 10⁹ forms (UNMEASURED projection; 10× per 2-layer
+  step from K=17's 9.14×10⁷).
+- all_fps projection: 10⁹ × 16 B = 16 GB. Witnesses at stride
+  19 add another 19 GB. Kernel-output buffer for the largest
+  decomp is 21.1 GB (1.17×10⁹ pairs × 18 B). The projected
+  combined working set is 40-60 GB on paper, which would have
+  been survivable on a 128 GB host.
+- **Reality**: `dump_k19_frontier` on the target
+  94 GB host **OOMed** (streaming_frontier.md §0 / §3.E
+  MEASURED, 2026-04-22). The real peak exceeded the
+  projection — allocator fragmentation on the layer-
+  accumulating path, sort scratch during the par_sort_unstable
+  step, and the full kernel-output buffer appear to coexist
+  briefly. **The in-memory driver is infeasible at K=19 on
+  this host, period.**
 - With P=256 partitioning: each partition holds ~6×10⁶
   forms × 16 B = 62 MB. 256 partitions × 62 MB = 16 GB
-  (unchanged total — partitioning is a reshape, not a reduction).
-  But peak host working set drops: only the active
-  partition's sort-unique working memory (~200 MB) is live.
-- **New ceiling**: K=19 runs comfortably.
+  (total unchanged — partitioning is a reshape, not a
+  reduction). But peak host working set drops: only the active
+  partition's sort-unique working memory (~3-4 GB including
+  merge scratch) is live at a time. **This is what makes
+  K=19 achievable at all on 94 GB.**
+- Partitioning is therefore **the unblock for K=19**, not just
+  an optimization for K=21+. The earlier framing ("K=17 is the
+  largest in-memory-feasible layer, K=21 is where partitioning
+  becomes mandatory") is superseded by the measured K=19 OOM:
+  partitioning crosses from "overhead at K=17" to "mandatory
+  at K=19".
 
 ### K=21 (next milestone)
 
@@ -937,14 +1023,17 @@ pair count, so per-decomposition cost is linear in pair count
   from the K=17→K=19 asymmetric-dominance pattern; see §7
   "Sensitivity to |R_23| assumption" for the growth-factor
   caveat).
-- all_fps: 10¹⁰ × 16 B = 160 GB. **Exceeds host 128 GB.**
-  Disk-backing is mandatory.
-- Witnesses: 10¹⁰ × 21 B = 210 GB. Must be disk-backed.
+- all_fps: 10¹⁰ × 16 B = 160 GB. **Exceeds 94 GB host by
+  far.** Disk-backing is mandatory.
+- Witnesses: 10¹⁰ × 21 B = 210 GB raw, ~65 GB at zstd-3
+  inline (witness_arena_streaming.md §7 MEASURED 3.24×).
+  Must be disk-backed.
 - Kernel output per tile: 5×10⁸ × 18 B = **9.0 GB**. Fits
   24 GB VRAM with room for scatter buffer (also 9.0 GB).
 - Per-partition registry: 625 MB fingerprints + 820 MB
-  witnesses = 1.4 GB. Fits host RAM per partition; 256
-  partitions × 1.4 GB = 360 GB on disk.
+  witnesses = 1.4 GB raw per partition (or 625 MB fps + ~250 MB
+  witness at zstd-3). Fits host RAM per partition; 256
+  partitions × 1.4 GB = 360 GB on disk raw, ~225 GB compressed.
 
 **Host active memory at K=21 (arithmetic).** §5's strict
 one-partition-at-a-time discipline admits two granularities
@@ -1000,14 +1089,16 @@ dominates; each sorted run at K=21 is 625 MB fps + 820 MB
 witness = 1.45 GB, and rayon's parallel merge uses ≈ 2× that
 as scratch). The 16.8 GB "tile-granular" figure is a
 conservative upper bound on top of what the discipline
-allows. Both comfortably under 128 GB. All 256 partitions
+allows. Both comfortably under 94 GB. All 256 partitions
 resident would be 160 GB for fps alone, which is why the
 streaming discipline is mandatory regardless of granularity.
 
-- **Disk I/O**: 370 GB per-layer write at 5 GB/s = 74 s;
-  370 GB prior-layer merge read at 6 GB/s = 62 s; 22 GB
-  kernel-input read at 6 GB/s ≈ 4 s. Total ≈ **140 s at
-  single NVMe** (35-40 s under 4-drive RAID0).
+- **Disk I/O** (warm ZFS-ARC, §5 measured):
+  **single-threaded-merge bound** lands at ~370 s (merge
+  dominates); **rayon-parallel-merge projection (UNMEASURED)**
+  lands at **~65-95 s** per layer under zstd-3 inline. Raw
+  drive bandwidth is no longer binding under warm cache; see
+  §5 "Disk budget under ZFS-ARC".
 
 ### K=23 (stretch)
 
@@ -1015,13 +1106,21 @@ streaming discipline is mandatory regardless of granularity.
   layer-23 growth factor holding near 10×. (Section 7 details
   the sensitivity of the wall-clock estimate to this
   assumption.)
-- all_fps: 10¹¹ × 16 B = 1.6 TB. Disk-only; even mmap'd
-  partitions spill disk cache.
-- Witnesses: 10¹¹ × 23 B = 2.3 TB.
+- all_fps: 10¹¹ × 16 B = 1.6 TB raw (**essentially
+  incompressible** under general-purpose compressors —
+  witness_arena_streaming.md §7 MEASURED fp zstd-3 =
+  1.00-1.05×). Disk-only; even mmap'd partitions spill disk
+  cache.
+- Witnesses: 10¹¹ × 23 B = 2.3 TB raw. At zstd-3 inline
+  (MEASURED 3.24× on the K=17 arena, same ratio observed at
+  K=11/13/15/17 with ~1% variance), this becomes
+  **~710 GB compressed**.
 - Per-partition at P=256: 1.6 TB / 256 ≈ 6.25 GB fingerprints
-  + 2.3 TB / 256 ≈ 9 GB witness = **~15 GB/partition**. A
-  single partition resident fits 128 GB; 256 × 15 = 3.9 TB
-  on disk.
+  + 2.3 TB / 256 ≈ 9 GB witness raw (or ~2.8 GB compressed)
+  = **~15 GB/partition raw, ~9 GB/partition with compressed
+  witness**. A single partition resident fits 94 GB; 256 ×
+  15 = 3.9 TB on disk raw, or **~2.3 TB compressed** (fits
+  the 2.6 TB NVMe available with ~13% headroom).
 - **Host peak at K=23 (partition-granular streaming).**
   Because one partition alone is 15 GB and the streaming
   discipline keeps the prior-layer partition resident while
@@ -1032,22 +1131,25 @@ streaming discipline is mandatory regardless of granularity.
   + merge/sort scratch ~30 GB (2× largest sorted run of
   15 GB) + per-partition scatter slice ~35 MB +
   Rust/thread-pool overhead ~2 GB = **~65 GB active**.
-  Fits 128 GB host. This is much larger than the K=21
+  Fits 94 GB host (with only ~29 GB headroom — tighter than
+  the K=21 case). This is much larger than the K=21
   partition-granular 7.9 GB figure because each partition is
   10× larger at K=23.
-- Disk peak I/O: **3.9 TB total write** (2.3 TB witnesses +
-  1.6 TB fp registry; 2.304 + 1.6 = 3.904 TB → 3.9 TB) at
-  5 GB/s = 780 s per layer. Cumulative at layer 23: ~13 min
-  disk I/O (witness-dominated, with fp registry as a ~40%
-  contributor).
-- Witness compression is a **working hypothesis, not a
-  measured result** — owned by
-  `docs/research/witness_arena_streaming.md` §7. The witness
-  bytecode has structural redundancy (repeated leaf-kind
-  indices within a layer's witnesses, OP_EML sequences), so
-  general-purpose compressors should find something. Until
-  that measurement lands, the K=23 witness budget is an upper
-  bound (uncompressed).
+- Disk peak I/O: **3.9 TB total write uncompressed / ~2.3 TB
+  compressed** (fp registry is incompressible at ~1.6 TB;
+  witness arena compresses 3.24× to ~710 GB; total
+  ~2.3 TB). Under warm ZFS-ARC at 12 GB/s write, the
+  compressed-inline path projects to **~190 s raw write**
+  (merge-path separate); merge-step single-threaded at 2 GB/s
+  drives the real wall-clock (see §7). Cumulative at layer
+  23: ~13 min disk I/O under single-threaded merge,
+  substantially less under rayon-parallel merge (§6.D.1
+  follow-up, UNMEASURED).
+- Witness compression is **MEASURED** at 3.24× (zstd-3)
+  across K=11/13/15/17 in witness_arena_streaming.md §7; the
+  ratio is stable within ±1% as |R_k| grows 10× per 2-layer
+  step. Extrapolating to K=23 gives ~710 GB witness on disk
+  (from 2.3 TB raw).
 - Fingerprint-registry compression is owned by this doc's
   experiment E3 (Section 10). For a sorted integer sequence
   of N entries drawn from universe U, Elias-Fano asymptotes
@@ -1056,7 +1158,10 @@ streaming discipline is mandatory regardless of granularity.
   - **u128 K=23 registry** (N=10¹¹, U=2¹²⁸):
     log₂(2¹²⁸/10¹¹) + 2 ≈ 93.5 bits/entry vs 128 stored =
     **~1.37× compression** → 1.6 TB → ~1.17 TB (saves
-    ~430 GB). UNMEASURED.
+    ~430 GB). UNMEASURED. General-purpose compressors
+    (LZ4/zstd/gzip) reach 1.00-1.05× on u128 fp streams at
+    K=11/13/15 — MEASURED, witness_arena_streaming.md §7;
+    EF is the only path to meaningful fp compression.
   - **u64 K=23 registry (Scheme A, raw 800 GB)**
     (N=10¹¹, U=2⁶⁴): log₂(2⁶⁴/10¹¹) + 2 ≈ 29.5 bits/entry
     vs 64 stored = **~2.17× compression** → 800 GB →
@@ -1067,22 +1172,32 @@ streaming discipline is mandatory regardless of granularity.
 
 ### Summary table
 
-| K | |R_k| | FP bytes | Wit bytes | VRAM peak | Host peak | Disk |
+| K | |R_k| | FP bytes | Wit bytes raw / zstd-3 | VRAM peak | Host peak | Disk (uncompressed / compressed) |
 | :-: | :-: | :-: | :-: | :-: | :-: | :-: |
-| 17 | 1.6×10⁸ | 2.6 GB | 2.7 GB | 1.8 GB | 6 GB | — |
-| 19 | 10⁹ (UNMEASURED) | 16 GB | 19 GB | 21 GB | 40 GB | 0 (in-core) |
-| 21 | 10¹⁰ (UNMEASURED) | 160 GB | 210 GB | 18 GB (tiled: 9 GB kernel out + 9 GB scatter bins) | ~7.9 GB active (partition-granular) | 370 GB |
-| 23 | 10¹¹ (UNMEASURED) | 1.6 TB | 2.3 TB | 18 GB (tiled) | ~65 GB active (partition-granular; per-partition 10× K=21) | 3.9 TB (uncompressed) |
+| 17 | 9.14×10⁷ (MEASURED) | 1.46 GB | 1.55 GB / 480 MB | 1.8 GB | 6 GB (in-memory OK) | — |
+| 19 | 10⁹ (UNMEASURED) | 16 GB | 19 GB / ~5.9 GB | 21 GB (must tile) | 40-60 GB projected; MEASURED OOM at ≥94 GB on in-memory driver → partitioning mandatory (~4 GB active partition-granular) | 0 in-memory OOMed; ~35 GB / ~22 GB partitioned |
+| 21 | 10¹⁰ (UNMEASURED) | 160 GB | 210 GB / ~65 GB | 18 GB (tiled: 9 GB kernel out + 9 GB scatter bins) | ~7.9 GB active (partition-granular) | 370 GB / ~225 GB |
+| 23 | 10¹¹ (UNMEASURED) | 1.6 TB | 2.3 TB / ~710 GB | 18 GB (tiled) | ~65 GB active (partition-granular; per-partition 10× K=21) | 3.9 TB / ~2.3 TB |
 
-UNMEASURED: K=21 and K=23 rows are projections from the
+Compressed columns reflect witness_arena_streaming.md §7
+MEASURED 3.24× zstd-3 on the K=17 arena (stable within ±1%
+at K=11/13/15/17) applied to the witness column; fp columns
+are unchanged because u128 fp streams are measured
+incompressible at zstd-3 (1.00-1.05×). K=17 in-memory is
+MEASURED as working (7.73 s full build). K=19 in-memory is
+MEASURED as OOM on 94 GB; partitioning is the mandatory
+alternative. K=21 and K=23 rows are projections from the
 K=17→K=19 pattern; |R_21|/|R_23| pin-down is the **K=21
 pilot checkpoint** in §10 (E4 measures per-partition sort
 wall time at K=13/15/17 and does NOT pin |R_k| at K=21 or
 K=23).
 
 **Conclusion: the scheme works up to K=23 on a single 24 GB
-GPU + 128 GB host + ~4 TB NVMe.** K=25 would need ~40 TB disk
-and weeks of runtime; out of scope for this design.
+GPU + 94 GB host + 2.6 TB NVMe (with zstd-3 witness
+compression bringing K=23 disk footprint to ~2.3 TB,
+comfortably within the 2.6 TB available).** K=25 would need
+~23 TB disk (uncompressed) or ~14 TB compressed and weeks of
+runtime; out of scope for this design.
 
 ---
 
@@ -1125,16 +1240,16 @@ quantities need to be kept distinct:
 
 The `launch_frontier.rs` module doc identifies K=19's
 ~1.17×10⁹ pairs as the **largest single decomp**. Cross-
-checking: the largest single decomp at K=19 is `|R_1| ×
-|R_17| = 4 × 1.6×10⁸ = 6.4×10⁸`; the full bidirectional pair
-`(1,17) + (17,1)` contributes `2 × |R_1| × |R_17| = 1.28×10⁹`
-(modulo a small correction for the exact seed-leaf count),
-which is ~1.17×10⁹ with seed-rounding. The module-doc figure
-is thus closer to the bidirectional pair than to a single
-direction; subsequent derivations in this doc use the
-bidirectional form for layer-total projections but call out
-the single-decomp form explicitly where per-launch kernel
-budgets matter.
+checking against MEASURED |R_17| = 9.14×10⁷: a naive
+`|R_1| × |R_17|` single decomp is 4 × 9.14×10⁷ = 3.66×10⁸;
+the bidirectional pair `(1,17) + (17,1)` without filter
+headroom is `2 × |R_1| × |R_17| ≈ 7.3×10⁸`. The module-doc
+~1.17×10⁹ number includes filter headroom (unfiltered pair
+counts before `valid` gating) — see streaming_frontier.md
+§3.A for the reconciliation. Subsequent derivations in this
+doc use the bidirectional form for layer-total projections
+but call out the single-decomp form explicitly where
+per-launch kernel budgets matter.
 
 Under asymmetric dominance with |R_k| growing ~10× per
 2-layer step (odd k → k+2):
@@ -1229,54 +1344,64 @@ Host-side per-partition dedup at K=21:
 
 - 256 × sort-unique on 625 MB each is DRAM-bandwidth-limited,
   not core-limited. Total fingerprint data per layer at K=21
-  ≈ 160 GB. Sustained DRAM bandwidth under parallel sort
-  across all cores is ~25-50 GB/s (measured elsewhere on
-  similar Zen hosts; the single-core 2 GB/s rayon figure does
-  NOT parallelize linearly because DRAM bandwidth saturates
-  first). The sort is a multi-pass read-modify-write (merge-
-  sort moves each element through roughly ~log₂(per-partition
-  run count) ≈ **8 passes** at the P=256 partition scale — not
-  a single streaming pass), so the total data moved through
-  DRAM per layer is **160 GB × 8 passes = ~1.3 TB**. Host
-  sort wall time is therefore 160 GB × 8 / (25-50 GB/s) ≈
-  **30-55 s**, which is the correct form — the nominal
-  single-pass reading `160 GB / (25-50 GB/s) ≈ 3-6 s` drops
-  the ×8 pass factor and understates sort time by ~10×.
+  ≈ 160 GB. **MEASURED rayon `par_sort_unstable` on 625 MB
+  u128 = 4.42 GB/s** (streaming_frontier.md §6.C, i9-13900K
+  / 32 threads / DDR5, median of 5 runs). u128 comparator
+  penalty vs u64 = 0.93× (essentially zero — u64 is
+  marginally slower per byte because it processes 2× the
+  entries). 256 serial partitions × 0.148 s per partition =
+  **~36 s serialized host sort** (streaming_frontier.md §6.C
+  has the full derivation: parallelism across partitions is
+  throttled by DRAM bandwidth once any one rayon sort
+  saturates the memory subsystem, so serial-across-
+  partitions is the relevant model). This measurement
+  **supersedes** the earlier 30-55 s range from a
+  `×8 multi-pass-merge / 25-50 GB/s bandwidth` model;
+  `par_sort_unstable` is a pattern-defeating quicksort, not
+  the 8-pass merge-sort the earlier form assumed, and the
+  measured throughput lands at the lower end of the prior
+  range.
 - Merge with historical `all_fps[p]` (same size): O(n)
   streaming merge at DRAM bandwidth → similar order-of-
   magnitude contribution (already amortized inside the sort's
   working-set pass).
 
-Disk I/O at K=21 (see Section 5): **~140 s single NVMe**
-(35-40 s under 4-drive RAID0). Note: this includes the
-previously-missing 62 s prior-layer merge read; earlier
-drafts reported 78 s single NVMe / 20-25 s RAID0, which
-undercounted the registry-merge read against the partitioned
-prior-layer files.
+Disk I/O at K=21 (see §5): the measurement picture on the
+target ZFS+NVMe host is **disk bandwidth is essentially free
+under warm ARC (12-14 GB/s); single-threaded merge at
+~2 GB/s is the real bottleneck**. Under rayon-parallel merge
+(projected 10-15 GB/s, UNMEASURED — see §5 and
+streaming_frontier.md §6.D.1 follow-up), the per-layer disk
++ merge budget lands at **~65-95 s**. Under single-threaded
+merge (MEASURED baseline) the merge phase alone balloons to
+~370 s, dominating everything else.
 
-**Per-layer wall time at K=21 (projected, UNMEASURED)**:
+**Per-layer wall time at K=21 (projected, UNMEASURED
+aggregate)**:
 
 | Phase | Time |
 | --- | --- |
-| Frontier + scatter kernel | 5–17 s (range: pair-count uncertainty) |
-| Per-partition sort + dedup (host, DRAM-BW-limited, ×8 pass factor) | 30–55 s |
-| Disk write (new layer) + prior-layer merge read + kernel-input read | 140 s single NVMe / 35-40 s RAID0 |
-| **Total (partial-overlap merge strategies)** | **~120-180 s per layer, K=21 (single NVMe); 70-95 s under RAID0** (UNMEASURED; merge-strategy dependent — the phases above sum to 175-212 s strictly sequential, and drop into the 120-180 s band once prior-layer merge I/O overlaps with the next tile's kernel+sort; cross-reference `streaming_frontier.md` which commits to the same 120-180 s range under analogous overlap assumptions) |
+| Frontier + scatter kernel | 5-17 s (range: pair-count uncertainty) |
+| Per-partition host sort (MEASURED 4.42 GB/s × 160 GB) | ~36 s |
+| Disk write + prior-layer merge read (warm ZFS-ARC, rayon-parallel merge projected) | **~65-95 s (UNMEASURED)** under rayon-parallel merge; ~370 s under single-threaded merge MEASURED baseline |
+| **Total under rayon-parallel merge projection (UNMEASURED)** | **~105-150 s per layer, K=21** (single NVMe warm ARC; disk+merge dominant, host sort ~36 s, kernel 5-17 s — rayon-parallel k-way merge remediation is the load-bearing UNMEASURED item; if merge stays single-threaded at 2 GB/s, the layer pushes to ~410-430 s dominated by merge) |
 
 The earlier "65 s kernel / 150 s total" figure used the wrong
 100× pair-count scaling; correcting to ~10× (asymmetric
 dominance) cuts kernel time by ~10× and shifts the layer
-budget from compute-bound to disk-bound. Disk I/O now
-dominates K=21 wall time even under the high end of the
-pair-count range (17 s kernel vs 140 s disk on single NVMe).
-`streaming_frontier.md` commits to the same 120-180 s
-single-NVMe range (also UNMEASURED; the spread reflects
-merge-strategy choices that differ between the partitioned
-and streaming designs).
+budget off kernel compute. The current bottleneck is
+**single-threaded merge code**, not disk bandwidth: warm ZFS
+ARC masks cold-cache disk cost within a layer (writes 12 GB/s,
+reads 14 GB/s MEASURED in §6.D), so once rayon-parallel
+merge lands the layer budget drops to the ~65-95 s band.
+`streaming_frontier.md` §3.E/§4 commits to the same
+projected range under analogous remediation assumptions.
 
 **Cumulative frontier build up to K=21**: dominated by K=21
-at ~120-180 s on single NVMe (70-95 s on RAID0). All
-previous layers combine to <15 s.
+at ~105-150 s on single NVMe under rayon-parallel-merge
+projection (~410-430 s under measured single-threaded merge
+baseline). All previous layers combine to <10 s (K=17 is
+7.73 s MEASURED).
 
 ### Per-layer wall time at K=23 (corrected)
 
@@ -1286,11 +1411,11 @@ asymmetric-dominance argument above; total K=23 pairs ~10¹¹):
 | Phase | Derivation | Time |
 | --- | --- | ---: |
 | Frontier + scatter kernel | 10¹¹ pairs × 0.547 ns/pair + 200 tiles × 25 ms | ~60 s |
-| Host sort + dedup (DRAM-BW-limited, ×8 pass factor, UNMEASURED) | (30–55 s) × 10 at 10× data through the same DRAM bandwidth regime; non-linear scaling could be lower | 300–550 s |
-| Disk write (1.6 TB fp registry + 2.3 TB witnesses = 3.9 TB, uncompressed) | 3.904 TB / 5 GB/s | 780 s ≈ 13 min |
-| Disk read (prior-layer K=21 registry merge, 370 GB) | 370 GB / 6 GB/s | 62 s |
-| Disk read (kernel-input `R_{k_a}`, `R_{k_b}` across all K=23 decomps — ~370 GB R_21 plus <20 GB of smaller R_k) | ~390 GB / 6 GB/s | 65 s |
-| **Total per-layer at K=23** | | **~1200–1500 s ≈ 20–25 min (UNMEASURED)** |
+| Host sort + dedup (MEASURED 4.42 GB/s × 1.6 TB aggregate, serial-across-partitions) | 1.6 TB / 4.42 GB/s | ~360 s |
+| Disk write (1.6 TB fp registry + 2.3 TB witnesses raw, or 1.6 TB + ~710 GB = ~2.3 TB compressed at zstd-3) | ~2.3 TB / 12 GB/s (warm ZFS-ARC) | ~190 s write raw-bandwidth-bound |
+| Merge write dominated path (rayon-parallel merge projected 10-15 GB/s, UNMEASURED; single-thread MEASURED 2 GB/s) | ~4.6 TB read+write through merge code / 10-15 GB/s rayon-parallel | 300-460 s rayon-parallel projected; ~2300 s single-threaded measured |
+| Disk read (kernel-input `R_{k_a}`, `R_{k_b}` across all K=23 decomps — ~370 GB R_21 plus <20 GB of smaller R_k) | ~390 GB / 14 GB/s | ~28 s |
+| **Total per-layer at K=23** | | **~940-1110 s ≈ 16-18 min under rayon-parallel merge projection (UNMEASURED); ~2750 s ≈ 46 min under single-threaded merge MEASURED baseline** |
 
 Note: the table **does not include** the GPU-sort
 alternative path (6.4 s × 10 ≈ 64 s). Per §9 "Host sort:
@@ -1308,35 +1433,45 @@ The earlier draft had two compounding errors:
    so kernel time is ~60 s (not ~108 min). Section
    "Pair-count scaling is asymmetric" has the full argument.
 2. **Disk-write budget.** It counted only the 2.3 TB witness
-   write (~460 s at 5 GB/s), omitting the 1.6 TB
-   fingerprint-registry write. True per-layer disk write is
-   2.3 + 1.6 = 3.9 TB → ~780 s (~13 min), not 460 s.
+   write (~460 s at a then-assumed 5 GB/s), omitting the
+   1.6 TB fingerprint-registry write. True per-layer disk
+   write is 2.3 + 1.6 = 3.9 TB raw or ~2.3 TB compressed
+   (zstd-3 witness arena at MEASURED 3.24× → ~710 GB
+   witness; u128 fps incompressible) → ~190 s warm-cache
+   raw-bandwidth-bound (but merge is the real binding
+   constraint).
 
-Net effect: K=23 per-layer wall clock is ~20–25 min, **not
-~125 min**. The layer is **disk-write-dominated** (780 s
-write on single NVMe is the single largest phase), with the
-DRAM-bound host sort (300–550 s) as the next-largest
-contributor and disk reads (62 s prior-layer + 65 s kernel-
-input = 127 s) as the tertiary contributor. Follow-up
-optimization should target witness compression (owned by
-`witness_arena_streaming.md` §7), fp-registry layout (this
-doc's E3 in Section 10 — Elias-Fano on sorted u64/u128
-partitions), and disk parallelism (RAID0 or NVMe-per-rank)
-before investing in kernel throughput.
+Net effect: K=23 per-layer wall clock is ~16-18 min under
+the rayon-parallel-merge projection (UNMEASURED), **not
+~125 min**. The layer is **merge-bound**, not disk-bound:
+warm ZFS-ARC (§6.D MEASURED 12-14 GB/s read/write on 625 MB
+buffers) takes the raw-bandwidth pressure off the drive and
+pushes the bottleneck into merge code. Under measured
+single-threaded merge the layer is ~46 min; under projected
+rayon-parallel merge it drops to ~16-18 min. Follow-up
+optimization should target (a) rayon-parallel k-way merge
+(highest payoff, UNMEASURED follow-up in
+streaming_frontier.md §6.D.1), (b) witness compression
+(owned by `witness_arena_streaming.md` §7, MEASURED 3.24×
+at zstd-3 reduces K=23 disk from 3.9 TB to 2.3 TB), (c)
+fp-registry layout (this doc's E3 in Section 10 —
+Elias-Fano on sorted u64/u128 partitions) before investing
+in kernel throughput.
 
 **Cumulative frontier build up to K=23**: K=23 dominates at
-~20–25 min; K=21 adds ~2 min (single NVMe); K≤19 adds <30 s.
-**Total projected K=23 frontier build: ~22–27 min.**
+~16-18 min (rayon-parallel merge projection); K=21 adds
+~2-3 min; K≤19 adds <15 s. **Total projected K=23 frontier
+build: ~19-22 min under rayon-parallel merge, ~49 min under
+single-threaded merge baseline.**
 
-This is still an order of magnitude lower than the earlier
-2-hour estimate but larger than the "sub-20-minute" version
-in prior drafts because the host sort is DRAM-bandwidth-
-bound, not raw rayon-parallel. Sensitivity is concentrated
-in |R_23| (Section 7 "Sensitivity to |R_23| assumption"
-below) and in the asymmetric-vs-balanced-dominance
-assumption itself (the K=21 pilot checkpoint in Section 10
-is the first measurement that pins the per-decomp pair
-breakdown at K=21+).
+Sensitivity is concentrated in |R_23| (Section 7
+"Sensitivity to |R_23| assumption" below), in the
+asymmetric-vs-balanced-dominance assumption itself (the K=21
+pilot checkpoint in Section 10 is the first measurement that
+pins the per-decomp pair breakdown at K=21+), and in
+whether rayon-parallel merge meets its 10-15 GB/s
+projection (§6.D.1 follow-up is the load-bearing UNMEASURED
+item).
 
 ### Sensitivity to |R_23| assumption
 
@@ -1552,7 +1687,12 @@ boundaries don't interact with the audit semantics.
 **Land a fixed-P=256 radix-partitioned `FrontierIndex` with
 a scatter kernel (primitive to be decided by E2:
 CUB-histogram+scan or warp-aggregated atomics) and disk
-backing, enabled only at K ≥ 19.**
+backing, enabled at K ≥ 19 (mandatory — the in-memory driver
+OOMs at K=19 on 94 GB, MEASURED).** Under the measured
+FNV-128 top-bit uniformity (E1 PASS, §10), the XOR-fold /
+Fibonacci / xxh3-128 / sampled-quantile hash-remediation
+ladder is documented as backup only; no fallback hash is on
+the implementation critical path.
 
 Components, in implementation order:
 
@@ -1562,9 +1702,10 @@ Components, in implementation order:
    aggregated atomics (`__match_any_sync` + `__popc` + one
    atomic per (warp, partition-id)) or (b) CUB
    `DeviceHistogram` + exclusive-scan + scatter. Under
-   E1-validated uniform FNV-128 distribution, option (b) is
-   preferred for simpler code; option (a) wins if skew is
-   present.
+   E1-MEASURED uniform FNV-128 distribution (§10, ratio
+   1.012 at 91M samples), option (b) is preferred for
+   simpler code; option (a) wins only if E2 uncovers skew
+   not visible at K=17 scale.
 2. `PartitionedRegistry` type replacing `Vec<u128> all_fps`.
    In-memory first (one `Vec<u128>` per partition in a fixed
    256-element array); disk backing lands in step 5.
@@ -1582,8 +1723,12 @@ Components, in implementation order:
 ### Why not the alternatives
 
 **Alternative A: Keep `all_fps: Vec<u128>` flat; grow host RAM.**
-Requires > 128 GB host for K=21. Possible on server-class hardware
-but not on the target workstation. Doesn't solve K=23.
+Requires > 370 GB host for K=21 (the in-memory peak including
+witnesses). Possible on server-class hardware but not on the
+94 GB target workstation, and the measured K=19 OOM on
+94 GB already rules this out at the next layer up — in-
+memory is infeasible from K=19 onward on this host, full
+stop. Doesn't solve K=23 under any memory budget.
 
 **Alternative B: Per-kernel-launch streaming dedup against
 the running registry.** Each kernel-launch batch scans the
@@ -1596,7 +1741,7 @@ same k — which is exactly the invariant the current code
 maintains. The real reason this loses isn't correctness — it's
 **probe amplification at disk-backed scale.** At K=21,
 `all_fps` lives on disk (160 GB + 210 GB witnesses = 370 GB
-per layer > 128 GB host). K=21 has **10 decompositions** (per
+per layer > 94 GB host). K=21 has **10 decompositions** (per
 the `layer_decomps` enumeration in `launch_frontier.rs`:
 `a ∈ {1,3,5,7,9}` contributes `(a, 20-a)` and its mirror
 `(20-a, a)` when `a ≠ 20-a`; at K=21 none is balanced, so
@@ -1612,13 +1757,14 @@ counting). The earlier "200 tiles" figure applied to K=23;
 at K=21 the correct tile count is 20.
 
 A naive full-scan per tile gives
-`20 tiles × 370 GB = 7.4 TB` of disk I/O at 6 GB/s =
-**~1230 s ≈ 20 min per layer** — still disqualifying
-(target is ~120-180 s single NVMe). The excess over target
-depends on the access model; under full-scan the excess is
-~7-10×, and even under the hottest-cache "all probes in
-page cache" access model, the excess is still ~1.5-2×
-(see below).
+`20 tiles × 370 GB = 7.4 TB` of disk I/O at ~12 GB/s warm
+ZFS-ARC (§6.D MEASURED) = **~600 s ≈ 10 min per layer** —
+still disqualifying (target is ~105-150 s single NVMe under
+rayon-parallel merge projection from §7). The excess over
+target depends on the access model; under full-scan the
+excess is ~4-6×, and even under the hottest-cache "all
+probes in page cache" access model, the excess is still
+~1.5-2× (see below).
 
 A smarter streaming-dedup would **not** full-scan per tile;
 it would issue **range probes** into the sorted registry (the
@@ -1643,7 +1789,7 @@ bounded-range read). Even then the attack is fatal:
 - Under the more optimistic ~25 ns/probe (all probes hit page
   cache, no NVMe round-trip): 10¹⁰ × 25 × 10⁻⁹ = **~250 s
   per layer** (earlier drafts reported 2500 s, which also
-  double-counted decomps). 250 s is ~1.4-2× the 120-180 s
+  double-counted decomps). 250 s is ~1.7-2.4× the 105-150 s
   K=21 radix-partition target — still disqualifying given
   that the alternative hits the target, but the magnitude
   of the gap is substantially smaller than previously
@@ -1714,33 +1860,46 @@ complexity. Deferred; fixed R=8 is the cheap first landing.
 - Tests: reuse existing fingerprint-crosscheck + add
   partition-invariant test (all fps in `all_fps[p]` have
   `partition_of(fp) == p`).
+- **Hash-remediation fallbacks (XOR-fold / Fibonacci /
+  xxh3-128 / sampled-quantile) are NOT on the critical
+  path**: E1 MEASURED (§10) as PASS. The ~200-300 LOC of
+  scaffolding for swappable hash functions, cross-check
+  fixtures against alternate primes, and runtime-computed
+  quantile split-points is retained as a "contingency if E1
+  regresses under a future workload" deliverable (§10
+  "Remediation ladder") but not counted below.
 
-Total impact: **~1150-1300 lines new + ~450 changed.**
-Larger than the width-doubling change the module already
-absorbed, and justifies pre-implementation review of the
-consumer-touching parts of the refactor before committing
+Total impact: **~900-1050 lines new + ~450 changed.**
+(~250 LOC scope reduction from dropping the hash-fallback
+scaffolding from the initial landing.) Larger than the
+width-doubling change the module already absorbed, and
+justifies pre-implementation review of the consumer-
+touching parts of the refactor before committing
 engineering time.
 
-### Host sort: simpler code path, not a wall-clock winner
+### Host sort: simpler code path, measured roughly competitive
 
 At K=21, per-partition sort is 6.4 s on GPU (256 partitions
 × ~25 ms CUB sort; the per-partition bin fits comfortably
 in HBM, so GPU sort runs at near-peak memory bandwidth).
-Host sort is **30-55 s** under the correct accounting
-`160 GB × 8 passes / (25-50 GB/s)` — DRAM-bandwidth-limited,
-not core-limited, with the ×8 pass factor from multi-pass
-merge-sort RMW. The aggregate 160 GB of fingerprints
-saturates DDR4/5 bandwidth (~25-50 GB/s available to
-parallel rayon threads) well before core count becomes
-binding, and each element moves through DRAM ~8 times over
-the sort. The single-core "2 GB/s rayon sort" figure does
-NOT parallelize linearly past a handful of threads once the
-working set exceeds cache.
+Host sort is **~36 s** MEASURED: rayon `par_sort_unstable`
+sustains 4.42 GB/s on a 625 MB u128 buffer on i9-13900K /
+32 threads / DDR5 (streaming_frontier.md §6.C), giving
+160 GB / 4.42 GB/s ≈ 36 s when serialized across 256
+partitions. This supersedes the earlier
+"×8 passes / 25-50 GB/s → 30-55 s" model; the actual
+`par_sort_unstable` is a pattern-defeating quicksort with
+much better cache behavior than the 8-pass merge-sort the
+earlier model assumed, and the measured rate lands at the
+lower end of the prior projected range.
 
-**Therefore host sort loses the wall-clock race by 5-10×
-at K=21** (6.4 s GPU vs 30-55 s host). The earlier "~1.4 s
-raw-gap" argument was wrong: it assumed rayon scales
-linearly on a 160 GB working set, which it doesn't.
+**Therefore host sort loses the wall-clock race by ~5× at
+K=21** (6.4 s GPU vs ~36 s host). The gap is smaller than
+the earlier 5-10× claim (because the measured host rate is
+better than the prior projection) but still real. The
+earlier "~1.4 s raw-gap" argument was wrong: it assumed
+rayon scales linearly on a 160 GB working set, which it
+doesn't.
 
 The **primary** argument for choosing host sort despite
 this must therefore be code-path complexity, not wall-clock
@@ -1760,20 +1919,21 @@ parallelism:
 
 Secondary (non-load-bearing) arguments:
 
-- **Host RAM (128 GB) >> VRAM (24 GB).** True in aggregate
+- **Host RAM (94 GB) >> VRAM (24 GB).** True in aggregate
   but, per partition, both fit comfortably — so this is not
   the deciding factor.
 - **Rayon parallel-across-partitions.** Parallelism exists
-  but is throttled by DRAM bandwidth; it does not win the
-  wall-clock race.
+  but is throttled by DRAM bandwidth (MEASURED §6.C); it
+  does not win the wall-clock race.
 
 **Aspirational argument — pipeline overlap (NOT budgeted).**
 A qualitatively stronger case for host sort would be
 pipeline overlap: GPU runs `tile_{N+1}` while host sorts
 `tile_N`'s scatter output, hiding most of the host-sort
 budget behind the next kernel+scatter tile. At K=21 this
-could hide 30-55 s behind kernel+disk work per layer. That
-would be a substantial win if the overlap were watertight.
+could hide the ~36 s host sort behind kernel+disk work per
+layer. That would be a substantial win if the overlap were
+watertight.
 
 However, pipeline overlap requires stream-management
 infrastructure that is **not present in the current
@@ -1799,11 +1959,15 @@ design does not claim pipeline overlap.**
 **Final recommendation on sort**: host-side rayon parallel
 per-partition sort. The justification is simplicity of
 integration, determinism, and debuggability — not wall-
-clock parallelism, which host sort actually loses by
-5-10×. If future E4/E5 measurements show the DRAM-bound
-host sort is the dominant phase on single NVMe, revisit:
-either add pipeline overlap (to hide it) or move to
-per-partition GPU sort (to eliminate it).
+clock parallelism, which host sort actually loses by ~5×
+(MEASURED). The absolute loss (~30 s per K=21 layer) is
+small compared to the merge-phase bottleneck (65-95 s
+under rayon-parallel merge, or ~370 s under single-threaded
+merge) so it does not change the layer-level dominant cost.
+If future E4/E5 measurements show the host sort rises to
+be the dominant phase on single NVMe, revisit: either add
+pipeline overlap (to hide it) or move to per-partition GPU
+sort (to eliminate it).
 
 ---
 
@@ -1820,24 +1984,37 @@ requires side-by-side implementation of Candidate A and
 K=17; the pilot K=21 runs full K=21 on a downsampled
 |R_19| ≤ 10⁸.
 
-**E1: FNV-128 top-bit uniformity (K=17 scale).** Compute
-histogram of `fp_hi >> 56` over every form in R_17 (≈1.6×10⁸
-samples across all K ≤ 17 layers). Chi-squared test against
-uniform distribution at 255 degrees of freedom. Expected
-per-bin count under uniform = 1.6×10⁸ / 256 = 6.25×10⁵.
-Standard deviation under Binomial at N=1.6×10⁸, 256 bins:
-σ ≈ √(N/P) = √6.25×10⁵ ≈ 790 ≈ 0.13 % of mean. Pass
-criterion: no bin deviates by more than 5σ (≈0.65 %).
+**Status as of 2026-04-22**: E1 and E3 have MEASURED
+results (PASS and u128-incompressible respectively —
+see MEASURED blocks inline below). Additional measurements
+recorded in the streaming_frontier.md §6.A-6.D and
+witness_arena_streaming.md §7 blocks feed into this plan
+(host sort 4.42 GB/s, NVMe warm ZFS-ARC 12-14 GB/s, single-
+threaded merge 2 GB/s, witness arena zstd-3 3.24×). E2, E4,
+E5, E6, and the pilot remain outstanding.
 
-**Remediation ladder on failure.** The earlier draft's
-"use the lo channel" is not a genuine fallback because Scheme
-A (smaller_fingerprints.md) already uses the *lo* channel,
-and the two channels derive from closely related FNV-1a
+**E1: FNV-128 top-bit uniformity (K=17 scale) — MEASURED
+PASS.** Compute histogram of `fp_hi >> 56` over every form in
+R_17 (9.14×10⁷ samples, MEASURED). Chi-squared test against
+uniform distribution at 255 degrees of freedom. Expected
+per-bin count under uniform = 9.14×10⁷ / 256 ≈ 3.57×10⁵.
+Pass criterion: no bin deviates by more than 5σ (≈0.65%).
+Result below (2026-04-22): **PASS**, ratio 1.012, χ² = 303,
+no bin worse than 4.0σ.
+
+**Remediation ladder (contingency only — not triggered under
+measured E1 PASS).** Retained for future re-runs on workloads
+that might regress uniformity (different base, different pool
+encoding, etc.). The earlier draft's "use the lo channel" is
+not a genuine fallback because Scheme A
+(smaller_fingerprints.md) already uses the *lo* channel, and
+the two channels derive from closely related FNV-1a
 structures over the same input pool bytes (they differ only
-in their offset-basis / prime pair). If `fp_hi >> 56` shows
-structural bias, the same pool-structured input is plausibly
-biasing `fp_lo >> 56` in a correlated way. The remediation
-ladder, from cheapest to most aggressive:
+in their offset-basis / prime pair); if a future regression
+surfaces structural bias in `fp_hi >> 56`, the same pool-
+structured input could plausibly bias `fp_lo >> 56` in a
+correlated way. The remediation ladder, from cheapest to
+most aggressive:
 
 1. **XOR-fold of the two 128-bit channels:**
    `p = ((fp_hi ^ fp_lo) >> 56) & 0xff`. Cost: one XOR in
@@ -1885,10 +2062,13 @@ time constants, which ripples through the
 `PartitionedRegistry` API, the disk manifest format, and
 every `partition_of(fp)` call site.
 
-**Prefer Steps 1-2 if E1 shows mild skew.** Only escalate
-to Step 3 if both XOR-fold and Fibonacci mixing still fail
-the max/min ≤ 1.10 acceptance criterion. Step 4 is a true
-last resort — it materially changes the partitioning API.
+**Prefer Steps 1-2 if a future E1 re-run shows mild skew.**
+Only escalate to Step 3 if both XOR-fold and Fibonacci mixing
+still fail the max/min ≤ 1.10 acceptance criterion. Step 4
+is a true last resort — it materially changes the
+partitioning API. **None of these steps is triggered under
+the 2026-04-22 E1 PASS**; this ladder exists as a
+contingency for future workloads.
 
 **Iterative workflow.** Step 3 (switching to a structurally
 different hash) requires its own E1-style pass on the new
@@ -1897,14 +2077,14 @@ guarantee uniformity *for this construction's pool-
 structured input*. If the new hash also fails the max/min
 criterion, escalate to Step 4. E1 is thus potentially
 re-entrant under Step 3; budget for one or two additional
-E1 iterations.
+E1 iterations if ever triggered.
 
-E1 should report the max/min ratio against each of the four
-remediations (XOR-fold, Fibonacci, xxh3-128 candidate,
-sampled quantile) so the remediation choice is data-driven.
-This experiment has no kernel-code dependency for the
-measurement itself; it runs today with a host-side histogram
-over pilot output.
+For future re-runs, E1 should report the max/min ratio
+against each of the four remediations (XOR-fold, Fibonacci,
+xxh3-128 candidate, sampled quantile) so the remediation
+choice is data-driven. This experiment has no kernel-code
+dependency for the measurement itself; it runs today with a
+host-side histogram over pilot output.
 
 #### E1 MEASURED — 2026-04-22, K=17 mul frontier / 91 M samples
 
@@ -1977,9 +2157,9 @@ duplicate. This doc's E3 scope:
   not `log₂(N/U) + 2`; the earlier draft had the fraction
   inverted). The ratio against the stored width depends on
   both N and the stored width (128 vs 64 bits):
-  - **u128 at K=17** (N = 1.6×10⁸, U = 2¹²⁸):
-    `log₂(2¹²⁸/1.6×10⁸) + 2 ≈ 100.8 + 2 ≈ 103 bits/entry` vs
-    128 stored = **~1.25× compression**. Marginal.
+  - **u128 at K=17** (N = 9.14×10⁷ MEASURED, U = 2¹²⁸):
+    `log₂(2¹²⁸/9.14×10⁷) + 2 ≈ 101.6 + 2 ≈ 103.6 bits/entry`
+    vs 128 stored = **~1.24× compression**. Marginal.
   - **u64 at K=21 (Scheme A)** (N = 10¹⁰, U = 2⁶⁴):
     `log₂(2⁶⁴/10¹⁰) + 2 ≈ 30.8 + 2 ≈ 33 bits/entry` vs 64
     stored = **~1.9× compression**. Worthwhile.
@@ -2036,25 +2216,23 @@ u128 uncompressed.
 
 **Bench data.** Summary in `/tmp/compression_bench.log`.
 
-**E4: Per-partition sort wall time (K=13, K=15, K=17).** Run
-the existing in-memory frontier through K=17 with
-instrumentation that logs per-partition sort+merge wall
-time (using P=256 partitioning applied post-hoc on the
-complete R_k). Plot wall time vs. |R_k|/P; verify the
-1.5 GKeys/s GPU CUB throughput projection for the
-"all-GPU-sort" alternative path, and the **DRAM-bound
-25-50 GB/s regime** (with the ×8 pass factor for parallel
-merge-sort RMW) for the host path. The earlier draft's
-target of "~2 GB/s rayon sort" is superseded: the single-
-core rayon figure does not reflect per-partition parallel
-sort bandwidth at the 128 GB-class working set, which is
-bounded by aggregate DRAM bandwidth under multi-threaded
-load. E4 pins the per-partition sort-wall-time numbers
-feeding Section 7's K=21 and K=23 tables; it does **NOT**
-pin |R_21| or |R_23| (that is the K=21 pilot below). If
-the measured per-partition sort throughput differs from
-the 25-50 GB/s/×8-pass projection, revise the wall-clock
-tables accordingly.
+**E4: Per-partition sort wall time (K=13, K=15, K=17) —
+streaming_frontier.md §6.C MEASURED at 625 MB u128 /
+K=21-partition-size, 4.42 GB/s.** The headline throughput
+number is already pinned (4.42 GB/s, u128:u64 ratio 0.93×
+— §6.C, 2026-04-22). E4 is still worth running as a
+per-K-scale validation of the model (smaller per-partition
+sizes at lower K may show different cache behavior), and to
+verify the 1.5 GKeys/s GPU CUB throughput projection for
+the "all-GPU-sort" alternative path on the same hardware.
+The earlier draft's "×8-pass / 25-50 GB/s DRAM-bound"
+regime is **superseded** by the measured 4.42 GB/s
+`par_sort_unstable` throughput (a pattern-defeating
+quicksort rather than merge-sort, so the 8-pass RMW model
+overstated the data-motion cost). E4 pins the per-K sort-
+wall-time numbers feeding Section 7's tables; it does
+**NOT** pin |R_21| or |R_23| (that is the K=21 pilot
+below).
 
 **E5: Scatter kernel throughput (K=13 end-to-end).** Build
 a minimal `kernel_scatter_ep.cu` and a Rust launcher that
@@ -2104,16 +2282,18 @@ not just in the decomposition of costs.
 
 **Pilot K=21 checkpoint (go/no-go + |R_21| pin-down).** After
 E1-E6 pass, before committing to full K=21 engineering (the
-~1100+ line refactor, disk backing, per-partition recheck
+~900+ line refactor, disk backing, per-partition recheck
 paths), run a *small K=21 pilot*: restrict to |R_19| ≤ 10⁸
 (sub-sample) and do one full K=21 layer end-to-end with
 partitioning. This pilot serves **two** purposes that no
 E1-E6 experiment covers: (a) a go/no-go wall-clock check
-against the §7 projection (~120-180 s/layer single NVMe, or
-70-95 s RAID0 for full K=21), and (b) the **|R_21| pin-
-down** — the first actual measurement of layer-21 distinct-
-form count, which feeds back into the K=23 projection in §7
-"Sensitivity to |R_23| assumption". Decision rule:
+against the §7 projection (**~105-150 s/layer on single
+NVMe under rayon-parallel-merge projection, or ~410-430 s
+under measured single-threaded merge baseline** for full
+K=21), and (b) the **|R_21| pin-down** — the first actual
+measurement of layer-21 distinct-form count, which feeds
+back into the K=23 projection in §7 "Sensitivity to |R_23|
+assumption". Decision rule:
 
 - **Within 1.5× of projection:** proceed with full K=21
   engineering.
@@ -2142,14 +2322,15 @@ revision rather than discovered debt mid-implementation.
 
 ### Risks and open questions
 
-- **Non-uniform fingerprint top bits.** FNV-1a top bits are
-  *assumed* uniform on the basis of the avalanche properties
-  of its prime constants but have **not been empirically
-  validated** at this project's scale. Experiment E1 closes
-  this in one pilot run. Mitigation if non-uniform: XOR-fold
-  or multiplicative mixing (Section 3 "Non-uniform bins").
-  Remediation cost: one shift/xor instruction per output
-  thread; negligible.
+- **Non-uniform fingerprint top bits — CLOSED (E1 MEASURED
+  PASS).** FNV-1a top bits were *assumed* uniform prior to
+  measurement; E1 has now empirically validated this at the
+  K=17 scale (91M samples, ratio 1.012, χ² = 303; 2026-04-22).
+  Retained as a contingency: if a future workload changes the
+  pool-byte distribution materially, re-run E1. Mitigation
+  ladder (XOR-fold, Fibonacci, xxh3-128, sampled quantiles)
+  remains documented in Section 3 "Non-uniform bins" and the
+  E1 remediation ladder. Not on the critical path.
 
 - **Scatter-kernel atomic contention.** Addressed by the
   warp-aggregated design in Section 4. Experiment E2 validates
@@ -2160,14 +2341,18 @@ revision rather than discovered debt mid-implementation.
   either fused in-kernel scatter or a different partitioning
   strategy (e.g., output-buckets assigned at launch boundaries).
 
-- **Witness storage at K=23.** The 2.3 TB uncompressed witness
-  budget relies on the compression hypothesis owned by
-  `witness_arena_streaming.md` §7. If no compressor beats 1.5×
-  in that doc's measurements, K=23 requires either a larger
-  NVMe budget (6 TB instead of 4 TB) or a reduced-stride
-  witness encoding (e.g., delta encoding against a layer-local
-  reference witness — a different research axis, pursued in
-  `witness_arena_streaming.md`).
+- **Witness storage at K=23 — DE-RISKED (witness_arena_streaming.md
+  §7 MEASURED 3.24× at zstd-3).** The K=23 witness projection
+  is now ~710 GB compressed (from 2.3 TB raw), bringing total
+  K=23 disk footprint to ~2.3 TB — fits the 2.6 TB NVMe with
+  13% headroom. The compression ratio is stable within ±1%
+  across K=11/13/15/17, so the extrapolation to K=23 is
+  well-supported. Residual risk: if the K=21+ arena shifts
+  entropy (e.g., more diverse pool-leaf distributions), the
+  3.24× ratio may regress. Mitigation: zstd-19 gives 3.84×
+  (at 100× compression-time cost) as a fallback, and delta
+  encoding / bit-packed arenas are the next axis in
+  witness_arena_streaming.md §5.C/§7.
 
 - **Layer dependencies in adaptive R.** If layer k uses R_k=4
   and layer k+2 uses R_{k+2}=8, the k+2 probe needs the k
@@ -2190,14 +2375,15 @@ revision rather than discovered debt mid-implementation.
   partition traffic. Expected collision counts per layer are
   ~0.03 at K=19, ~2.7 at K=21, ~270 at K=23, so recheck cost
   is trivially absorbed (microseconds per layer). The only
-  non-trivial transition cost (§2) is a one-time ~166-191 s
+  non-trivial transition cost (§2) is a one-time ~60-80 s
   per-layer re-partitioning pass at K=21 when switching from
-  128-bit to 64-bit encoding (I/O sum 62 s read + 74 s write;
-  per-partition DRAM-bound re-sort adds another 30-55 s under
-  the ×8-pass merge-sort accounting), plus E1 must be re-run
-  for `fp_lo >> 56` (not just `fp_hi >> 56`) — the two FNV
-  channels may be independently biased by pool-structured
-  input.
+  128-bit to 64-bit encoding under rayon-parallel merge
+  (UNMEASURED), ~256 s under single-threaded merge MEASURED
+  baseline, plus 36 s re-sort (MEASURED). E1's `fp_lo >> 56`
+  cross-check has already been MEASURED PASS (ratio 1.011 at
+  K=17 — §10 E1 / streaming_frontier.md §6.B), so the
+  "run E1 on fp_lo before committing to Scheme A" step is
+  retired; the two FNV channels are individually verified.
 
 - **|R_23| growth-factor assumption.** The 10× layer-to-layer
   growth is extrapolated from K=17→K=19→K=21. If K=23 is the
@@ -2211,62 +2397,78 @@ revision rather than discovered debt mid-implementation.
 
 ## 11. Summary
 
+**Headline.** K=19 already OOMs the 94 GB in-memory driver
+(MEASURED, 2026-04-22 — streaming_frontier.md §0/§3.E); K=21
+is materially larger still. **Partitioning is mandatory at
+K=19**, not a K=21-only stretch concern. E1 FNV-128 top-bit
+uniformity is MEASURED PASS (ratio 1.012, χ² = 303 on 91M
+K=17 samples — §10 E1), so the hash-remediation ladder
+(XOR-fold / Fibonacci / xxh3-128 / sampled quantiles) is
+retained as documented contingency but is **not on the
+implementation critical path**.
+
 Radix-partition the `FrontierIndex` by the top 8 bits of the
 128-bit fingerprint into P=256 independent registries. A
 scatter pass (either CUB `DeviceHistogram` + exclusive-scan
 or warp-aggregated atomics, to be decided by E2) bins the
 join kernel's `(fp_lo, fp_hi, valid, form_class)` outputs
 (18 B/pair — see the `launch_frontier.rs` module doc);
-host-side rayon
-sort-uniques per partition; disk backs partitions via strict
+host-side rayon sort-uniques per partition (MEASURED
+4.42 GB/s, §6.C); disk backs partitions via strict
 partition-granular streaming (~7.9 GB host active at K=21
 under the revised merge-scratch budget). Tile the pair-join
 inputs to keep one launch's output ≤ ~9.0 GB in VRAM
 (5×10⁸ pairs × 18 B/pair). Fixed P; no adaptive choice in
 the initial landing. Six small-K experiments (E1-E6,
 Section 10) plus a pilot K=21 go/no-go checkpoint validate
-the approach before full K=21 engineering.
+the approach before full K=21 engineering; E1 and E3 have
+already landed as MEASURED.
 
 Expected outcome (under corrected asymmetric-dominance pair
 scaling, corrected 18 B/pair output width, and corrected
-3.9 TB disk write at K=23):
+3.9 TB / ~2.3 TB compressed disk write at K=23):
 
-- K=19 runs unchanged in substance (partitioning adds ~5% tax
-  for zero correctness benefit; keep gated behind a runtime
-  flag). Empirical K=19 kernel rate is **0.547 ns/pair**
-  (640 ms / 1.17×10⁹ pairs). K=19 **full-layer wall-clock is
-  32-34 s** on single NVMe (per `streaming_frontier.md` §3.D);
-  kernel compute alone within that layer is **~3 s** —
-  earlier drafts of this doc conflated the full-layer figure
-  with kernel compute, which is incorrect. The 32-34 s is
-  the layer total (kernel + host sort + disk I/O).
-- K=21 runs on 24 GB GPU + 128 GB host + 400 GB NVMe in
-  **~120-180 s/layer (single NVMe)** / **70-95 s (RAID0)**
-  — disk-dominant on single-drive, DRAM-sort-dominant on
-  RAID0 — disk-backed with strict one-partition-at-a-time
-  streaming. Kernel time alone is **5–17 s** (range reflects
-  the K=19 layer-total pair-count disagreement flagged in
-  §7; the 10¹⁰-pair point estimate is UNMEASURED and pair-
-  count uncertainty widens the kernel band; the K=21 pilot
-  checkpoint — NOT E6 — pins it). Host sort is **30-55 s
-  DRAM-bandwidth-limited** under the correct ×8-pass merge-
-  sort accounting (`160 GB × 8 / 25-50 GB/s`), not 5 s
-  parallel. Disk I/O includes a 62 s prior-layer merge read
-  that earlier drafts omitted.
-- K=23 runs in **~20-25 min per layer** (UNMEASURED) —
-  disk-write-dominated on single NVMe (780 s is the largest
-  phase), with ~300-550 s DRAM-bound host sort as the next
-  largest phase and ~127 s total disk reads (62 s prior-
-  layer K=21 registry merge + 65 s kernel-input R_21 read) as
-  the tertiary. ~3.9 TB NVMe uncompressed. The earlier
+- **K=17 runs in-memory** in 7.73 s (MEASURED
+  streaming_frontier.md §3.A); no partitioning needed.
+- **K=19 OOMs in-memory on 94 GB** (MEASURED). Partitioned
+  path reduces peak active host to ~4 GB per partition, so
+  K=19 becomes achievable. Empirical K=19 kernel rate is
+  **0.547 ns/pair** (640 ms / 1.17×10⁹ pairs). K=19
+  **full-layer wall-clock projection is 32-34 s** on single
+  NVMe (per `streaming_frontier.md` §3.D); kernel compute
+  alone within that layer is **~3 s**. Partitioning here is
+  the unblock, not a tax.
+- **K=21 runs on 24 GB GPU + 94 GB host + 2.6 TB NVMe in
+  ~105-150 s/layer under rayon-parallel-merge projection
+  (UNMEASURED) / ~410-430 s under single-threaded merge
+  MEASURED baseline** — merge-dominant, not kernel-bound —
+  disk-backed with strict one-partition-at-a-time streaming.
+  Kernel time is **5-17 s** (range reflects the K=19
+  layer-total pair-count disagreement flagged in §7; the
+  10¹⁰-pair point estimate is UNMEASURED and pair-count
+  uncertainty widens the kernel band; the K=21 pilot
+  checkpoint — NOT E6 — pins it). Host sort is **~36 s**
+  MEASURED (rayon `par_sort_unstable` 4.42 GB/s on u128,
+  serialized across 256 partitions; u128:u64 penalty 0.93×
+  — essentially zero). Disk bandwidth is no longer binding
+  on warm ZFS-ARC (12-14 GB/s write/read MEASURED in §6.D);
+  the binding constraint is single-threaded merge at
+  ~2.11 GB/s, whose remediation is the rayon-parallel
+  k-way merge follow-up (§6.D.1).
+- **K=23 runs in ~16-18 min per layer under rayon-parallel-
+  merge projection (UNMEASURED), ~46 min under single-
+  threaded merge baseline** — merge-bound, not disk-bound —
+  with the 3.24× zstd-3 witness compression
+  (witness_arena_streaming.md §7 MEASURED) bringing K=23
+  disk footprint from 3.9 TB raw to **~2.3 TB compressed**.
+  This fits the 2.6 TB NVMe with ~13% headroom. The earlier
   "2 hours" figure assumed 100× per-layer pair growth;
   asymmetric-dominance gives ~10× per 2-layer step (odd
-  k → k+2), so K=23 is materially faster than that estimate
-  but still multi-phase rather than a single sub-minute wall-
-  clock. Witness compression (witness_arena_streaming.md §7)
-  and fp-registry Elias-Fano (this doc's E3) are the next
-  optimization axes if K=23 wall-clock needs to drop
-  further.
+  k → k+2). Host sort at K=23 is ~360 s (160 GB-equivalent
+  scaled up 10× at MEASURED 4.42 GB/s). Rayon-parallel
+  merge (UNMEASURED) and fp-registry Elias-Fano (this
+  doc's E3) are the next optimization axes if K=23 wall-
+  clock needs to drop further.
 
 The recommended scheme is the standard GPU-database
 radix-partitioned hash-join applied to the frontier-DP
