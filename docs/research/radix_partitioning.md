@@ -2156,6 +2156,11 @@ Ran via `cargo test --release -p gpu-search --test bench_scatter
 | Naive atomicAdd      | 1221 ms                            | 1.56×    |
 | Warp-aggregated      | 1765 ms                            | 2.26×    |
 
+This exact naive-vs-warp ordering did **not** reproduce on the
+2026-04-23 rerun below; keep it as historical signal for the
+2026-04-22 toolchain / run configuration, not as the current
+steady-state ranking.
+
 Per-partition balance ratio (min/max counts): 1.009 across
 256 bins, consistent with E1's uniformity measurement.
 `overflow_count = 0` — bin capacity sized at 1.25× slack
@@ -2179,8 +2184,8 @@ line serves ~400K atomics over the full run).
 
 **Commit decision: switch the design's scatter primitive to
 CUB DeviceHistogram two-pass.** The `launch_scatter.rs`
-`ScatterStrategy::WarpAggregated` default should be changed
-to `CubHistogram` (TODO for the main agent). Engineering-
+`ScatterStrategy::default()` has since been flipped to
+`CubHistogram`. Engineering-
 wise, CUB histogram is also simpler — no warp-primitive
 correctness concerns, no per-partition tuning.
 
@@ -2222,14 +2227,69 @@ Naive is unexplained by kernel or output size; one hypothesis
 is that the warp-ballot primitive introduces divergence that
 hurts memory-transaction batching, but this is UNMEASURED.
 
-**Actionable follow-up:** the design decision to commit to CUB
-stands, but the REASON is "smaller D→H transfer" and "simpler
-code", not "wins on atomic contention". Under the partitioned
-streaming pipeline at K=21, per-tile scatter is ~5×10⁸ pairs
-(half the benchmark scale); D→H for CUB would be ~8 GB per
-tile. Kernel-bound portion scales linearly: ~14 ms × 5 = 70 ms
-per K=21 tile. Tiles run serially; 20 tiles × 70 ms = ~1.4 s
-aggregate kernel time at K=21 (matches the §9 estimate).
+**Interim conclusion (2026-04-22):** the design decision to
+commit to CUB stands, but the REASON is "smaller D→H transfer"
+and "simpler code", not "wins on atomic contention". Under the
+partitioned streaming pipeline at K=21, per-tile scatter is
+~5×10⁸ pairs (half the benchmark scale); D→H for CUB would be
+~8 GB per tile. Kernel-bound portion scales linearly: ~14 ms ×
+5 = 70 ms per K=21 tile. Tiles run serially; 20 tiles × 70 ms =
+~1.4 s aggregate kernel time at K=21 (matches the §9 estimate).
+
+**Follow-up rerun — 2026-04-23, RTX 4090 / CUDA 13.2 /
+Nsight Compute 2026.1.0.9.**
+
+Ran from the flake's CUDA shell via three separate commands so
+each `.ncu-rep` survived independently:
+
+1. `nix develop .#cuda --command cargo test --release -p gpu-search --test bench_scatter --no-run`
+2. `nix develop .#cuda --command ncu --target-processes application-only --kernel-name-base function --kernel-name scatter_kernel_naive --launch-count 1 --set full -f -o /tmp/scatter_naive_full <bench_scatter_bin> --ignored --exact bench_scatter_naive --nocapture`
+3. `nix develop .#cuda --command ncu --target-processes application-only --kernel-name-base function --kernel-name scatter_kernel_warp_aggregated --launch-count 1 --set full -f -o /tmp/scatter_warp_full <bench_scatter_bin> --ignored --exact bench_scatter_warp_aggregated --nocapture`
+
+The live wall-clock rerun no longer reproduces the earlier
+"warp-aggregated is 2.26× slower than naive" ordering:
+
+| Strategy             | Wall (includes H→D + kernel + D→H) | Relative |
+|----------------------|------------------------------------|----------|
+| **CUB histogram**    | **753.7 ms**                       | **1.00×** (winner) |
+| Warp-aggregated      | 1147.0 ms                          | 1.52×    |
+| Naive atomicAdd      | 1258.5 ms                          | 1.67×    |
+
+Full ncu on the kernels themselves:
+
+| Metric | Naive atomicAdd | Warp-aggregated |
+|--------|------------------|-----------------|
+| Kernel duration | 15.89 ms | 14.94 ms |
+| Registers / thread | 16 | 18 |
+| Achieved occupancy | 84.48% | 82.77% |
+| `l1tex__t_requests_pipe_lsu_mem_global_op_atom.sum` | 3.125 M | 3.125 M |
+| `l1tex__t_sectors_pipe_lsu_mem_global_op_atom.sum` | 70.70 M | 65.04 M |
+| `l1tex__t_sectors_pipe_lsu_mem_global_op_st.sum` | 195.68 M | 191.26 M |
+| `UncoalescedGlobalAccess` estimated speedup | 62.33% | 62.25% |
+
+**Updated interpretation.** The current-toolchain data narrows the
+claim further:
+
+1. **Warp aggregation is not a qualitative atomic-contention win at
+   uniform P=256.** Both kernels execute the same number of atomic
+   instructions / requests (3.125 M); the top-8-bit hash remains
+   uniform, so warp ballots usually find distinct partitions and
+   don't collapse the request count.
+2. **On the current stack, warp is slightly better than naive
+   in-kernel.** It cuts atomic sectors by ~8% (70.7 M → 65.0 M),
+   cuts store sectors by ~2% (195.7 M → 191.3 M), and reduces the
+   dominant long-scoreboard stall band; the earlier 2026-04-22
+   warp<naive wall-clock relation should therefore be treated as
+   historical / toolchain-sensitive rather than a stable property
+   of the kernel.
+3. **The real common bottleneck is still uncoalesced store traffic.**
+   Both kernels average only ~8.3-8.4 bytes per 32-byte global-store
+   sector and trip ncu's `UncoalescedGlobalAccess` rule at ~62%.
+   That is why both stay in the same ~15 ms kernel band.
+4. **The design choice still stays CUB.** CUB remains the clear
+   wall-clock winner because dense output avoids the over-provisioned
+   fixed-stride D→H copy, and it still carries the simpler host/kernel
+   integration surface.
 
 **Bench location.** `crates/gpu-search/tests/bench_scatter.rs`.
 
@@ -2343,9 +2403,11 @@ pairs, ~2 s raw scatter (single data-point extrapolation).
 #### MEASURED — 2026-04-22, K=13 mul frontier dump
 
 Ran via `scatter_e5_k13_correctness` test. Loads 717,650 K=13
-fingerprints from `/tmp/eml_k17_dump/fps_u128_k13.bin`, runs the
-default strategy (WarpAggregated — pending update to CUB after
-E2 result), validates all three correctness invariants.
+fingerprints from `/tmp/eml_k17_dump/fps_u128_k13.bin`. At the
+time of this 2026-04-22 run, the test still exercised the then-
+default WarpAggregated path; the current code has since flipped
+`ScatterStrategy::default()` to `CubHistogram` per E2. The run
+below validates all three correctness invariants.
 
 | Metric                           | Result            |
 |----------------------------------|-------------------|

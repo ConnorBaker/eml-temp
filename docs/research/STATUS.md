@@ -11,7 +11,7 @@ This file is the **source of truth for pending work**. The per-doc
 §Measurement sections contain the detailed acceptance criteria and
 MEASURED blocks; this page indexes across all four.
 
-Updated: 2026-04-22.
+Updated: 2026-04-23.
 
 ---
 
@@ -45,11 +45,11 @@ No open bugs. **Bug 5** (Scheme A serial cross-layer filter) was discovered duri
 
 ### 2.4 Quick wins available now (under 1 hour each)
 
-These could land without blockers:
+The scatter-kernel full-ncu follow-up landed on 2026-04-23; only
+the rayon-merge micro-benchmark remains pending here.
 
 | Measurement | Effort | Value |
 |-------------|--------|-------|
-| Scatter kernel ncu on warp-aggregated's *surprising* 2.26× slowdown — pin the L2/ atomic metric that explains why it loses to naive | ~30 min re-running ncu with `--section MemoryWorkloadAnalysis` | Explanatory; confirms the ncu-profile narrative already in `radix_partitioning.md` §10 E2 |
 | rayon-parallel k-way merge micro-benchmark vs the single-threaded 2 GB/s measured baseline | ~200 LOC Rust | Validates the 10-15 GB/s projected rayon-parallel merge in `streaming_frontier.md` §6.D.1 |
 
 ---
@@ -84,7 +84,7 @@ These could land without blockers:
 | Experiment | Status |
 |------------|--------|
 | §10 E1 — FNV-128 top-bit uniformity at K=17 | **MEASURED PASS** (max/min = 1.012, remediation ladder not triggered) |
-| §10 E2 — Scatter kernel atomic contention at 10⁸ keys | **MEASURED — WINNER IS CUB histogram** (782 ms) over naive (1221 ms) and warp-aggregated (1765 ms, doc's projected winner). Doc §4 has a SUPERSEDED banner; `ScatterStrategy::default()` has been flipped to `CubHistogram`. |
+| §10 E2 — Scatter kernel atomic contention at 10⁸ keys | **MEASURED — WINNER IS CUB histogram.** 2026-04-22 initial run: CUB 782 ms, naive 1221 ms, warp 1765 ms. 2026-04-23 rerun on the live toolchain: CUB 753.7 ms, warp 1147.0 ms, naive 1258.5 ms. Full ncu now shows warp is slightly faster than naive in-kernel (14.94 ms vs 15.89 ms); both remain dominated by ~62% uncoalesced global accesses / ~8.3 B-per-store-sector behavior. Doc §4 has a SUPERSEDED banner; `ScatterStrategy::default()` is `CubHistogram`. |
 | §10 E3 — Fingerprint-registry compression | **MEASURED** via general-purpose compressors (u128 fp stream 1.00-1.05×, essentially incompressible). Elias-Fano projected ~1.24× u128 / ~1.62× u64 — integration pending under §2.3. |
 | §10 E4 — Per-partition sort wall time | Effectively covered by `streaming_frontier.md §6.C` MEASURED (u128 4.42 GB/s). |
 | §10 E5 — Scatter kernel end-to-end correctness at K=13 | **MEASURED PASS** (113.7 ms for 717,650 K=13 pairs, all three invariants hold) |

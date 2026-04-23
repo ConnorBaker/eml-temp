@@ -96,11 +96,12 @@ visibility table, and a fingerprint-contract summary.
 ### Kernel PTX overrides
 
 Each launcher honours a launcher-specific `KERNEL_PTX_*` env var for
-rapid iteration without a full cargo rebuild:
+rapid iteration without a full cargo rebuild. This includes the
+experimental scatter launcher in `launch_scatter.rs`:
 
 ```bash
 export KERNEL_PTX_SEARCH=/tmp/my_search.ptx
-# or KERNEL_PTX_PILOT, KERNEL_PTX_FRONTIER
+# or KERNEL_PTX_PILOT, KERNEL_PTX_FRONTIER, KERNEL_PTX_SCATTER
 ```
 
 Compile a single kernel manually:
@@ -113,8 +114,8 @@ cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
 ```
 
 Integration tests read PTX paths via build-script env vars
-(`GPU_SEARCH_KERNEL_{SEARCH,PILOT,FRONTIER}_PTX`); those point at
-the compiled artifacts for this build's feature set.
+(`GPU_SEARCH_KERNEL_{SEARCH,PILOT,FRONTIER,SCATTER}_PTX`); those
+point at the compiled artifacts for this build's feature set.
 
 ## Survey regeneration
 
@@ -201,18 +202,26 @@ target/release/tree-search bench mul --max-k 17 --runs 3 --baseline /tmp/baselin
 target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
 
 # Quick CUDA-only compile check (no cargo rebuild, ~11s)
-# Kernels are split across three source files — check each one
+# Kernels are split across four source files — check each one
 # as needed:
 cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
     -o /tmp/test_kernel_search.ptx src/kernel_search.cu
-# likewise src/kernel_pilot.cu, src/kernel_frontier_ep.cu
+# likewise src/kernel_pilot.cu, src/kernel_frontier_ep.cu,
+# and src/kernel_scatter_ep.cu
 ```
 
 The bench subcommand outputs a formatted table of key ncu metrics:
 Duration, IPC, Memory Throughput, L1/L2 hit rates, Warp Cycles Per
 Instruction, Active Threads Per Warp, Registers Per Thread, and Occupancy.
+
+**Scatter experiments are separate.** `tree-search bench` only knows
+about `search`, `pilot`, `frontier`, and `frontier-scheme-a`. The
+radix-partitioning scatter kernels are profiled through
+`cargo test --release -p gpu-search --test bench_scatter` plus an
+external `ncu --kernel-name scatter_kernel_* ...` invocation; see
+`docs/research/radix_partitioning.md` §10 E2.
 
 **Scheme A diagnostic (§7 Exp 3)** — collects the register /
 local-memory / output-bandwidth diff between the 128-bit baseline
