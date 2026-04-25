@@ -140,7 +140,7 @@ fn main() {
     // expensive to compile). Launchers load their specific PTX.
     //
     // `kernel_scatter_ep.cu` (radix_partitioning.md §4) is a standalone
-    // file for the three scatter kernels compared by experiment E2.
+    // file for the three scatter strategies compared by experiment E2.
     // Kept separate from the frontier TU so it can compile without
     // dragging in the frontier kernel's template instantiations.
     //
@@ -177,9 +177,8 @@ fn main() {
     }
 
     // Parallelize nvcc: each kernel TU is a ~2 min single-threaded
-    // template instantiation, so running them concurrently roughly
-    // triples throughput on a multi-core box (bounded by the
-    // slowest TU instead of the sum of all three). Each nvcc can
+    // template instantiation, so running them concurrently is bounded
+    // by the slowest TU instead of the sum of every TU. Each nvcc can
     // reach ~2 GB RAM during instantiation; on a machine with
     // <8 GB RAM, drop to serial by setting GPU_SEARCH_SERIAL_NVCC=1.
     let serial = std::env::var("GPU_SEARCH_SERIAL_NVCC").is_ok();
@@ -266,12 +265,16 @@ fn compile_kernel(
     max_hits_flag: &str,
     scheme_a: bool,
 ) {
-    let status = if compiler == "clang" {
+    let compiler_name = std::path::Path::new(compiler)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(compiler);
+    let status = if compiler_name == "clang" || compiler_name == "clang++" {
         // Clang CUDA: LLVM NVPTX backend. Requires CUDA_PATH pointing to a
         // directory containing bin/ptxas (set by the flake's shellHook).
         let cuda_path =
             std::env::var("CUDA_PATH").expect("CUDA_CC=clang requires CUDA_PATH to be set");
-        let mut cmd = std::process::Command::new("clang++");
+        let mut cmd = std::process::Command::new(compiler);
         if rule_tracing {
             cmd.arg("-DKERNEL_TRACE_RULES");
         }
@@ -282,6 +285,7 @@ fn compile_kernel(
         cmd.args([
             &format!("--cuda-gpu-arch={arch}"),
             "-O3",
+            "-gline-tables-only",
             "-std=c++20",
             &format!("--cuda-path={cuda_path}"),
             "-Wno-unknown-cuda-version",
@@ -369,10 +373,10 @@ fn compile_kernel(
         ])
         .env("NIX_HARDENING_ENABLE", "")
         .status()
-        .unwrap_or_else(|_| panic!("clang not found — install clang with CUDA support"))
+        .unwrap_or_else(|_| panic!("{compiler} not found — install clang with CUDA support"))
     } else {
         // nvcc: NVIDIA's compiler. Produces PTX via NVVM.
-        let mut cmd = std::process::Command::new("nvcc");
+        let mut cmd = std::process::Command::new(compiler);
         if rule_tracing {
             cmd.arg("-DKERNEL_TRACE_RULES");
         }
@@ -384,6 +388,7 @@ fn compile_kernel(
             "-ptx",
             &format!("-arch={arch}"),
             "-O3",
+            "-lineinfo",
             "-std=c++20",
             "--expt-relaxed-constexpr",
             "--extra-device-vectorization",
@@ -411,7 +416,7 @@ fn compile_kernel(
             src,
         ])
         .status()
-        .unwrap_or_else(|_| panic!("nvcc not found — build with `nix develop .#cuda`"))
+        .unwrap_or_else(|_| panic!("{compiler} not found — build with `nix develop .#cuda`"))
     };
     assert!(status.success(), "CUDA kernel compilation failed for {src}");
 }

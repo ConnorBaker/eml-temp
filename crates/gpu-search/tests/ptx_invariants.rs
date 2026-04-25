@@ -3,9 +3,9 @@
 //! and assert structural invariants (no stray printf, kernel size
 //! within budget, expected kernel entry points present).
 //!
-//! Runs without a GPU — inspects the PTX files as text. Covers all
-//! three per-kernel PTX blobs (search, pilot, frontier) since the
-//! file-split refactor. A vprintf leak in any of them fails the
+//! Runs without a GPU — inspects the PTX files as text. Covers every
+//! default per-kernel PTX blob (search, pilot, frontier, scatter) since
+//! the file-split refactor. A vprintf leak in any of them fails the
 //! corresponding test.
 
 use std::fs;
@@ -23,6 +23,13 @@ fn pilot_ptx_path() -> String {
 fn frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_FRONTIER_PTX").to_string()
 }
+fn scatter_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_SCATTER_PTX").to_string()
+}
+#[cfg(feature = "scheme-a")]
+fn scheme_a_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_SCHEME_A_PTX").to_string()
+}
 
 fn ptx_text_at(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| {
@@ -30,7 +37,7 @@ fn ptx_text_at(path: &str) -> String {
     })
 }
 
-/// Reads the search kernel PTX. The other two kernels each have
+/// Reads the search kernel PTX. The other kernels each have
 /// their own reader; call them by name rather than reaching through
 /// sibling paths so that a build.rs rename surfaces here and not in
 /// a cryptic file-not-found.
@@ -55,17 +62,32 @@ fn default_build_has_no_vprintf() {
     );
 }
 
-/// Kernel size sanity: total PTX lines should stay within a budget.
-/// Catches a catastrophic template-expansion explosion. Budget is set
-/// generously; tighten once we establish a tighter baseline.
+/// Kernel size sanity: PTX should stay within a budget. The production
+/// build emits line info for ncu source attribution, so budget the
+/// non-line-info body separately from total lines.
 #[test]
 fn kernel_ptx_line_count_within_budget() {
-    const MAX_LINES: usize = 350_000;
+    const MAX_TOTAL_LINES: usize = 800_000;
+    const MAX_BODY_LINES: usize = 650_000;
     let ptx = ptx_text();
-    let lines = ptx.lines().count();
+    let lines = ptx.lines();
+    let mut total_lines = 0usize;
+    let mut body_lines = 0usize;
+    for line in lines {
+        total_lines += 1;
+        let trimmed = line.trim_start();
+        if !(trimmed.starts_with(".loc") || trimmed.starts_with(".file")) {
+            body_lines += 1;
+        }
+    }
     assert!(
-        lines < MAX_LINES,
-        "PTX has {lines} lines, exceeds budget of {MAX_LINES}. \
+        total_lines < MAX_TOTAL_LINES,
+        "PTX has {total_lines} total lines, exceeds budget of {MAX_TOTAL_LINES}. \
+         Template expansion may have regressed; investigate."
+    );
+    assert!(
+        body_lines < MAX_BODY_LINES,
+        "PTX has {body_lines} non-line-info lines, exceeds budget of {MAX_BODY_LINES}. \
          Template expansion may have regressed; investigate."
     );
 }
@@ -88,17 +110,17 @@ fn both_batched_kernels_present() {
     );
 }
 
-/// vprintf-free check extends to the pilot and frontier PTX blobs:
-/// none of the kernels should emit device printfs without
-/// --features rule-tracing. All three kernels include the rewrite
-/// runtime where `KERNEL_TRACE_RULES` guards live, so the check
-/// must be gated out under `--features rule-tracing`.
+/// vprintf-free check extends to the non-search PTX blobs: none of the
+/// default kernels should emit device printfs without --features
+/// rule-tracing. The rewrite kernels are gated by `KERNEL_TRACE_RULES`;
+/// scatter has no reason to contain device printf at all.
 #[cfg(not(feature = "rule-tracing"))]
 #[test]
-fn pilot_and_frontier_ptx_have_no_vprintf() {
+fn non_search_ptx_have_no_vprintf() {
     for (name, path) in [
         ("pilot", pilot_ptx_path()),
         ("frontier", frontier_ptx_path()),
+        ("scatter", scatter_ptx_path()),
     ] {
         let ptx = ptx_text_at(&path);
         let vprintf_count = ptx.matches("vprintf").count();
@@ -120,4 +142,17 @@ fn per_kernel_entry_points_present() {
     assert!(pilot.contains(kernels::PILOT_BINARY));
     let frontier = ptx_text_at(&frontier_ptx_path());
     assert!(frontier.contains(kernels::FRONTIER_BINARY));
+    let scatter = ptx_text_at(&scatter_ptx_path());
+    assert!(scatter.contains(kernels::SCATTER_NAIVE));
+    assert!(scatter.contains(kernels::SCATTER_WARP_AGGREGATED));
+    assert!(scatter.contains(kernels::SCATTER_COUNT_ONLY));
+    assert!(scatter.contains(kernels::SCATTER_SCATTER_OFFSETS));
+}
+
+#[cfg(feature = "scheme-a")]
+#[test]
+fn scheme_a_entry_point_present() {
+    use gpu_search::kernels;
+    let scheme_a = ptx_text_at(&scheme_a_ptx_path());
+    assert!(scheme_a.contains(kernels::FRONTIER_BINARY_SCHEME_A));
 }

@@ -128,21 +128,30 @@ pub struct Leaf {
 pub struct Eml;
 
 impl Base for Eml {
+    #[inline]
     fn arity(&self) -> usize {
         2
     }
+    #[inline]
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
         debug_assert_eq!(children.len(), 2, "Eml base has arity 2");
-        let exp_l = dag.exp(children[0]);
-        let ln_r = dag.ln(children[1]);
+        self.apply(dag, children[0], children[1])
+    }
+    #[inline]
+    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
+        let exp_l = dag.exp(left);
+        let ln_r = dag.ln(right);
         dag.sub(exp_l, ln_r)
     }
+    #[inline]
     fn name(&self) -> &str {
         "eml"
     }
+    #[inline]
     fn sexp_tag(&self) -> &str {
         "EML"
     }
+    #[inline]
     fn c_template(&self) -> &str {
         "eml({0}, {1})"
     }
@@ -217,6 +226,7 @@ impl ExprDag {
     }
 
     /// Create with pre-allocated capacity (avoids reallocations).
+    #[inline]
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             nodes: Vec::with_capacity(cap),
@@ -231,6 +241,7 @@ impl ExprDag {
     }
 
     /// Clear all nodes without deallocating. Reuse for next evaluation.
+    #[inline]
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.rats.clear();
@@ -242,12 +253,14 @@ impl ExprDag {
         self.undef_id = None;
     }
 
+    #[inline]
     fn push_node(&mut self, expr: Expr) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(expr);
         id
     }
 
+    #[inline]
     fn intern_rat(&mut self, p: i64, q: u64) -> NodeId {
         for &(rp, rq, id) in &self.rats {
             if rp == p && rq == q {
@@ -259,6 +272,7 @@ impl ExprDag {
         id
     }
 
+    #[inline]
     fn intern_exp(&mut self, child: NodeId) -> NodeId {
         for &(c, id) in &self.exps {
             if c == child {
@@ -270,6 +284,7 @@ impl ExprDag {
         id
     }
 
+    #[inline]
     fn intern_ln(&mut self, child: NodeId) -> NodeId {
         for &(c, id) in &self.lns {
             if c == child {
@@ -281,6 +296,7 @@ impl ExprDag {
         id
     }
 
+    #[inline]
     fn intern_sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         for &(sa, sb, id) in &self.subs {
             if sa == a && sb == b {
@@ -292,19 +308,25 @@ impl ExprDag {
         id
     }
 
+    #[inline]
     pub fn get(&self, id: NodeId) -> &Expr {
         &self.nodes[id.0 as usize]
     }
 
+    #[inline]
     pub fn rat(&mut self, p: i64, q: u64) -> NodeId {
         assert!(q > 0);
         if p == 0 {
             return self.intern_rat(0, 1);
         }
+        if q == 1 {
+            return self.intern_rat(p, 1);
+        }
         let g = gcd(p.unsigned_abs(), q);
         self.intern_rat(p / g as i64, q / g)
     }
 
+    #[inline]
     pub fn neginf(&mut self) -> NodeId {
         if let Some(id) = self.neginf_id {
             return id;
@@ -313,6 +335,7 @@ impl ExprDag {
         self.neginf_id = Some(id);
         id
     }
+    #[inline]
     pub fn posinf(&mut self) -> NodeId {
         if let Some(id) = self.posinf_id {
             return id;
@@ -321,6 +344,7 @@ impl ExprDag {
         self.posinf_id = Some(id);
         id
     }
+    #[inline]
     pub fn undef(&mut self) -> NodeId {
         if let Some(id) = self.undef_id {
             return id;
@@ -330,6 +354,7 @@ impl ExprDag {
         id
     }
 
+    #[inline]
     pub fn exp(&mut self, child: NodeId) -> NodeId {
         match self.get(child).clone() {
             Expr::Rat(0, _) => self.rat(1, 1),
@@ -341,6 +366,7 @@ impl ExprDag {
         }
     }
 
+    #[inline]
     pub fn ln(&mut self, child: NodeId) -> NodeId {
         match self.get(child).clone() {
             Expr::Rat(1, 1) => self.rat(0, 1),
@@ -353,6 +379,7 @@ impl ExprDag {
         }
     }
 
+    #[inline]
     pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         // Indeterminate forms must be caught before the a == b identity check.
         // These are singletons, so a == b would be true, but ∞ - ∞ and ⊥ - ⊥
@@ -425,10 +452,12 @@ impl ExprDag {
         }
     }
 
+    #[inline]
     pub fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
         matches!(self.get(id), Expr::Rat(rp, rq) if *rp == p && *rq == q)
     }
 
+    #[inline]
     pub fn is_undef(&self, id: NodeId) -> bool {
         matches!(self.get(id), Expr::Undef)
     }
@@ -453,8 +482,14 @@ impl Default for ExprDag {
     }
 }
 
-fn gcd(a: u64, b: u64) -> u64 {
-    if b == 0 { a } else { gcd(b, a % b) }
+#[inline]
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 #[cfg(test)]

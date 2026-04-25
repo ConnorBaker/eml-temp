@@ -107,7 +107,7 @@ export KERNEL_PTX_SEARCH=/tmp/my_search.ptx
 Compile a single kernel manually:
 
 ```bash
-cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
+cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
     -o /tmp/my_search.ptx src/kernel_search.cu
@@ -204,7 +204,7 @@ target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
 # Quick CUDA-only compile check (no cargo rebuild, ~11s)
 # Kernels are split across four source files — check each one
 # as needed:
-cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -std=c++20 \
+cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
     -o /tmp/test_kernel_search.ptx src/kernel_search.cu

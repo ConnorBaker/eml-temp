@@ -1,5 +1,6 @@
 //! K-minimal tree search and benchmark generation.
 
+#[cfg(feature = "gpu")]
 mod bench;
 mod codegen;
 mod enumerate;
@@ -224,22 +225,31 @@ fn main() {
             report,
             baseline,
         } => {
-            let kernel_kind = match bench::KernelKind::parse(&kernel) {
-                Ok(k) => k,
-                Err(e) => {
-                    eprintln!("{e}");
-                    std::process::exit(1);
-                }
-            };
-            bench::run_bench(bench::BenchConfig {
-                kernel: kernel_kind,
-                target: &target,
-                max_k,
-                runs,
-                profile: !no_profile,
-                ncu_report: report.as_deref().map(std::path::Path::new),
-                baseline_report: baseline.as_deref().map(std::path::Path::new),
-            });
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = (kernel, target, max_k, runs, no_profile, report, baseline);
+                eprintln!("bench requires --features gpu");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "gpu")]
+            {
+                let kernel_kind = match bench::KernelKind::parse(&kernel) {
+                    Ok(k) => k,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                };
+                bench::run_bench(bench::BenchConfig {
+                    kernel: kernel_kind,
+                    target: &target,
+                    max_k,
+                    runs,
+                    profile: !no_profile,
+                    ncu_report: report.as_deref().map(std::path::Path::new),
+                    baseline_report: baseline.as_deref().map(std::path::Path::new),
+                });
+            }
         }
         Commands::EquivAudit {
             max_k,
