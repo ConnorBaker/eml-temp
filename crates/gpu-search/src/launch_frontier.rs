@@ -294,9 +294,10 @@ pub const FORM_CLASS_NAMES: [&str; NUM_FORM_CLASSES] =
 /// shortest, cheapest, or structurally canonical representative of
 /// its equivalence class. When several pairs at this layer produce
 /// the same fingerprint, the dedup keeps the FIRST surviving
-/// `(decomp_idx, pair_idx)` entry after a stable sort, which is
-/// reproducible across runs but not meaningful beyond "a valid
-/// witness was available." Callers that need a canonical
+/// `(decomp_idx, pair_idx)` entry according to the fingerprint sort's
+/// explicit input-order tie-breaker, which is reproducible across runs
+/// but not meaningful beyond "a valid witness was available." Callers
+/// that need a canonical
 /// representative should post-process via the audit pipeline.
 #[derive(Default)]
 pub struct FrontierLevel {

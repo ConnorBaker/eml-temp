@@ -38,9 +38,9 @@
 //!    verifies this at K≤17 by comparing sorted `all_fps` vectors.
 //! 2. **Deterministic representative choice.** When two distinct
 //!    forms share a fingerprint and the recheck keeps both, the
-//!    (stable-sorted) `(d_idx, pair_idx)` ordering decides which
-//!    wins the "first-observed" slot. Matches the 128-bit path's
-//!    ordering contract.
+//!    input-order `(d_idx, pair_idx)` tie-breaker decides which wins
+//!    the "first-observed" slot. Matches the 128-bit path's ordering
+//!    contract.
 //! 3. **Canonical-pool recheck.** A fingerprint collision is resolved
 //!    by evaluating both witnesses through the CPU pool machine in
 //!    [`recheck::pool_canonical_match`] and comparing the resulting
