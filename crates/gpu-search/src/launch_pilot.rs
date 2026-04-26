@@ -16,10 +16,10 @@
 //! no notion of "hits").
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use cudarc::nvrtc::Ptx;
 use rustc_hash::FxHashSet;
 
 use crate::bytecode;
+use crate::module_image::{PILOT, load_kernel_module};
 use expr_dag::Base;
 
 /// Result of a single pilot run.
@@ -127,18 +127,7 @@ pub fn gpu_pilot_at_k(
 
     let stream = ctx.default_stream();
 
-    // Launcher-specific env var so the pilot PTX override doesn't
-    // collide with the search or frontier launchers.
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_PILOT") {
-        let src = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read KERNEL_PTX_PILOT={path}: {e}"))?;
-        Ptx::from_src(src)
-    } else {
-        Ptx::from_src(include_str!(concat!(env!("OUT_DIR"), "/kernel_pilot.ptx")))
-    };
-    let module = ctx
-        .load_module(ptx)
-        .map_err(|e| format!("PTX load failed: {e}"))?;
+    let module = load_kernel_module(&ctx, &PILOT)?;
     let func = module
         .load_function(kernel_name)
         .map_err(|e| format!("kernel '{kernel_name}' not found: {e}"))?;
@@ -298,14 +287,7 @@ pub fn gpu_pilot_raw(
         let _ = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 1536);
     }
     let stream = ctx.default_stream();
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_PILOT") {
-        let src = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read KERNEL_PTX_PILOT={path}: {e}"))?;
-        Ptx::from_src(src)
-    } else {
-        Ptx::from_src(include_str!(concat!(env!("OUT_DIR"), "/kernel_pilot.ptx")))
-    };
-    let module = ctx.load_module(ptx).map_err(|e| format!("PTX load: {e}"))?;
+    let module = load_kernel_module(&ctx, &PILOT)?;
     let func = module
         .load_function(kernel_name)
         .map_err(|e| format!("kernel '{kernel_name}' not found: {e}"))?;

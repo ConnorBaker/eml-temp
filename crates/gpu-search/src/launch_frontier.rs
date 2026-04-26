@@ -27,14 +27,15 @@
 //!
 //! ### Validity side-channel
 //!
-//! The frontier kernel emits three parallel output buffers per
-//! launch: `fingerprints_lo_out: [u64; N]`,
-//! `fingerprints_hi_out: [u64; N]`, and `valid_out: [u8; N]`. A
-//! slot's 128-bit fingerprint is formed as
-//! `(hi[i] << 64) | lo[i]` and is meaningful only when
-//! `valid[i] == 1`; `valid[i] == 0` means the thread produced
-//! Undef or overflowed its per-thread pool. Host dedup filters by
-//! the validity byte, not by any magic fingerprint value. This
+//! The frontier kernel always emits three required parallel output
+//! buffers per launch: `fingerprints_lo_out: [u64; N]`,
+//! `fingerprints_hi_out: [u64; N]`, and `valid_out: [u8; N]`. It can
+//! also emit an optional `form_class_out: [u8; N]` side channel when the
+//! caller enables filtering or asks to dump class metadata. A slot's
+//! 128-bit fingerprint is formed as `(hi[i] << 64) | lo[i]` and is
+//! meaningful only when `valid[i] == 1`; `valid[i] == 0` means the
+//! thread produced Undef or overflowed its per-thread pool. Host dedup
+//! filters by the validity byte, not by any magic fingerprint value. This
 //! replaces an earlier magic-sentinel scheme whose 2⁻⁶⁴ collision
 //! probability per form dropped any real form whose FNV-1a hash
 //! happened to equal 0.
@@ -86,17 +87,14 @@
 //!
 //! Other costs:
 //!
-//! * **Output memory doubled**: from 9 B per thread (8 B fp +
-//!   1 B valid, single-channel) to 18 B per thread after the
-//!   128-bit hash + form_class additions. The kernel's
-//!   JoinOutputs struct now emits four parallel buffers:
-//!   `fingerprints_lo` (8 B) + `fingerprints_hi` (8 B) +
-//!   `valid` (1 B) + `form_class` (1 B). At K=19 (~1.17 B
-//!   pairs in the largest decomp) the output buffer is ~21 GB
-//!   (was ~10 GB); combined with ~19 GB of R_17 witnesses on-
-//!   device, K=19 is now ~40 GB peak on 24 GB VRAM — must be
-//!   processed layer-at-a-time with the witness arena on host,
-//!   not simultaneously resident.
+//! * **Output memory roughly doubled**: from 9 B per thread (8 B fp +
+//!   1 B valid, single-channel) to 17 B per thread after the 128-bit
+//!   hash. The optional `form_class` side channel adds another 1 B when
+//!   enabled. At K=19 (~1.17 B pairs in the largest decomp) the required
+//!   output buffer is ~20 GB (~21 GB with classes); combined with ~19 GB
+//!   of R_17 witnesses on-device, K=19 is near or over a 24 GB card's
+//!   budget — must be processed layer-at-a-time with the witness arena
+//!   on host, not simultaneously resident.
 //! * **Host memory doubled**: `fps: Vec<u128>` is 16 B/entry vs
 //!   8 B. `all_fps` at K=19 reaches ~16 GB host RAM.
 //! * **Binary search is ~2× slower**: u128 comparisons compile to
@@ -114,8 +112,11 @@
 //! fine empirically; the 128-bit version is forward-looking.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use cudarc::nvrtc::Ptx;
 use rayon::prelude::*;
+
+#[cfg(feature = "scheme-a")]
+use crate::module_image::SCHEME_A;
+use crate::module_image::{FRONTIER, load_kernel_module};
 
 /// Leaf-kind byte in a witness bytecode.
 pub const LEAF_ONE: u8 = 0;
@@ -124,6 +125,131 @@ pub const LEAF_VAR1: u8 = 2;
 pub const LEAF_NEGINF: u8 = 3;
 /// OP_EML: pop two, combine.
 pub const OP_EML_WITNESS: u8 = 255;
+
+/// Decomposition index inside a layer's `(ka, kb)` list.
+pub type DecompIndex = u16;
+/// Row-major pair index inside one decomposition: `i * num_b + j`.
+/// K=21+ decompositions can exceed `u32::MAX` pairs, so every host-side
+/// witness payload stores this as 64-bit even though the current CUDA
+/// kernel still receives each side's length as `u32`.
+pub type PairIndex = u64;
+pub(crate) type Decomposition = (u32, u32);
+pub(crate) type PackedFilteredLevels = std::collections::HashMap<u32, (Vec<u8>, u64)>;
+
+const PACKED_CANDIDATE_CLASS_BITS: u32 = 3;
+const PACKED_CANDIDATE_DECOMP_BITS: u32 = 8;
+const PACKED_CANDIDATE_PAIR_BITS: u32 =
+    64 - PACKED_CANDIDATE_CLASS_BITS - PACKED_CANDIDATE_DECOMP_BITS;
+const PACKED_CANDIDATE_PAIR_MASK: u64 = (1u64 << PACKED_CANDIDATE_PAIR_BITS) - 1;
+const PACKED_CANDIDATE_DECOMP_MASK: u64 = (1u64 << PACKED_CANDIDATE_DECOMP_BITS) - 1;
+const PACKED_CANDIDATE_CLASS_MASK: u64 = (1u64 << PACKED_CANDIDATE_CLASS_BITS) - 1;
+
+#[inline]
+pub(crate) fn ensure_packable_candidate_meta(
+    d_idx: DecompIndex,
+    pair_count: u64,
+) -> Result<(), String> {
+    if d_idx as u64 > PACKED_CANDIDATE_DECOMP_MASK {
+        return Err(format!(
+            "decomp index {d_idx} exceeds packed candidate limit {PACKED_CANDIDATE_DECOMP_MASK}"
+        ));
+    }
+    if pair_count > 0 && pair_count - 1 > PACKED_CANDIDATE_PAIR_MASK {
+        return Err(format!(
+            "pair count {pair_count} exceeds packed candidate limit {}",
+            PACKED_CANDIDATE_PAIR_MASK + 1
+        ));
+    }
+    Ok(())
+}
+
+#[inline]
+pub(crate) fn pack_candidate_meta(d_idx: DecompIndex, pair_idx: PairIndex, form_class: u8) -> u64 {
+    debug_assert!((d_idx as u64) <= PACKED_CANDIDATE_DECOMP_MASK);
+    debug_assert!(pair_idx <= PACKED_CANDIDATE_PAIR_MASK);
+    debug_assert!((form_class as u64) <= PACKED_CANDIDATE_CLASS_MASK);
+    pair_idx
+        | ((d_idx as u64) << PACKED_CANDIDATE_PAIR_BITS)
+        | ((form_class as u64) << (PACKED_CANDIDATE_PAIR_BITS + PACKED_CANDIDATE_DECOMP_BITS))
+}
+
+#[inline]
+pub(crate) fn unpack_candidate_meta(meta: u64) -> (DecompIndex, PairIndex, u8) {
+    let pair_idx = meta & PACKED_CANDIDATE_PAIR_MASK;
+    let d_idx =
+        ((meta >> PACKED_CANDIDATE_PAIR_BITS) & PACKED_CANDIDATE_DECOMP_MASK) as DecompIndex;
+    let form_class = ((meta >> (PACKED_CANDIDATE_PAIR_BITS + PACKED_CANDIDATE_DECOMP_BITS))
+        & PACKED_CANDIDATE_CLASS_MASK) as u8;
+    (d_idx, pair_idx, form_class)
+}
+
+/// Host-side 128-bit frontier candidate. Keep this at 24 bytes:
+/// two u64 fingerprint channels plus one packed metadata word. A
+/// `(u128, u16, u64, u8)` tuple pads to 32 bytes on x86_64, which
+/// makes the K=17 sort move ~0.7 GiB more data than necessary.
+#[derive(Copy, Clone)]
+pub(crate) struct Candidate128 {
+    fp_lo: u64,
+    fp_hi: u64,
+    meta: u64,
+}
+
+impl Candidate128 {
+    #[inline]
+    fn new(fp_lo: u64, fp_hi: u64, meta: u64) -> Self {
+        Self { fp_lo, fp_hi, meta }
+    }
+
+    #[inline]
+    fn fp(self) -> u128 {
+        fp128(self.fp_lo, self.fp_hi)
+    }
+}
+
+fn uninit_slots<T>(len: usize) -> Vec<std::mem::MaybeUninit<T>> {
+    let mut v = Vec::with_capacity(len);
+    // SAFETY: `MaybeUninit<T>` may be uninitialized. Callers convert
+    // with `assume_init_slots` only after writing every slot.
+    unsafe {
+        v.set_len(len);
+    }
+    v
+}
+
+unsafe fn assume_init_slots<T>(mut v: Vec<std::mem::MaybeUninit<T>>) -> Vec<T> {
+    let ptr = v.as_mut_ptr() as *mut T;
+    let len = v.len();
+    let cap = v.capacity();
+    std::mem::forget(v);
+    // SAFETY: the caller guarantees all MaybeUninit<T> slots have
+    // been written and `MaybeUninit<T>` has the same layout as T.
+    unsafe { Vec::from_raw_parts(ptr, len, cap) }
+}
+
+#[inline]
+pub fn split_pair_index(pair_idx: PairIndex, num_b: u64) -> (usize, usize) {
+    debug_assert!(num_b > 0, "split_pair_index requires num_b > 0");
+    ((pair_idx / num_b) as usize, (pair_idx % num_b) as usize)
+}
+
+pub(crate) fn frontier_decompositions(k: u32) -> Vec<Decomposition> {
+    let mut decomps = Vec::new();
+    let mut a = 1u32;
+    while 2 * a + 1 <= k {
+        let b = k - a - 1;
+        decomps.push((a, b));
+        if a != b {
+            decomps.push((b, a));
+        }
+        a += 2;
+    }
+    decomps
+}
+
+#[inline]
+pub(crate) fn skipped_pairs_from_filter(num_a: usize, num_b: usize, kept_b: u64) -> u64 {
+    (num_a as u64).saturating_mul((num_b as u64).saturating_sub(kept_b))
+}
 
 // ---------- Form-class byte ----------
 //
@@ -356,26 +482,35 @@ pub struct FrontierWorkspace {
     /// filter positions. Used by the filter-invariance tests in
     /// `tests/frontier_filter_invariance.rs` to verify that enabling
     /// the filter does not change the retained `R_k` set (only the
-    /// work done to produce it). Default: true (filter active).
+    /// work done to produce it). Default: false because current K=17
+    /// measurements show the class side channel costs more than the
+    /// skipped-pair savings.
     pub filter_enabled: bool,
+    /// If true, keep the per-form class labels in each generated
+    /// `FrontierLevel` even when `filter_enabled` is false. The filter
+    /// implies collection automatically; this separate knob exists for
+    /// diagnostics and invariance tests without paying the filter's
+    /// witness-packing cost.
+    pub collect_form_classes: bool,
 }
 
 impl Default for FrontierWorkspace {
     fn default() -> Self {
         Self {
             outputs: JoinOutputs::new(),
-            filter_enabled: true,
+            filter_enabled: false,
+            collect_form_classes: false,
         }
     }
 }
 
 impl JoinOutputs {
-    /// Grow the three output buffers to at least `needed` elements.
+    /// Grow the output buffers to at least `needed` elements.
     /// If already ≥ `needed`, does nothing.
     ///
     /// Allocation is transactional: new buffers are allocated in
-    /// local temporaries first; only if all three succeed do we
-    /// install them into `self` (replacing + freeing the old ones).
+    /// local temporaries first; only if all required buffers succeed
+    /// do we install them into `self` (replacing + freeing the old ones).
     /// If any alloc fails, `self` remains at its previous valid
     /// state and the error propagates up. This replaces an earlier
     /// drop-then-alloc pattern that left `self` in an empty state
@@ -392,8 +527,16 @@ impl JoinOutputs {
         &mut self,
         stream: &std::sync::Arc<cudarc::driver::CudaStream>,
         needed: usize,
+        collect_form_class: bool,
     ) -> Result<(), String> {
         if self.capacity >= needed && self.fp_lo.is_some() {
+            if collect_form_class && self.form_class.is_none() {
+                self.form_class = Some(
+                    stream
+                        .alloc_zeros::<u8>(self.capacity)
+                        .map_err(|e| format!("JoinOutputs form_class alloc: {e}"))?,
+                );
+            }
             return Ok(());
         }
         // Allocate into temporaries first. If any allocation fails,
@@ -408,32 +551,38 @@ impl JoinOutputs {
         let new_valid = stream
             .alloc_zeros::<u8>(needed)
             .map_err(|e| format!("JoinOutputs valid alloc: {e}"))?;
-        let new_form_class = stream
-            .alloc_zeros::<u8>(needed)
-            .map_err(|e| format!("JoinOutputs form_class alloc: {e}"))?;
-        // All four succeeded — install. The old Option<CudaSlice>s
+        let new_form_class = if collect_form_class {
+            Some(
+                stream
+                    .alloc_zeros::<u8>(needed)
+                    .map_err(|e| format!("JoinOutputs form_class alloc: {e}"))?,
+            )
+        } else {
+            None
+        };
+        // All required buffers succeeded — install. The old Option<CudaSlice>s
         // drop at the end of this block, implicitly freeing their
         // device memory.
         self.fp_lo = Some(new_fp_lo);
         self.fp_hi = Some(new_fp_hi);
         self.valid = Some(new_valid);
-        self.form_class = Some(new_form_class);
+        self.form_class = new_form_class;
         self.capacity = needed;
         Ok(())
     }
 }
 
 /// Invoke the join kernel for a single (k_a, k_b) decomposition.
-/// Returns `(fp_lo, fp_hi, valid, overflow_count)`: a form's
-/// 128-bit fingerprint is `(fp_hi[i] << 64) | fp_lo[i]`, meaningful
-/// iff `valid[i] == 1`.
+/// Returns `(fp_lo, fp_hi, valid, form_class, overflow_count)`: a
+/// form's 128-bit fingerprint is `(fp_hi[i] << 64) | fp_lo[i]`,
+/// meaningful iff `valid[i] == 1`.
 ///
 /// `outputs` is a reusable device-buffer pool; pass the same
 /// reference across all decompositions of a layer to amortize the
 /// largest alloc. Each returned Vec reads only the first `total`
 /// elements of the pool's backing buffer, so stale data in larger
 /// buffers from earlier calls can't leak into the result.
-fn launch_frontier_join(
+pub(crate) fn launch_frontier_join(
     ctx: &std::sync::Arc<CudaContext>,
     func: &cudarc::driver::CudaFunction,
     outputs: &mut JoinOutputs,
@@ -443,6 +592,7 @@ fn launch_frontier_join(
     witnesses_b: &[u8],
     witness_len_b: u32,
     num_b_full: u64,
+    collect_form_class: bool,
 ) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
     // Guard at the lowest level: if num_a or num_b exceeds u32 the
     // kernel would silently truncate, producing wrong indices. Every
@@ -493,7 +643,7 @@ fn launch_frontier_join(
     };
 
     // Reuse pooled output buffers, growing to fit if needed.
-    outputs.ensure_capacity(&stream, total as usize)?;
+    outputs.ensure_capacity(&stream, total as usize, collect_form_class)?;
     let d_fp_lo = outputs
         .fp_lo
         .as_mut()
@@ -504,10 +654,6 @@ fn launch_frontier_join(
         .expect("ensure_capacity post-invariant");
     let d_valid = outputs
         .valid
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let d_form_class = outputs
-        .form_class
         .as_mut()
         .expect("ensure_capacity post-invariant");
     let mut d_overflow: CudaSlice<u32> = stream
@@ -531,11 +677,14 @@ fn launch_frontier_join(
     // would consume `d_fp_lo` on the first call and break the
     // subsequent `.slice(..total_usize)` reads below. The reborrow
     // creates a fresh short-lived `&mut` that `.arg()` consumes
-    // without moving the original. Same applies to `d_fp_hi` and
-    // `d_valid`.
+    // without moving the original. Same applies to the other output
+    // slices. The optional form-class pointer is passed as null when
+    // the caller does not need the filter side channel; the kernel
+    // branches around classification in that case.
+    let null_form_class: cudarc::driver::sys::CUdeviceptr = 0;
     unsafe {
-        stream
-            .launch_builder(func)
+        let mut builder = stream.launch_builder(func);
+        builder
             .arg(&d_witnesses_a)
             .arg(&witness_len_a)
             .arg(&num_a)
@@ -544,9 +693,18 @@ fn launch_frontier_join(
             .arg(&num_b)
             .arg(&mut *d_fp_lo)
             .arg(&mut *d_fp_hi)
-            .arg(&mut *d_valid)
-            .arg(&mut *d_form_class)
-            .arg(&mut d_overflow)
+            .arg(&mut *d_valid);
+        if collect_form_class {
+            let d_form_class = outputs
+                .form_class
+                .as_mut()
+                .expect("ensure_capacity post-invariant");
+            builder.arg(&mut *d_form_class);
+        } else {
+            builder.arg(&null_form_class);
+        }
+        builder.arg(&mut d_overflow);
+        builder
             .launch(cfg)
             .map_err(|e| format!("frontier_join launch: {e}"))?;
     }
@@ -558,7 +716,6 @@ fn launch_frontier_join(
     let fp_lo_view = d_fp_lo.slice(..total_usize);
     let fp_hi_view = d_fp_hi.slice(..total_usize);
     let valid_view = d_valid.slice(..total_usize);
-    let form_class_view = d_form_class.slice(..total_usize);
     let fp_lo = stream
         .memcpy_dtov(&fp_lo_view)
         .map_err(|e| format!("fp_lo D→H: {e}"))?;
@@ -568,9 +725,18 @@ fn launch_frontier_join(
     let valid = stream
         .memcpy_dtov(&valid_view)
         .map_err(|e| format!("valid D→H: {e}"))?;
-    let form_class = stream
-        .memcpy_dtov(&form_class_view)
-        .map_err(|e| format!("form_class D→H: {e}"))?;
+    let form_class = if collect_form_class {
+        let d_form_class = outputs
+            .form_class
+            .as_ref()
+            .expect("ensure_capacity post-invariant");
+        let form_class_view = d_form_class.slice(..total_usize);
+        stream
+            .memcpy_dtov(&form_class_view)
+            .map_err(|e| format!("form_class D→H: {e}"))?
+    } else {
+        Vec::new()
+    };
     let overflow = stream
         .memcpy_dtov(&d_overflow)
         .map_err(|e| format!("overflow D→H: {e}"))?;
@@ -756,7 +922,7 @@ pub fn target_fingerprint(name: &str) -> Option<u128> {
 }
 
 pub struct FrontierSearchResult {
-    pub per_level_sizes: Vec<(u32, u32)>,
+    pub per_level_sizes: Vec<(u32, u64)>,
     pub per_layer_timing: Vec<LayerTiming>,
     /// First K at which `target_fingerprint` (if provided) was observed.
     pub target_k: Option<u32>,
@@ -779,7 +945,7 @@ pub struct LayerTiming {
     pub dedup_ms: u64,
     pub arena_ms: u64,
     pub merge_ms: u64,
-    pub new_forms: u32,
+    pub new_forms: u64,
     /// Per-bucket count of this layer's surviving forms, indexed by
     /// the `FORM_CLASS_*` constants. Computed from the kernel's
     /// per-pair form-class byte after dedup, so it reflects only
@@ -830,19 +996,7 @@ pub fn run_frontier_search_with(
         }
     }
 
-    // Launcher-specific env var so the frontier PTX override
-    // doesn't collide with the search or pilot launchers.
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_FRONTIER") {
-        let src =
-            std::fs::read_to_string(&path).map_err(|e| format!("KERNEL_PTX_FRONTIER read: {e}"))?;
-        Ptx::from_src(src)
-    } else {
-        Ptx::from_src(include_str!(concat!(
-            env!("OUT_DIR"),
-            "/kernel_frontier.ptx"
-        )))
-    };
-    let module = ctx.load_module(ptx).map_err(|e| format!("PTX load: {e}"))?;
+    let module = load_kernel_module(&ctx, &FRONTIER)?;
     let func = module
         .load_function(crate::kernels::FRONTIER_BINARY)
         .map_err(|e| format!("{} not found: {e}", crate::kernels::FRONTIER_BINARY))?;
@@ -856,7 +1010,7 @@ pub fn run_frontier_search_with(
     // that share the workspace.
     let outputs = &mut workspace.outputs;
 
-    let mut per_level_sizes = vec![(1, seed_leaves.len() as u32)];
+    let mut per_level_sizes = vec![(1, seed_leaves.len() as u64)];
     let mut per_layer_timing = Vec::new();
     let mut target_k = None;
     let mut target_witness: Option<Vec<u8>> = None;
@@ -885,20 +1039,11 @@ pub fn run_frontier_search_with(
         let mut dedup_ms = 0u64;
         let mut arena_ms = 0u64;
 
-        // Accumulate candidates (fp, decomp_idx, pair_idx) from every
-        // decomposition at this layer. Stored compactly so the later
-        // arena fill can parallelize across the full set.
+        // Accumulate candidates (fp, decomp_idx, pair_idx, form_class)
+        // from every decomposition at this layer. Stored compactly so
+        // the later arena fill can parallelize across the full set.
         // decomp_idx indexes into the decomps[] array below.
-        let mut decomps: Vec<(u32, u32)> = Vec::new();
-        let mut a = 1u32;
-        while 2 * a + 1 <= k {
-            let b = k - a - 1;
-            decomps.push((a, b));
-            if a != b {
-                decomps.push((b, a));
-            }
-            a += 2;
-        }
+        let decomps = frontier_decompositions(k);
 
         // Per-decomp witness source slices plus paired num_b for
         // pair_idx → (i, j) reconstruction during arena fill.
@@ -908,9 +1053,16 @@ pub fn run_frontier_search_with(
             stride_a: usize,
             witnesses_b: &'a [u8],
             stride_b: usize,
-            num_b: u32,
+            num_b: u64,
         }
         let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
+        let empty_source = || DecompSrc {
+            witnesses_a: &[],
+            stride_a: 0,
+            witnesses_b: &[],
+            stride_b: 0,
+            num_b: 0,
+        };
 
         // Implementation 3: pre-compute packed witness arenas for each
         // unique `kb` that appears in this layer's decomps. A kb is
@@ -930,77 +1082,62 @@ pub fn run_frontier_search_with(
         //       outcome. At K=19 this saves a pass over 10⁹ bytes
         //       per kb when NegInf/Zero/NegRat counts are all zero.
         let mut layer_pairs_skipped = 0u64;
-        // One entry per unique `kb` that required packing; key is kb.
-        // Value is `(packed_bytes, num_kept_u64)`. Missing kbs use
-        // the unpacked rb.arena.
-        let packed_b_for_kb: std::collections::HashMap<u32, (Vec<u8>, u64)> = {
-            let mut out: std::collections::HashMap<u32, (Vec<u8>, u64)> =
-                std::collections::HashMap::new();
-            for &(_, kb) in &decomps {
-                if out.contains_key(&kb) {
-                    continue;
-                }
-                let Some(rb) = index.level(kb) else {
-                    continue;
-                };
-                if rb.num_forms() == 0 {
-                    continue;
-                }
-                if rb.form_classes.is_empty() {
-                    continue; // legacy layer, no filter info
-                }
-                if !EmlFrontierHooks::filter_positions().contains(&1) {
-                    continue;
-                }
-                if !workspace.filter_enabled {
-                    // Runtime-disabled (test harness for filter
-                    // invariance); skip packing — the decomp loop
-                    // falls back to rb.arena directly.
-                    continue;
-                }
-                // Short-circuit (c): histogram-level check before
-                // paying O(|R_k|) to walk form_classes PACKING. The
-                // histogram build itself is O(|R_k|) — same cost as
-                // the pack walk — but if the check returns 0 we skip
-                // the subsequent PACK cost (arena copy of ~stride
-                // bytes per form). Net saving at K=19 with zero
-                // Undef-producing forms is ~1 pass over 10⁹ bytes of
-                // form_classes vs. ~2 passes (histogram + pack) + an
-                // arena allocation & shrink_to_fit. The histogram
-                // also feeds the per-layer log.
-                let hist = rb.form_class_histogram();
-                if EmlFrontierHooks::undef_count_in_histogram(1, &hist) == 0 {
-                    continue;
-                }
-                let (packed, num_kept, _skip) =
-                    pack_filtered_level_fused::<EmlFrontierHooks>(rb, 1);
-                out.insert(kb, (packed, num_kept));
-            }
-            out
-        };
+        let collect_form_class = workspace.filter_enabled || workspace.collect_form_classes;
+        let packed_b_for_kb = packed_filtered_right_levels::<EmlFrontierHooks>(
+            &index,
+            &decomps,
+            1,
+            workspace.filter_enabled,
+        );
 
-        // (fp128, decomp_idx, pair_idx, form_class)
-        let mut candidates: Vec<(u128, u16, u32, u8)> = Vec::new();
-
-        for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
-            // Explicit u16 conversion on decomp index — `as u16`
-            // would silently truncate if `decomps.len()` ever grew
-            // past 65535. At K=19 the count is ~10; keep the check
-            // so a future refactor that inflates the list doesn't
-            // corrupt the pair-index reconstruction below.
-            let d_idx_u16: u16 = u16::try_from(d_idx).map_err(|_| {
-                format!(
-                    "decomp index {d_idx} exceeds u16 — refactor \
-                     (fp, u16, u32) tuple to widen the decomp field."
-                )
-            })?;
+        let mut candidate_capacity_hint = 0usize;
+        for &(ka, kb) in &decomps {
             let Some(ra) = index.level(ka) else {
                 continue;
             };
             let Some(rb) = index.level(kb) else {
                 continue;
             };
+            let num_b = packed_b_for_kb
+                .get(&kb)
+                .map(|(_, kept_n)| *kept_n)
+                .unwrap_or(rb.num_forms() as u64);
+            let pairs = (ra.num_forms() as u64)
+                .checked_mul(num_b)
+                .ok_or_else(|| format!("candidate capacity overflow at K={k}"))?;
+            let pairs_usize = usize::try_from(pairs)
+                .map_err(|_| format!("candidate capacity {pairs} exceeds usize"))?;
+            candidate_capacity_hint = candidate_capacity_hint
+                .checked_add(pairs_usize)
+                .ok_or_else(|| format!("candidate capacity overflow at K={k}"))?;
+        }
+
+        // (fp128, decomp_idx, pair_idx, form_class)
+        let mut candidates: Vec<Candidate128> = Vec::new();
+
+        for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
+            debug_assert_eq!(sources.len(), d_idx);
+            // Explicit u16 conversion on decomp index — `as u16`
+            // would silently truncate if `decomps.len()` ever grew
+            // past 65535. At K=19 the count is ~10; keep the check
+            // so a future refactor that inflates the list doesn't
+            // corrupt the pair-index reconstruction below.
+            let d_idx_u16: DecompIndex = DecompIndex::try_from(d_idx).map_err(|_| {
+                format!(
+                    "decomp index {d_idx} exceeds u16 — refactor \
+                     (fp, DecompIndex, PairIndex) tuple to widen the decomp field."
+                )
+            })?;
+            let Some(ra) = index.level(ka) else {
+                sources.push(empty_source());
+                continue;
+            };
+            let Some(rb) = index.level(kb) else {
+                sources.push(empty_source());
+                continue;
+            };
             if ra.num_forms() == 0 || rb.num_forms() == 0 {
+                sources.push(empty_source());
                 continue;
             }
 
@@ -1015,9 +1152,8 @@ pub fn run_frontier_search_with(
                 if let Some((packed, kept_n)) = packed_b_for_kb.get(&kb) {
                     // This decomp contributes `ra.num_forms() * (rb.num_forms() - kept_n)`
                     // skipped pairs.
-                    let skip_per_decomp = (ra.num_forms() as u64)
-                        .saturating_mul((rb.num_forms() as u64).saturating_sub(*kept_n));
-                    layer_pairs_skipped += skip_per_decomp;
+                    layer_pairs_skipped +=
+                        skipped_pairs_from_filter(ra.num_forms(), rb.num_forms(), *kept_n);
                     (packed.as_slice(), *kept_n)
                 } else {
                     (&rb.arena[..], rb.num_forms() as u64)
@@ -1027,24 +1163,19 @@ pub fn run_frontier_search_with(
             if num_b_u64 == 0 {
                 continue;
             }
-            // Local num_b for pair_idx → (i, j) reconstruction in
-            // `sources`. The u32 overflow guard lives in
-            // launch_frontier_join; this cast is safe because the
-            // guard would reject the layer before we get here — but
-            // we do the cast with `try_into` anyway to defend
-            // against future refactors that bypass the launcher.
-            let num_b: u32 = num_b_u64
-                .try_into()
-                .map_err(|_| format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"))?;
+            if num_b_u64 > u32::MAX as u64 {
+                return Err(format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"));
+            }
 
             sources.push(DecompSrc {
                 witnesses_a: &ra.arena,
                 stride_a: ra.stride as usize,
                 witnesses_b: witnesses_b_slice,
                 stride_b: rb.stride as usize,
-                num_b,
+                num_b: num_b_u64,
             });
             let pairs = num_a_u64 * num_b_u64;
+            ensure_packable_candidate_meta(d_idx_u16, pairs)?;
             layer_pairs += pairs;
 
             // Packed arenas (or unpacked ra.arena) laid out at the
@@ -1060,6 +1191,7 @@ pub fn run_frontier_search_with(
                 witnesses_b_slice,
                 rb.stride,
                 num_b_u64,
+                collect_form_class,
             )?;
             kernel_ms += kernel_start.elapsed().as_millis() as u64;
             layer_overflow += overflow as u64;
@@ -1069,7 +1201,11 @@ pub fn run_frontier_search_with(
             // otherwise silently truncate to the shortest one.
             assert_eq!(fp_lo.len(), fp_hi.len());
             assert_eq!(fp_lo.len(), valid.len());
-            assert_eq!(fp_lo.len(), form_class.len());
+            if collect_form_class {
+                assert_eq!(fp_lo.len(), form_class.len());
+            } else {
+                assert!(form_class.is_empty());
+            }
 
             let dedup_start = std::time::Instant::now();
             // Phase 1: parallel filter against the global sorted fp
@@ -1080,7 +1216,7 @@ pub fn run_frontier_search_with(
             // form-to-form collisions astronomically unlikely at
             // scale (~1.5e-21 at K=19 under ideal-independence).
             let all_fps = &index.all_fps;
-            let mut new_candidates: Vec<(u128, u16, u32, u8)> = (0..fp_lo.len())
+            let mut new_candidates: Vec<Candidate128> = (0..fp_lo.len())
                 .into_par_iter()
                 .filter_map(|idx| {
                     if valid[idx] == 0 {
@@ -1090,12 +1226,23 @@ pub fn run_frontier_search_with(
                     if all_fps.binary_search(&fp).is_ok() {
                         return None;
                     }
-                    Some((fp, d_idx_u16, idx as u32, form_class[idx]))
+                    let class = if collect_form_class {
+                        form_class[idx]
+                    } else {
+                        FORM_CLASS_COMPOUND
+                    };
+                    let meta = pack_candidate_meta(d_idx_u16, idx as PairIndex, class);
+                    Some(Candidate128::new(fp_lo[idx], fp_hi[idx], meta))
                 })
                 .collect();
             dedup_ms += dedup_start.elapsed().as_millis() as u64;
 
-            candidates.append(&mut new_candidates);
+            if candidates.is_empty() {
+                candidates = new_candidates;
+                candidates.reserve(candidate_capacity_hint.saturating_sub(candidates.len()));
+            } else {
+                candidates.append(&mut new_candidates);
+            }
         }
 
         // After all decompositions for this layer are processed,
@@ -1111,28 +1258,35 @@ pub fn run_frontier_search_with(
         // a fingerprint. Unstable would scramble ties across runs and
         // make debugging spurious witness divergence painful.
         let dedup_start = std::time::Instant::now();
-        candidates.par_sort_by_key(|(fp, _, _, _)| *fp);
-        let mut unique: Vec<(u128, u16, u32, u8)> = Vec::with_capacity(candidates.len());
-        let mut prev: Option<u128> = None;
-        for c in &candidates {
-            if prev != Some(c.0) {
-                unique.push(*c);
-                prev = Some(c.0);
+        candidates.par_sort_by(|a, b| a.fp_hi.cmp(&b.fp_hi).then_with(|| a.fp_lo.cmp(&b.fp_lo)));
+        let mut write = 0usize;
+        let mut prev: Option<(u64, u64)> = None;
+        for read in 0..candidates.len() {
+            let c = candidates[read];
+            let fp_key = (c.fp_hi, c.fp_lo);
+            if prev != Some(fp_key) {
+                candidates[write] = c;
+                write += 1;
+                prev = Some(fp_key);
             }
         }
+        candidates.truncate(write);
         dedup_ms += dedup_start.elapsed().as_millis() as u64;
 
         // Target hit check.
         if let Some(target_fp) = target_fingerprint {
             if target_k.is_none() {
-                if let Some((_, d_idx, pair_idx, _)) =
-                    unique.iter().find(|(fp, _, _, _)| *fp == target_fp)
+                let target_lo = target_fp as u64;
+                let target_hi = (target_fp >> 64) as u64;
+                if let Some(candidate) = candidates
+                    .iter()
+                    .find(|c| c.fp_lo == target_lo && c.fp_hi == target_hi)
                 {
                     target_k = Some(k);
                     // Reconstruct witness for the first target hit.
-                    let src = &sources[*d_idx as usize];
-                    let i = (*pair_idx as usize) / src.num_b as usize;
-                    let j = (*pair_idx as usize) % src.num_b as usize;
+                    let (d_idx, pair_idx, _) = unpack_candidate_meta(candidate.meta);
+                    let src = &sources[d_idx as usize];
+                    let (i, j) = split_pair_index(pair_idx, src.num_b);
                     let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                     let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
                     let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
@@ -1150,24 +1304,31 @@ pub fn run_frontier_search_with(
         // of length k (stride = k).
         let arena_start = std::time::Instant::now();
         let stride = k as usize;
-        let n_new = unique.len();
-        let mut arena: Vec<u8> = vec![0u8; n_new * stride];
+        let n_new = candidates.len();
+        let mut arena_slots = uninit_slots::<u8>(n_new * stride);
         // Parallel fill — each row is a disjoint slice, so
         // split_mut suffices.
-        arena
+        arena_slots
             .par_chunks_mut(stride)
             .enumerate()
             .for_each(|(out_idx, out_slice)| {
-                let (_, d_idx, pair_idx, _) = unique[out_idx];
+                let (d_idx, pair_idx, _) = unpack_candidate_meta(candidates[out_idx].meta);
                 let src = &sources[d_idx as usize];
-                let i = (pair_idx as usize) / src.num_b as usize;
-                let j = (pair_idx as usize) % src.num_b as usize;
+                let (i, j) = split_pair_index(pair_idx, src.num_b);
                 let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                 let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                out_slice[..wa.len()].copy_from_slice(wa);
-                out_slice[wa.len()..wa.len() + wb.len()].copy_from_slice(wb);
-                out_slice[wa.len() + wb.len()] = OP_EML_WITNESS;
+                let dst = out_slice.as_mut_ptr() as *mut u8;
+                // SAFETY: `out_slice` is exactly `stride = wa.len() + wb.len() + 1`
+                // bytes for this decomposition. The two copies and trailing op
+                // initialize every byte in the row without overlap.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(wa.as_ptr(), dst, wa.len());
+                    std::ptr::copy_nonoverlapping(wb.as_ptr(), dst.add(wa.len()), wb.len());
+                    dst.add(wa.len() + wb.len()).write(OP_EML_WITNESS);
+                }
             });
+        // SAFETY: every row is fully written by the loop above.
+        let arena: Vec<u8> = unsafe { assume_init_slots(arena_slots) };
         arena_ms += arena_start.elapsed().as_millis() as u64;
 
         // Phase 4: extract sorted fingerprint list for this layer and
@@ -1177,12 +1338,32 @@ pub fn run_frontier_search_with(
         // is ~10 GB; reallocating every layer was measurable host
         // churn.
         let merge_start = std::time::Instant::now();
-        let fps_sorted: Vec<u128> = unique.iter().map(|(fp, _, _, _)| *fp).collect();
+        let mut fps_slots = uninit_slots::<u128>(candidates.len());
+        fps_slots
+            .par_iter_mut()
+            .zip(candidates.par_iter())
+            .for_each(|(out, c)| {
+                out.write(c.fp());
+            });
+        // SAFETY: the parallel projection writes every output slot.
+        let fps_sorted: Vec<u128> = unsafe { assume_init_slots(fps_slots) };
         // Form classes travel with their fps in the same sort order.
         // Populated in lockstep with the witness arena so `fps[i]`,
         // `form_classes[i]`, and the i-th witness row all describe
         // the same retained form.
-        let form_classes_sorted: Vec<u8> = unique.iter().map(|(_, _, _, c)| *c).collect();
+        let form_classes_sorted: Vec<u8> = if collect_form_class {
+            let mut class_slots = uninit_slots::<u8>(candidates.len());
+            class_slots
+                .par_iter_mut()
+                .zip(candidates.par_iter())
+                .for_each(|(out, c)| {
+                    out.write(unpack_candidate_meta(c.meta).2);
+                });
+            // SAFETY: the parallel projection writes every output slot.
+            unsafe { assume_init_slots(class_slots) }
+        } else {
+            Vec::new()
+        };
         let need = index.all_fps.len() + fps_sorted.len();
         index.merge_scratch.clear();
         index.merge_scratch.reserve(need);
@@ -1232,7 +1413,7 @@ pub fn run_frontier_search_with(
             .map(|level| level.form_class_histogram())
             .unwrap_or([0; NUM_FORM_CLASSES]);
 
-        per_level_sizes.push((k, n_new as u32));
+        per_level_sizes.push((k, n_new as u64));
         per_layer_timing.push(LayerTiming {
             k,
             pairs: layer_pairs,
@@ -1240,7 +1421,7 @@ pub fn run_frontier_search_with(
             dedup_ms,
             arena_ms,
             merge_ms,
-            new_forms: n_new as u32,
+            new_forms: n_new as u64,
             form_class_histogram,
         });
         total_pairs += layer_pairs;
@@ -1407,17 +1588,17 @@ pub fn compute_filter_mask<H: BasisFrontierHooks>(level: &FrontierLevel, pos: u8
 /// the retained rows plus a mapping from packed-index back to the
 /// original level-index. Exposed for tests; prefer
 /// [`pack_filtered_level_fused`] in hot paths.
-pub fn pack_filtered_level(level: &FrontierLevel, keep: &[bool]) -> (Vec<u8>, Vec<u32>) {
+pub fn pack_filtered_level(level: &FrontierLevel, keep: &[bool]) -> (Vec<u8>, Vec<usize>) {
     assert_eq!(level.num_forms(), keep.len());
     let stride = level.stride as usize;
-    let kept: Vec<u32> = keep
+    let kept: Vec<usize> = keep
         .iter()
         .enumerate()
-        .filter_map(|(i, &k)| if k { Some(i as u32) } else { None })
+        .filter_map(|(i, &k)| if k { Some(i) } else { None })
         .collect();
     let mut arena = Vec::with_capacity(kept.len() * stride);
     for &i in &kept {
-        let off = i as usize * stride;
+        let off = i * stride;
         arena.extend_from_slice(&level.arena[off..off + stride]);
     }
     (arena, kept)
@@ -1464,6 +1645,52 @@ pub fn pack_filtered_level_fused<H: BasisFrontierHooks>(
         arena.shrink_to_fit();
     }
     (arena, num_kept, num_skipped)
+}
+
+/// Return a packed right-child arena when the basis filter is enabled
+/// and the layer actually contains forms rejected at `pos`.
+pub fn maybe_pack_filtered_level<H: BasisFrontierHooks>(
+    level: &FrontierLevel,
+    pos: u8,
+    filter_enabled: bool,
+) -> Option<(Vec<u8>, u64, u64)> {
+    if !filter_enabled || level.form_classes.is_empty() || !H::filter_positions().contains(&pos) {
+        return None;
+    }
+    let hist = level.form_class_histogram();
+    if H::undef_count_in_histogram(pos, &hist) == 0 {
+        return None;
+    }
+    Some(pack_filtered_level_fused::<H>(level, pos))
+}
+
+/// Pre-pack every unique right-hand layer referenced by `decomps` when
+/// the basis filter is enabled and useful. Missing map entries mean the
+/// caller should use the original `rb.arena`.
+pub(crate) fn packed_filtered_right_levels<H: BasisFrontierHooks>(
+    index: &FrontierIndex,
+    decomps: &[Decomposition],
+    pos: u8,
+    filter_enabled: bool,
+) -> PackedFilteredLevels {
+    let mut out = PackedFilteredLevels::new();
+    for &(_, kb) in decomps {
+        if out.contains_key(&kb) {
+            continue;
+        }
+        let Some(rb) = index.level(kb) else {
+            continue;
+        };
+        if rb.num_forms() == 0 {
+            continue;
+        }
+        if let Some((packed, num_kept, _skip)) =
+            maybe_pack_filtered_level::<H>(rb, pos, filter_enabled)
+        {
+            out.insert(kb, (packed, num_kept));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1633,6 +1860,7 @@ mod scheme_a_impl {
         pub arena: Vec<u8>,
         pub stride: u32,
         pub fps: Vec<SchemeAFingerprint>,
+        pub form_classes: Vec<u8>,
     }
 
     impl FrontierLevelSchemeA {
@@ -1643,6 +1871,20 @@ mod scheme_a_impl {
         pub fn witness(&self, i: usize) -> &[u8] {
             let s = self.stride as usize;
             &self.arena[i * s..i * s + s]
+        }
+
+        pub fn form_class_histogram(&self) -> [u64; NUM_FORM_CLASSES] {
+            let mut h = [0u64; NUM_FORM_CLASSES];
+            for &c in &self.form_classes {
+                debug_assert!(
+                    (c as usize) < NUM_FORM_CLASSES,
+                    "form_class byte {c} out of range [0, {NUM_FORM_CLASSES}); \
+                     GPU kernel emitted a bad bucket"
+                );
+                let idx = (c as usize).min(NUM_FORM_CLASSES - 1);
+                h[idx] += 1;
+            }
+            h
         }
     }
 
@@ -1681,11 +1923,8 @@ mod scheme_a_impl {
             self.all_fps = fps.clone();
             // Seed-layer locators: every leaf lives at layer 1 in
             // row-offset position 0..N.
-            let locator_entries: Vec<WitnessLocatorEntry> = (0..entries.len() as u32)
-                .map(|row| WitnessLocatorEntry {
-                    layer_k: 1,
-                    row_offset: row,
-                })
+            let locator_entries: Vec<WitnessLocatorEntry> = (0..entries.len() as u64)
+                .map(|row| WitnessLocatorEntry::new(1, row))
                 .collect();
             self.all_fps_witness = WitnessLocator::from_iter(locator_entries);
             self.levels.insert(
@@ -1694,6 +1933,7 @@ mod scheme_a_impl {
                     arena,
                     stride: 1,
                     fps,
+                    form_classes: vec![],
                 },
             );
         }
@@ -1707,8 +1947,8 @@ mod scheme_a_impl {
         /// eviction is not currently implemented, so this is
         /// defensive).
         pub fn witness_at(&self, loc: WitnessLocatorEntry) -> Option<&[u8]> {
-            self.levels.get(&loc.layer_k).and_then(|lvl| {
-                let row = loc.row_offset as usize;
+            self.levels.get(&loc.layer_k()).and_then(|lvl| {
+                let row = loc.row_offset() as usize;
                 if row < lvl.num_forms() {
                     Some(lvl.witness(row))
                 } else {
@@ -1725,6 +1965,7 @@ mod scheme_a_impl {
     pub struct JoinOutputsSchemeA {
         fp: Option<CudaSlice<u64>>,
         valid: Option<CudaSlice<u8>>,
+        form_class: Option<CudaSlice<u8>>,
         capacity: usize,
     }
 
@@ -1733,6 +1974,7 @@ mod scheme_a_impl {
             Self {
                 fp: None,
                 valid: None,
+                form_class: None,
                 capacity: 0,
             }
         }
@@ -1741,8 +1983,16 @@ mod scheme_a_impl {
             &mut self,
             stream: &std::sync::Arc<cudarc::driver::CudaStream>,
             needed: usize,
+            collect_form_class: bool,
         ) -> Result<(), String> {
             if self.capacity >= needed && self.fp.is_some() {
+                if collect_form_class && self.form_class.is_none() {
+                    self.form_class = Some(
+                        stream
+                            .alloc_zeros::<u8>(self.capacity)
+                            .map_err(|e| format!("JoinOutputsSchemeA form_class alloc: {e}"))?,
+                    );
+                }
                 return Ok(());
             }
             let new_fp = stream
@@ -1751,8 +2001,18 @@ mod scheme_a_impl {
             let new_valid = stream
                 .alloc_zeros::<u8>(needed)
                 .map_err(|e| format!("JoinOutputsSchemeA valid alloc: {e}"))?;
+            let new_form_class = if collect_form_class {
+                Some(
+                    stream
+                        .alloc_zeros::<u8>(needed)
+                        .map_err(|e| format!("JoinOutputsSchemeA form_class alloc: {e}"))?,
+                )
+            } else {
+                None
+            };
             self.fp = Some(new_fp);
             self.valid = Some(new_valid);
+            self.form_class = new_form_class;
             self.capacity = needed;
             Ok(())
         }
@@ -1770,6 +2030,9 @@ mod scheme_a_impl {
     pub struct FrontierWorkspaceSchemeA {
         pub outputs: JoinOutputsSchemeA,
         pub config: SchemeAConfig,
+        /// Keep form-class labels in the generated levels for diagnostics.
+        /// The production Scheme A path does not need them, so default false.
+        pub collect_form_classes: bool,
     }
 
     impl Default for FrontierWorkspaceSchemeA {
@@ -1777,6 +2040,7 @@ mod scheme_a_impl {
             Self {
                 outputs: JoinOutputsSchemeA::new(),
                 config: SchemeAConfig::default(),
+                collect_form_classes: false,
             }
         }
     }
@@ -1785,7 +2049,7 @@ mod scheme_a_impl {
     /// [`FrontierSearchResult`] but carries the 64-bit
     /// [`FrontierIndexSchemeA`] instead of the 128-bit index.
     pub struct FrontierSearchResultSchemeA {
-        pub per_level_sizes: Vec<(u32, u32)>,
+        pub per_level_sizes: Vec<(u32, u64)>,
         pub per_layer_timing: Vec<LayerTiming>,
         pub target_k: Option<u32>,
         pub target_witness: Option<Vec<u8>>,
@@ -1841,19 +2105,7 @@ mod scheme_a_impl {
             }
         }
 
-        // Scheme A PTX — dedicated TU at src/kernel_scheme_a.cu.
-        let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_SCHEME_A") {
-            let src = std::fs::read_to_string(&path)
-                .map_err(|e| format!("KERNEL_PTX_SCHEME_A read: {e}"))?;
-            Ptx::from_src(src)
-        } else {
-            // The env var is set by build.rs when the feature is active.
-            let ptx_path = env!("GPU_SEARCH_KERNEL_SCHEME_A_PTX");
-            let src = std::fs::read_to_string(ptx_path)
-                .map_err(|e| format!("GPU_SEARCH_KERNEL_SCHEME_A_PTX read: {e}"))?;
-            Ptx::from_src(src)
-        };
-        let module = ctx.load_module(ptx).map_err(|e| format!("PTX load: {e}"))?;
+        let module = load_kernel_module(&ctx, &SCHEME_A)?;
         let func = module
             .load_function(crate::kernels::FRONTIER_BINARY_SCHEME_A)
             .map_err(|e| {
@@ -1866,10 +2118,11 @@ mod scheme_a_impl {
         let mut index = FrontierIndexSchemeA::default();
         index.seed_from_leaves(seed_leaves);
 
-        let outputs = &mut workspace.outputs;
         let config = workspace.config;
+        let collect_form_class = workspace.collect_form_classes;
+        let outputs = &mut workspace.outputs;
 
-        let mut per_level_sizes = vec![(1, seed_leaves.len() as u32)];
+        let mut per_level_sizes = vec![(1, seed_leaves.len() as u64)];
         let mut per_layer_timing = Vec::new();
         let mut target_k = None;
         let mut target_witness: Option<Vec<u8>> = None;
@@ -1898,62 +2151,110 @@ mod scheme_a_impl {
             let mut dedup_ms = 0u64;
             let mut arena_ms = 0u64;
 
-            let mut decomps: Vec<(u32, u32)> = Vec::new();
-            let mut a = 1u32;
-            while 2 * a + 1 <= k {
-                let b = k - a - 1;
-                decomps.push((a, b));
-                if a != b {
-                    decomps.push((b, a));
-                }
-                a += 2;
-            }
+            let decomps = frontier_decompositions(k);
 
             struct DecompSrc<'a> {
                 witnesses_a: &'a [u8],
                 stride_a: usize,
                 witnesses_b: &'a [u8],
                 stride_b: usize,
-                num_b: u32,
+                num_b: u64,
             }
             let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
+            let empty_source = || DecompSrc {
+                witnesses_a: &[],
+                stride_a: 0,
+                witnesses_b: &[],
+                stride_b: 0,
+                num_b: 0,
+            };
 
-            // (fp, decomp_idx, pair_idx) — mirrors 128-bit but u64 fp.
-            let mut candidates: Vec<(SchemeAFingerprint, u16, u32)> = Vec::new();
+            // Keep Scheme A candidates at 16 bytes: `fp` plus a
+            // packed `(decomp_idx, pair_idx, form_class)` payload.
+            // The unpacked tuple is 24 bytes and K=17 sorts ~91M of
+            // them, which is enough to erase much of Scheme A's
+            // intended host-side bandwidth win.
+            #[derive(Copy, Clone)]
+            struct SchemeACandidate {
+                fp: SchemeAFingerprint,
+                meta: u64,
+            }
+
+            let mut candidate_capacity_hint = 0usize;
+            for &(ka, kb) in &decomps {
+                let Some(ra) = index.level(ka) else {
+                    continue;
+                };
+                let Some(rb) = index.level(kb) else {
+                    continue;
+                };
+                let pairs = (ra.num_forms() as u64)
+                    .checked_mul(rb.num_forms() as u64)
+                    .ok_or_else(|| format!("candidate capacity overflow at K={k}"))?;
+                let pairs_usize = usize::try_from(pairs)
+                    .map_err(|_| format!("candidate capacity {pairs} exceeds usize"))?;
+                candidate_capacity_hint = candidate_capacity_hint
+                    .checked_add(pairs_usize)
+                    .ok_or_else(|| format!("candidate capacity overflow at K={k}"))?;
+            }
+
+            let mut candidates: Vec<SchemeACandidate> = Vec::new();
 
             for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
-                let d_idx_u16: u16 = u16::try_from(d_idx)
+                debug_assert_eq!(sources.len(), d_idx);
+                let d_idx_u16: DecompIndex = DecompIndex::try_from(d_idx)
                     .map_err(|_| format!("decomp index {d_idx} exceeds u16"))?;
-                let Some(ra) = index.level(ka) else { continue };
-                let Some(rb) = index.level(kb) else { continue };
+                let Some(ra) = index.level(ka) else {
+                    sources.push(empty_source());
+                    continue;
+                };
+                let Some(rb) = index.level(kb) else {
+                    sources.push(empty_source());
+                    continue;
+                };
                 if ra.num_forms() == 0 || rb.num_forms() == 0 {
+                    sources.push(empty_source());
                     continue;
                 }
                 let num_a_u64 = ra.num_forms() as u64;
                 let num_b_u64 = rb.num_forms() as u64;
-                let num_b: u32 = num_b_u64
-                    .try_into()
-                    .map_err(|_| format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"))?;
+                if num_b_u64 > u32::MAX as u64 {
+                    return Err(format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"));
+                }
 
                 sources.push(DecompSrc {
                     witnesses_a: &ra.arena,
                     stride_a: ra.stride as usize,
                     witnesses_b: &rb.arena,
                     stride_b: rb.stride as usize,
-                    num_b,
+                    num_b: num_b_u64,
                 });
                 let pairs = num_a_u64 * num_b_u64;
+                ensure_packable_candidate_meta(d_idx_u16, pairs)?;
                 layer_pairs += pairs;
 
                 let kernel_start = std::time::Instant::now();
-                let (fp, valid, overflow) = launch_frontier_join_scheme_a(
-                    &ctx, &func, outputs, &ra.arena, ra.stride, num_a_u64, &rb.arena, rb.stride,
+                let (fp, valid, form_class, overflow) = launch_frontier_join_scheme_a(
+                    &ctx,
+                    &func,
+                    outputs,
+                    &ra.arena,
+                    ra.stride,
+                    num_a_u64,
+                    &rb.arena,
+                    rb.stride,
                     num_b_u64,
+                    collect_form_class,
                 )?;
                 kernel_ms += kernel_start.elapsed().as_millis() as u64;
                 layer_overflow += overflow as u64;
 
                 assert_eq!(fp.len(), valid.len());
+                if collect_form_class {
+                    assert_eq!(fp.len(), form_class.len());
+                } else {
+                    assert!(form_class.is_empty());
+                }
 
                 let dedup_start = std::time::Instant::now();
                 // Rayon-parallel filter. The 128-bit path filters with
@@ -1982,21 +2283,26 @@ mod scheme_a_impl {
                 let src = &sources[d_idx];
                 let rechecks_delta = std::sync::atomic::AtomicU64::new(0);
                 let kept_delta = std::sync::atomic::AtomicU64::new(0);
-                let new_candidates: Vec<(SchemeAFingerprint, u16, u32)> = (0..fp.len())
+                let mut new_candidates: Vec<SchemeACandidate> = (0..fp.len())
                     .into_par_iter()
                     .filter_map(|idx| {
                         if valid[idx] == 0 {
                             return None;
                         }
                         let fp_val = SchemeAFingerprint(fp[idx]);
+                        let class = if collect_form_class {
+                            form_class[idx]
+                        } else {
+                            FORM_CLASS_COMPOUND
+                        };
+                        let meta = pack_candidate_meta(d_idx_u16, idx as PairIndex, class);
                         match index.all_fps.binary_search(&fp_val) {
-                            Err(_) => Some((fp_val, d_idx_u16, idx as u32)),
+                            Err(_) => Some(SchemeACandidate { fp: fp_val, meta }),
                             Ok(pos) => {
                                 if !config.recheck_enabled {
                                     return None;
                                 }
-                                let i = (idx as usize) / src.num_b as usize;
-                                let j = (idx as usize) % src.num_b as usize;
+                                let (i, j) = split_pair_index(idx as PairIndex, src.num_b);
                                 let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                                 let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
                                 let mut candidate_w = Vec::with_capacity(wa.len() + wb.len() + 1);
@@ -2041,7 +2347,7 @@ mod scheme_a_impl {
                                     None
                                 } else {
                                     kept_delta.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    Some((fp_val, d_idx_u16, idx as u32))
+                                    Some(SchemeACandidate { fp: fp_val, meta })
                                 }
                             }
                         }
@@ -2051,11 +2357,16 @@ mod scheme_a_impl {
                 total_kept_collisions += kept_delta.load(std::sync::atomic::Ordering::Relaxed);
                 dedup_ms += dedup_start.elapsed().as_millis() as u64;
 
-                candidates.extend(new_candidates);
+                if candidates.is_empty() {
+                    candidates = new_candidates;
+                    candidates.reserve(candidate_capacity_hint.saturating_sub(candidates.len()));
+                } else {
+                    candidates.append(&mut new_candidates);
+                }
             }
 
             let dedup_start = std::time::Instant::now();
-            candidates.par_sort_by_key(|(fp, _, _)| *fp);
+            candidates.par_sort_by_key(|c| c.fp);
             // Within-layer dedup: keep one representative per fp64.
             // When two candidates share a fp64 we rerun the
             // canonical-pool recheck (same function as the
@@ -2072,21 +2383,21 @@ mod scheme_a_impl {
             // two candidates carry `(decomp_idx, pair_idx)` into the
             // current layer's `sources`, which still holds borrows
             // to the input levels' witness arenas.
-            let mut unique: Vec<(SchemeAFingerprint, u16, u32)> =
-                Vec::with_capacity(candidates.len());
+            let mut write = 0usize;
             // `kept_same_fp`: representatives already admitted under
             // the current `prev_fp` — we compare each new same-fp
             // candidate against every already-kept rep, matching the
             // cross-layer path's "keep iff distinct from every prior
             // entry with the same fp" contract.
-            let mut kept_same_fp: Vec<(u16, u32)> = Vec::new();
+            let mut kept_same_fp: Vec<(DecompIndex, PairIndex)> = Vec::new();
             let mut prev: Option<SchemeAFingerprint> = None;
-            for c in &candidates {
-                let (cfp, cd, cp) = *c;
-                let reconstruct_witness = |d_idx: u16, pair_idx: u32| -> Vec<u8> {
+            for read in 0..candidates.len() {
+                let c = candidates[read];
+                let cfp = c.fp;
+                let (cd, cp, _) = unpack_candidate_meta(c.meta);
+                let reconstruct_witness = |d_idx: DecompIndex, pair_idx: PairIndex| -> Vec<u8> {
                     let src = &sources[d_idx as usize];
-                    let i = (pair_idx as usize) / src.num_b as usize;
-                    let j = (pair_idx as usize) % src.num_b as usize;
+                    let (i, j) = split_pair_index(pair_idx, src.num_b);
                     let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                     let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
                     let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
@@ -2098,7 +2409,8 @@ mod scheme_a_impl {
                 if prev != Some(cfp) {
                     // Fresh fp — always admit. Reset the "kept under
                     // this fp" list and seed it with this candidate.
-                    unique.push(*c);
+                    candidates[write] = c;
+                    write += 1;
                     kept_same_fp.clear();
                     kept_same_fp.push((cd, cp));
                     prev = Some(cfp);
@@ -2126,22 +2438,22 @@ mod scheme_a_impl {
                     }
                 }
                 if !is_duplicate {
-                    unique.push(*c);
+                    candidates[write] = c;
+                    write += 1;
                     kept_same_fp.push((cd, cp));
                     total_kept_collisions += 1;
                 }
             }
+            candidates.truncate(write);
             dedup_ms += dedup_start.elapsed().as_millis() as u64;
 
             if let Some(target_fp) = target_fingerprint {
                 if target_k.is_none() {
-                    if let Some((_, d_idx, pair_idx)) =
-                        unique.iter().find(|(fp, _, _)| *fp == target_fp)
-                    {
+                    if let Some(candidate) = candidates.iter().find(|c| c.fp == target_fp) {
                         target_k = Some(k);
-                        let src = &sources[*d_idx as usize];
-                        let i = (*pair_idx as usize) / src.num_b as usize;
-                        let j = (*pair_idx as usize) % src.num_b as usize;
+                        let (d_idx, pair_idx, _) = unpack_candidate_meta(candidate.meta);
+                        let src = &sources[d_idx as usize];
+                        let (i, j) = split_pair_index(pair_idx, src.num_b);
                         let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                         let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
                         let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
@@ -2155,42 +2467,61 @@ mod scheme_a_impl {
 
             let arena_start = std::time::Instant::now();
             let stride = k as usize;
-            let n_new = unique.len();
-            let mut arena: Vec<u8> = vec![0u8; n_new * stride];
-            arena
+            let n_new = candidates.len();
+            let mut arena_slots = uninit_slots::<u8>(n_new * stride);
+            arena_slots
                 .par_chunks_mut(stride)
                 .enumerate()
                 .for_each(|(out_idx, out_slice)| {
-                    let (_, d_idx, pair_idx) = unique[out_idx];
+                    let (d_idx, pair_idx, _) = unpack_candidate_meta(candidates[out_idx].meta);
                     let src = &sources[d_idx as usize];
-                    let i = (pair_idx as usize) / src.num_b as usize;
-                    let j = (pair_idx as usize) % src.num_b as usize;
+                    let (i, j) = split_pair_index(pair_idx, src.num_b);
                     let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                     let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                    out_slice[..wa.len()].copy_from_slice(wa);
-                    out_slice[wa.len()..wa.len() + wb.len()].copy_from_slice(wb);
-                    out_slice[wa.len() + wb.len()] = OP_EML_WITNESS;
+                    let dst = out_slice.as_mut_ptr() as *mut u8;
+                    // SAFETY: same row-fill invariant as the 128-bit path:
+                    // each output row is fully initialized exactly once.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(wa.as_ptr(), dst, wa.len());
+                        std::ptr::copy_nonoverlapping(wb.as_ptr(), dst.add(wa.len()), wb.len());
+                        dst.add(wa.len() + wb.len()).write(OP_EML_WITNESS);
+                    }
                 });
+            // SAFETY: every row is fully written by the loop above.
+            let arena: Vec<u8> = unsafe { assume_init_slots(arena_slots) };
             arena_ms += arena_start.elapsed().as_millis() as u64;
 
             // Merge sorted fps AND their locators into the global
             // registries. Locators for the new forms all point at
             // this layer's row within `arena`.
             let merge_start = std::time::Instant::now();
-            let fps_sorted: Vec<SchemeAFingerprint> = unique.iter().map(|(fp, _, _)| *fp).collect();
-            let new_locators: Vec<WitnessLocatorEntry> = (0..n_new as u32)
-                .map(|row| WitnessLocatorEntry {
-                    layer_k: k,
-                    row_offset: row,
-                })
-                .collect();
-
+            let mut fps_slots = uninit_slots::<SchemeAFingerprint>(candidates.len());
+            fps_slots
+                .par_iter_mut()
+                .zip(candidates.par_iter())
+                .for_each(|(out, c)| {
+                    out.write(c.fp);
+                });
+            // SAFETY: the parallel projection writes every output slot.
+            let fps_sorted: Vec<SchemeAFingerprint> = unsafe { assume_init_slots(fps_slots) };
+            let form_classes_sorted: Vec<u8> = if collect_form_class {
+                let mut class_slots = uninit_slots::<u8>(candidates.len());
+                class_slots
+                    .par_iter_mut()
+                    .zip(candidates.par_iter())
+                    .for_each(|(out, c)| {
+                        out.write(unpack_candidate_meta(c.meta).2);
+                    });
+                // SAFETY: the parallel projection writes every output slot.
+                unsafe { assume_init_slots(class_slots) }
+            } else {
+                Vec::new()
+            };
             let need = index.all_fps.len() + fps_sorted.len();
             index.merge_scratch.clear();
             index.merge_scratch.reserve(need);
             index.merge_scratch_witness.clear();
             index.merge_scratch_witness.reserve(need);
-
             let (mut i_glob, mut i_new) = (0usize, 0usize);
             let glob = &index.all_fps;
             let glob_w = index.all_fps_witness.as_slice();
@@ -2201,7 +2532,9 @@ mod scheme_a_impl {
                     i_glob += 1;
                 } else {
                     index.merge_scratch.push(fps_sorted[i_new]);
-                    index.merge_scratch_witness.push(new_locators[i_new]);
+                    index
+                        .merge_scratch_witness
+                        .push(WitnessLocatorEntry::new(k, i_new as u64));
                     i_new += 1;
                 }
             }
@@ -2212,7 +2545,9 @@ mod scheme_a_impl {
             }
             while i_new < fps_sorted.len() {
                 index.merge_scratch.push(fps_sorted[i_new]);
-                index.merge_scratch_witness.push(new_locators[i_new]);
+                index
+                    .merge_scratch_witness
+                    .push(WitnessLocatorEntry::new(k, i_new as u64));
                 i_new += 1;
             }
             std::mem::swap(&mut index.all_fps, &mut index.merge_scratch);
@@ -2226,10 +2561,17 @@ mod scheme_a_impl {
                     arena,
                     stride: k,
                     fps: fps_sorted,
+                    form_classes: form_classes_sorted,
                 },
             );
 
-            per_level_sizes.push((k, n_new as u32));
+            let form_class_histogram = index
+                .levels
+                .get(&k)
+                .map(|level| level.form_class_histogram())
+                .unwrap_or([0u64; NUM_FORM_CLASSES]);
+
+            per_level_sizes.push((k, n_new as u64));
             per_layer_timing.push(LayerTiming {
                 k,
                 pairs: layer_pairs,
@@ -2237,13 +2579,8 @@ mod scheme_a_impl {
                 dedup_ms,
                 arena_ms,
                 merge_ms,
-                new_forms: n_new as u32,
-                // Scheme A path does not yet populate a form-class
-                // histogram (the kernel emits only fp_lo, not the
-                // separate form_class byte). Record zeros so the
-                // LayerTiming struct stays sharable between paths;
-                // the 128-bit baseline still populates this.
-                form_class_histogram: [0u64; NUM_FORM_CLASSES],
+                new_forms: n_new as u64,
+                form_class_histogram,
             });
             total_pairs += layer_pairs;
             total_overflow += layer_overflow;
@@ -2290,7 +2627,8 @@ mod scheme_a_impl {
         witnesses_b: &[u8],
         witness_len_b: u32,
         num_b_full: u64,
-    ) -> Result<(Vec<u64>, Vec<u8>, u32), String> {
+        collect_form_class: bool,
+    ) -> Result<(Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
         if num_a_full > u32::MAX as u64 || num_b_full > u32::MAX as u64 {
             return Err("scheme-a launch: num exceeds u32".into());
         }
@@ -2299,7 +2637,7 @@ mod scheme_a_impl {
         let stream = ctx.default_stream();
         let total = num_a as u64 * num_b as u64;
         if total == 0 {
-            return Ok((Vec::new(), Vec::new(), 0));
+            return Ok((Vec::new(), Vec::new(), Vec::new(), 0));
         }
 
         let same_buffer = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
@@ -2323,7 +2661,7 @@ mod scheme_a_impl {
             &d_witnesses_a
         };
 
-        outputs.ensure_capacity(&stream, total as usize)?;
+        outputs.ensure_capacity(&stream, total as usize, collect_form_class)?;
         let d_fp = outputs.fp.as_mut().expect("ensure_capacity post-invariant");
         let d_valid = outputs
             .valid
@@ -2344,9 +2682,10 @@ mod scheme_a_impl {
             shared_mem_bytes: 0,
         };
 
+        let null_form_class: cudarc::driver::sys::CUdeviceptr = 0;
         unsafe {
-            stream
-                .launch_builder(func)
+            let mut builder = stream.launch_builder(func);
+            builder
                 .arg(&d_witnesses_a)
                 .arg(&witness_len_a)
                 .arg(&num_a)
@@ -2354,7 +2693,17 @@ mod scheme_a_impl {
                 .arg(&witness_len_b)
                 .arg(&num_b)
                 .arg(&mut *d_fp)
-                .arg(&mut *d_valid)
+                .arg(&mut *d_valid);
+            if collect_form_class {
+                let d_form_class = outputs
+                    .form_class
+                    .as_mut()
+                    .expect("ensure_capacity post-invariant");
+                builder.arg(&mut *d_form_class);
+            } else {
+                builder.arg(&null_form_class);
+            }
+            builder
                 .arg(&mut d_overflow)
                 .launch(cfg)
                 .map_err(|e| format!("scheme-a join launch: {e}"))?;
@@ -2369,10 +2718,22 @@ mod scheme_a_impl {
         let valid = stream
             .memcpy_dtov(&valid_view)
             .map_err(|e| format!("valid D→H: {e}"))?;
+        let form_class = if collect_form_class {
+            let d_form_class = outputs
+                .form_class
+                .as_ref()
+                .expect("ensure_capacity post-invariant");
+            let form_class_view = d_form_class.slice(..total_usize);
+            stream
+                .memcpy_dtov(&form_class_view)
+                .map_err(|e| format!("form_class D→H: {e}"))?
+        } else {
+            Vec::new()
+        };
         let overflow = stream
             .memcpy_dtov(&d_overflow)
             .map_err(|e| format!("overflow D→H: {e}"))?;
-        Ok((fp, valid, overflow[0]))
+        Ok((fp, valid, form_class, overflow[0]))
     }
 }
 

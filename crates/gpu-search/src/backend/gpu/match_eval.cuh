@@ -105,10 +105,19 @@ struct MatchAppliesAt<rewrite::match::Shape<M_Op, Ps...>, Op, Ks...>
 
 namespace detail_pred {
 
+template <class>
+struct dependent_false : std::false_type {};
+
 template <class Tag, class Pred>
 struct eval_on_expr {
     __device__ __forceinline__ static bool
-    on_expr(state_of_t<Tag>*, expr_of_t<Tag>) { return true; }
+    on_expr(state_of_t<Tag>*, expr_of_t<Tag>) {
+        static_assert(dependent_false<Pred>::value,
+                      "No GPU predicate evaluator specialization exists for this predicate. "
+                      "Add detail_pred::eval_on_expr<Tag, Pred> before using it in "
+                      "Where<P> or Satisfies<N, P>.");
+        return false;
+    }
 };
 
 template <class Tag, class K>
@@ -208,6 +217,34 @@ struct eval_on_expr<Tag, rewrite::predicates::RatNonZero> {
     on_expr(state_of_t<Tag>* s, expr_of_t<Tag> e) {
         return e.disc() == disc_for_v<Tag, typename BasisTraits<Tag>::rat_kind>
             && BasisTraits<Tag>::rat_value(s, e) != 0;
+    }
+};
+
+template <class Tag, int M, int N>
+struct eval_on_expr<Tag, rewrite::predicates::RatEq<M, N>> {
+    static_assert(N != 0, "RatEq<M, N> requires N != 0");
+    __device__ __forceinline__ static bool
+    on_expr(state_of_t<Tag>* s, expr_of_t<Tag> e) {
+        if (e.disc() != disc_for_v<Tag, typename BasisTraits<Tag>::rat_kind>) return false;
+        const long long v = static_cast<long long>(BasisTraits<Tag>::rat_value(s, e));
+        return v * static_cast<long long>(N) == static_cast<long long>(M);
+    }
+};
+
+template <class Tag, int M, int N>
+struct eval_on_expr<Tag, rewrite::predicates::RatLess<M, N>> {
+    static_assert(N != 0, "RatLess<M, N> requires N != 0");
+    __device__ __forceinline__ static bool
+    on_expr(state_of_t<Tag>* s, expr_of_t<Tag> e) {
+        if (e.disc() != disc_for_v<Tag, typename BasisTraits<Tag>::rat_kind>) return false;
+        const long long lhs =
+            static_cast<long long>(BasisTraits<Tag>::rat_value(s, e)) * static_cast<long long>(N);
+        const long long rhs = static_cast<long long>(M);
+        if constexpr (N > 0) {
+            return lhs < rhs;
+        } else {
+            return lhs > rhs;
+        }
     }
 };
 
@@ -341,11 +378,15 @@ struct walk<Tag, rewrite::match::RatLit<K, V>, N> {
 
 template <class Tag, int I, int J, size_t N>
 struct walk<Tag, rewrite::match::SameId<I, J>, N> {
+    static_assert(I >= 0 && J >= 0, "SameId<I, J> indices must be non-negative");
+    static_assert(static_cast<size_t>(I) < N && static_cast<size_t>(J) < N,
+                  "SameId<I, J> references an index not bound by a sibling "
+                  "Var<I>/Satisfies<I, _> in this match tree.");
     __device__ __forceinline__ static bool
     extract(state_of_t<Tag>*, expr_of_t<Tag>, Bindings<Tag, N>&) { return true; }
     __device__ __forceinline__ static bool
-    check(state_of_t<Tag>*, expr_of_t<Tag>, const Bindings<Tag, N>& b) {
-        return b.values[I] == b.values[J];
+    check(state_of_t<Tag>*, expr_of_t<Tag> e, const Bindings<Tag, N>& b) {
+        return e == b.values[I] && e == b.values[J];
     }
 };
 

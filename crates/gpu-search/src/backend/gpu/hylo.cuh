@@ -14,7 +14,7 @@
 #include <cstdint>
 
 #include "../../rewrite_kernel_config.cuh"
-#include "../../flat_pool_machine.cuh"  // OverflowReason
+#include "overflow.cuh"
 #include "basis_traits.cuh"
 
 namespace backend::gpu {

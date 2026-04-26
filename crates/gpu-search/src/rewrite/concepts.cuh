@@ -16,13 +16,6 @@
 
 namespace rewrite {
 
-template <class M>
-concept MatchC =
-    match::detail::is_var_v<M>       || match::detail::is_any_kind_v<M> ||
-    match::detail::is_exactly_v<M>   || match::detail::is_rat_lit_v<M>  ||
-    match::detail::is_shape_v<M>     || match::detail::is_same_id_v<M>  ||
-    match::detail::is_where_v<M>     || match::detail::is_satisfies_v<M>;
-
 namespace detail {
 
 // compose_types_match_v<F>: for Compose<Outer, Inners...>, verify
@@ -59,26 +52,88 @@ public:
 template <class F>
 inline constexpr bool compose_types_match_v = compose_types_match<F>::value;
 
+template <class F> struct compute_well_formed
+    : std::bool_constant<computes::detail::is_library_primitive_v<F>> {};
+
+template <class Outer, class... Inners>
+struct compute_well_formed<computes::Compose<Outer, Inners...>>
+    : std::bool_constant<compute_well_formed<Outer>::value
+                         && (compute_well_formed<Inners>::value && ...)
+                         && compose_types_match_v<computes::Compose<Outer, Inners...>>> {};
+
+template <class P> struct predicate_well_formed
+    : std::bool_constant<predicates::detail::is_library_primitive_v<P>> {};
+template <class A, class B>
+struct predicate_well_formed<predicates::And<A, B>>
+    : std::bool_constant<predicate_well_formed<A>::value && predicate_well_formed<B>::value> {};
+template <class A, class B>
+struct predicate_well_formed<predicates::Or<A, B>>
+    : std::bool_constant<predicate_well_formed<A>::value && predicate_well_formed<B>::value> {};
+template <class P>
+struct predicate_well_formed<predicates::Not<P>>
+    : predicate_well_formed<P> {};
+template <class... Ps>
+struct predicate_well_formed<predicates::All<Ps...>>
+    : std::bool_constant<(predicate_well_formed<Ps>::value && ...)> {};
+template <class... Ps>
+struct predicate_well_formed<predicates::Any<Ps...>>
+    : std::bool_constant<(predicate_well_formed<Ps>::value && ...)> {};
+
+template <class E> struct expr_well_formed : std::false_type {};
+template <int N>
+struct expr_well_formed<expr::Ref<N>> : std::bool_constant<(N >= 0)> {};
+template <class S>
+struct expr_well_formed<expr::Canonical<S>> : std::true_type {};
+template <class Op, class... Cs>
+struct expr_well_formed<expr::Build<Op, Cs...>>
+    : std::bool_constant<(expr_well_formed<Cs>::value && ...)> {};
+template <class P, class... Cs>
+struct expr_well_formed<expr::Compute<P, Cs...>>
+    : std::bool_constant<compute_well_formed<P>::value
+                         && (expr_well_formed<Cs>::value && ...)> {};
+
+template <class A> struct action_well_formed : std::false_type {};
+template <class E>
+struct action_well_formed<action::Return<E>> : expr_well_formed<E> {};
+template <class E>
+struct action_well_formed<action::Normalize<E>> : expr_well_formed<E> {};
+
+template <class M> struct match_well_formed : std::false_type {};
+template <int N>
+struct match_well_formed<match::Var<N>> : std::bool_constant<(N >= 0)> {};
+template <class K>
+struct match_well_formed<match::AnyKind<K>> : std::true_type {};
+template <class S>
+struct match_well_formed<match::Exactly<S>> : std::true_type {};
+template <class K, int V>
+struct match_well_formed<match::RatLit<K, V>> : std::true_type {};
+template <int M, int N>
+struct match_well_formed<match::SameId<M, N>> : std::bool_constant<(M >= 0 && N >= 0)> {};
+template <class P>
+struct match_well_formed<match::Where<P>> : predicate_well_formed<P> {};
+template <int N, class P>
+struct match_well_formed<match::Satisfies<N, P>>
+    : std::bool_constant<(N >= 0) && predicate_well_formed<P>::value> {};
+template <class Op, class... Ps>
+struct match_well_formed<match::Shape<Op, Ps...>>
+    : std::bool_constant<(match_well_formed<Ps>::value && ...)> {};
+
 }  // namespace detail
 
 template <class F>
-concept ComputeC =
-    computes::detail::is_library_primitive_v<F>
-    || (computes::detail::is_compose_v<F> && detail::compose_types_match_v<F>);
+concept ComputeC = detail::compute_well_formed<F>::value;
 
 template <class P>
-concept PredicateC =
-    predicates::detail::is_library_primitive_v<P> || predicates::detail::is_combinator_v<P>;
+concept PredicateC = detail::predicate_well_formed<P>::value;
 
 template <class E>
-concept ExprC =
-    expr::detail::is_ref_v<E> || expr::detail::is_canonical_v<E>
-    || expr::detail::is_build_v<E>
-    || (expr::detail::is_compute_v<E>);
+concept ExprC = detail::expr_well_formed<E>::value;
 
 template <class A>
-concept ActionC =
-    (action::detail::is_return_v<A> || action::detail::is_normalize_v<A>);
+concept ActionC = detail::action_well_formed<A>::value;
+
+template <class M>
+concept MatchC = detail::match_well_formed<M>::value;
 
 namespace detail {
 
@@ -107,8 +162,7 @@ template <class E>
 struct action_ref_indices<action::Normalize<E>>
     : action_ref_indices<E> {};
 
-// Collect Var<N>/Satisfies<N,_>/SameId<N,_> indices referenced by a
-// match pattern.
+// Collect Var<N>/Satisfies<N,_> indices bound by a match pattern.
 template <class M> struct match_var_indices { using type = std::tuple<>; };
 template <int N>
 struct match_var_indices<match::Var<N>> {
@@ -126,6 +180,29 @@ struct match_var_indices<match::Shape<Op, Ps...>> {
 template <class S> struct match_var_indices<match::Exactly<S>> { using type = std::tuple<>; };
 template <class K, int V> struct match_var_indices<match::RatLit<K, V>> { using type = std::tuple<>; };
 template <class K> struct match_var_indices<match::AnyKind<K>> { using type = std::tuple<>; };
+template <int M, int N> struct match_var_indices<match::SameId<M, N>> { using type = std::tuple<>; };
+template <class P> struct match_var_indices<match::Where<P>> { using type = std::tuple<>; };
+
+// Collect indices referenced by SameId<M,N>. SameId does not bind
+// those indices; it only checks the current expression against sibling
+// Var/Satisfies binders.
+template <class M> struct sameid_ref_indices { using type = std::tuple<>; };
+template <int M, int N>
+struct sameid_ref_indices<match::SameId<M, N>> {
+    using type = std::tuple<std::integral_constant<int, M>,
+                            std::integral_constant<int, N>>;
+};
+template <class Op, class... Ps>
+struct sameid_ref_indices<match::Shape<Op, Ps...>> {
+    using type = decltype(std::tuple_cat(
+        std::declval<typename sameid_ref_indices<Ps>::type>()...));
+};
+template <class P> struct sameid_ref_indices<match::Where<P>> { using type = std::tuple<>; };
+template <int N, class P> struct sameid_ref_indices<match::Satisfies<N, P>> { using type = std::tuple<>; };
+template <class S> struct sameid_ref_indices<match::Exactly<S>> { using type = std::tuple<>; };
+template <class K, int V> struct sameid_ref_indices<match::RatLit<K, V>> { using type = std::tuple<>; };
+template <class K> struct sameid_ref_indices<match::AnyKind<K>> { using type = std::tuple<>; };
+template <int N> struct sameid_ref_indices<match::Var<N>> { using type = std::tuple<>; };
 
 template <class T, class Tuple> struct tuple_has : std::false_type {};
 template <class T, class H, class... Rest>
@@ -148,6 +225,11 @@ inline constexpr bool all_refs_bound_v = refs_all_bound_impl<
     typename action_ref_indices<A>::type,
     typename match_var_indices<M>::type>::value;
 
+template <class M>
+inline constexpr bool all_sameid_refs_bound_v = refs_all_bound_impl<
+    typename sameid_ref_indices<M>::type,
+    typename match_var_indices<M>::type>::value;
+
 }  // namespace detail
 
 template <class R>
@@ -156,7 +238,8 @@ concept RuleC = requires {
     typename R::action;
     typename R::meta;
 } && MatchC<typename R::match> && ActionC<typename R::action>
-  && detail::all_refs_bound_v<typename R::action, typename R::match>;
+  && detail::all_refs_bound_v<typename R::action, typename R::match>
+  && detail::all_sameid_refs_bound_v<typename R::match>;
 
 template <class D>
 concept DomainC = requires {

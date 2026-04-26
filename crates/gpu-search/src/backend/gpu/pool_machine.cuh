@@ -7,7 +7,7 @@
 // the basis-neutral pool primitives each backend's State wraps.
 //
 // Per-basis parts stay in backend/gpu/<basis>/pool.cuh or the legacy
-// flat_pool_machine.cuh:
+// backend/gpu/<basis>/pool.cuh or the legacy flat_pool_machine.cuh:
 //   * a `PoolPolicy` struct exposing `Kinds`, `undef_expr()`, and
 //     `commutative_needs_swap()` — the three basis-specific bits;
 //   * `init_state()` (copies the basis's CANONICAL_NODES array);
@@ -20,10 +20,10 @@
 
 #include <cstdint>
 
+#include "overflow.cuh"
 #include "../../rewrite_kernel_config.cuh"
 #include "../../syntax/expr.cuh"
 #include "../../syntax/kind_traits.cuh"
-#include "../../flat_pool_machine.cuh"  // OverflowReason enum
 
 namespace backend::gpu {
 

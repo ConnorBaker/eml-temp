@@ -29,6 +29,7 @@ fn dump_k17() {
 
     let seeds = default_binary_seeds();
     let mut ws = FrontierWorkspace::default();
+    ws.collect_form_classes = true;
 
     eprintln!("\n== Dumping K=17 mul frontier to {} ==", out_dir.display());
     let start = std::time::Instant::now();

@@ -228,7 +228,9 @@ crates/gpu-search/src/
 ├── eml_search_basis.cuh            # Leaf alphabet, combine, Target dispatch
 ├── kernel_search.cu                # kernel entry: baseline search
 ├── kernel_pilot.cu                 # kernel entry: fingerprint pilot
-└── kernel_frontier_ep.cu           # kernel entry: frontier-DP join
+├── kernel_frontier_ep.cu           # kernel entry: frontier-DP join
+├── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
+└── kernel_scheme_a.cu              # optional Scheme A 64-bit frontier join
 ```
 
 ### Layer responsibilities
@@ -368,7 +370,7 @@ escape.
 | `Var<N>` | compile-time (binding) | unconditional; binds the child Expr into `Bindings[N]` |
 | `Exactly<Seed>` | runtime | bound Expr handle equals the seed's declared Expr |
 | `RatLit<K, V>` | compile + runtime | compile-time kind equals `K`; runtime pool value equals `V` |
-| `SameId<M, N>` | runtime | `Bindings[M] == Bindings[N]` (handle identity, post-intern) |
+| `SameId<M, N>` | runtime | current Expr handle equals both `Bindings[M]` and `Bindings[N]`; both refs must be sibling `Var` / `Satisfies` binders |
 | `Where<Pred>` | compile + runtime | `Pred` is a structural predicate expression over library primitives |
 | `Satisfies<N, Pred>` | compile + runtime | same, applied to `Bindings[N]` |
 
@@ -2006,9 +2008,10 @@ rules per operator, 5 distinct CallTree shapes), the
 rules each ≈ 2500 `try_fire` instantiations.
 
 Kernel entry points are split across `kernel_search.cu`,
-`kernel_pilot.cu`, and `kernel_frontier_ep.cu`. Each TU compiles
-independently, so adding a new kernel or growing one does not
-inflate the others' compile time. The build.rs runs `nvcc` in
+`kernel_pilot.cu`, `kernel_frontier_ep.cu`, and standalone support TUs
+such as `kernel_scatter_ep.cu` and the optional `kernel_scheme_a.cu`.
+Each TU compiles independently, so adding a new kernel or growing one
+does not inflate the others' compile time. The build.rs runs `nvcc` in
 parallel (serial under `GPU_SEARCH_SERIAL_NVCC=1`).
 
 If a single TU ever exceeds the budget, split it further — one TU
@@ -2441,6 +2444,8 @@ asserts every `static_assert` passes.
 | `kernel_search.cu` | Search kernel entry (`search_kernel_rewrite_{unary,binary}_batched`) |
 | `kernel_pilot.cu` | Pilot kernel entry (`pilot_fingerprint_kernel_{unary,binary}_batched`) |
 | `kernel_frontier_ep.cu` | Frontier kernel entry (`frontier_join_kernel_binary`) |
+| `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
+| `kernel_scheme_a.cu` | Optional Scheme A frontier entry (`frontier_join_kernel_binary_scheme_a`, feature `scheme-a`) |
 
 ### Tests
 
@@ -2457,14 +2462,20 @@ asserts every `static_assert` passes.
 
 ### Build
 
-`build.rs` compiles three PTX artifacts from three `.cu`
-translation units:
+`build.rs` compiles four default PTX artifacts and four exact-arch
+CUBIN images from four `.cu` translation units. Runtime launchers load
+the embedded CUBIN by default to avoid driver PTX JIT; PTX remains
+available for invariants and explicit `KERNEL_PTX_*` debug overrides.
+With `--features scheme-a`, the script adds a fifth PTX/CUBIN pair for
+the 64-bit frontier variant:
 
-| Source | Output | Env var exposed |
+| Source | PTX env var | CUBIN env var |
 | --- | --- | --- |
-| `src/kernel_search.cu` | `kernel_search.ptx` | `GPU_SEARCH_KERNEL_SEARCH_PTX` |
-| `src/kernel_pilot.cu` | `kernel_pilot.ptx` | `GPU_SEARCH_KERNEL_PILOT_PTX` |
-| `src/kernel_frontier_ep.cu` | `kernel_frontier.ptx` | `GPU_SEARCH_KERNEL_FRONTIER_PTX` |
+| `src/kernel_search.cu` | `GPU_SEARCH_KERNEL_SEARCH_PTX` | `GPU_SEARCH_KERNEL_SEARCH_CUBIN` |
+| `src/kernel_pilot.cu` | `GPU_SEARCH_KERNEL_PILOT_PTX` | `GPU_SEARCH_KERNEL_PILOT_CUBIN` |
+| `src/kernel_frontier_ep.cu` | `GPU_SEARCH_KERNEL_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_FRONTIER_CUBIN` |
+| `src/kernel_scatter_ep.cu` | `GPU_SEARCH_KERNEL_SCATTER_PTX` | `GPU_SEARCH_KERNEL_SCATTER_CUBIN` |
+| `src/kernel_scheme_a.cu` | `GPU_SEARCH_KERNEL_SCHEME_A_PTX` | `GPU_SEARCH_KERNEL_SCHEME_A_CUBIN` (feature `scheme-a`) |
 
 `LIBRARY_PRIMITIVE_COUNT` is extracted from
 `rewrite/computes.cuh` and passed to the Rust side so the test

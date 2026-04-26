@@ -2,39 +2,19 @@
 
 // Flat-pool execution machine.
 //
-// `backend::gpu::OverflowReason` is the one generic piece defined
-// here — a basis-neutral enum naming the three abort paths. Everything
-// State-bearing (struct, intern helpers, init_state) lives in the
-// library's `backend/gpu/pool_machine.cuh` parameterized on a
-// per-basis `PoolPolicy`; this file supplies EML's PoolPolicy +
-// init_state + witness_leaf_expr and re-exports the library helpers
-// into the `backend::gpu::eml` namespace so existing call sites keep
-// their unqualified spellings.
+// EML's basis-specific PoolPolicy + init_state + witness_leaf_expr.
+// State-bearing generic machinery lives in `backend/gpu/pool_machine.cuh`
+// parameterized on a per-basis `PoolPolicy`; this file supplies EML's
+// policy and re-exports the library helpers into the
+// `backend::gpu::eml` namespace so existing call sites keep their
+// unqualified spellings.
 
 #include <cstdint>
 
+#include "backend/gpu/overflow.cuh"
 #include "rewrite_kernel_config.cuh"
 #include "syntax/eml/expr.cuh"
 #include "syntax/eml/kinds.cuh"
-
-namespace backend::gpu {
-
-// OverflowReason distinguishes the three causes of aborted rewriting
-// so post-search diagnostics can point at the right knob.
-//   None       — no overflow encountered.
-//   PoolFull   — the flat pool reached POOL_SIZE; widen POOL_SIZE.
-//   InternCap  — one disc hit INTERN_CAP; widen INTERN_CAP or diagnose
-//                a canonicalization bug that's bloating a kind class.
-//   HyloStack  — the trampoline Frame stack exceeded HYLO_STACK_SIZE;
-//                widen HYLO_STACK_SIZE or trim plan depth.
-enum class OverflowReason : uint8_t {
-    None      = 0,
-    PoolFull  = 1,
-    InternCap = 2,
-    HyloStack = 3,
-};
-
-}  // namespace backend::gpu
 
 // Include order: syntax -> seeds -> pool_machine. EML's PoolPolicy +
 // init_state reference theory::eml::EXPR_UNDEF / CANONICAL_NODES so

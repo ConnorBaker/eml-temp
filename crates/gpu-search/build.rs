@@ -108,6 +108,25 @@ fn library_primitive_count() -> usize {
     count
 }
 
+#[derive(Clone, Copy)]
+struct KernelBuildSpec {
+    src: &'static str,
+    ptx_name: &'static str,
+    cubin_name: &'static str,
+    env_suffix: &'static str,
+    scheme_a: bool,
+}
+
+impl KernelBuildSpec {
+    fn ptx_env_var(self) -> String {
+        format!("GPU_SEARCH_KERNEL_{}_PTX", self.env_suffix)
+    }
+
+    fn cubin_env_var(self) -> String {
+        format!("GPU_SEARCH_KERNEL_{}_CUBIN", self.env_suffix)
+    }
+}
+
 fn main() {
     let arch = std::env::var("CUDA_ARCH").unwrap_or_else(|_| "sm_89".to_string());
     let out_dir = std::env::var("OUT_DIR").unwrap();
@@ -133,11 +152,10 @@ fn main() {
     let max_hits = std::env::var("KERNEL_MAX_HITS").unwrap_or_else(|_| "1048576".to_string());
     let max_hits_flag = format!("-DKERNEL_MAX_HITS={max_hits}");
 
-    // Four separate kernel source files → four separate PTX
-    // artifacts. Splitting means cold JIT for the search kernel
-    // doesn't also pay the JIT cost of the pilot and frontier
-    // kernels (whose 2 KiB-per-thread Fp128 hash arrays are
-    // expensive to compile). Launchers load their specific PTX.
+    // Four separate kernel source files → four separate PTX artifacts
+    // plus exact-arch CUBIN images. PTX stays available for text
+    // invariants and source inspection; runtime launchers load CUBIN
+    // by default to avoid first-use driver JIT.
     //
     // `kernel_scatter_ep.cu` (radix_partitioning.md §4) is a standalone
     // file for the three scatter strategies compared by experiment E2.
@@ -149,31 +167,55 @@ fn main() {
     // `docs/research/smaller_fingerprints.md` §2A). Compiled with
     // `-DSCHEME_A` so `kernel_pilot_fingerprint.cuh` exposes its
     // `pool_subtree_hash_fp64` helper.
-    let mut kernel_sources: Vec<(&str, &str, bool)> = vec![
-        ("src/kernel_search.cu", "kernel_search.ptx", false),
-        ("src/kernel_pilot.cu", "kernel_pilot.ptx", false),
-        ("src/kernel_frontier_ep.cu", "kernel_frontier.ptx", false),
-        ("src/kernel_scatter_ep.cu", "kernel_scatter.ptx", false),
+    let mut kernel_sources = vec![
+        KernelBuildSpec {
+            src: "src/kernel_search.cu",
+            ptx_name: "kernel_search.ptx",
+            cubin_name: "kernel_search.cubin",
+            env_suffix: "SEARCH",
+            scheme_a: false,
+        },
+        KernelBuildSpec {
+            src: "src/kernel_pilot.cu",
+            ptx_name: "kernel_pilot.ptx",
+            cubin_name: "kernel_pilot.cubin",
+            env_suffix: "PILOT",
+            scheme_a: false,
+        },
+        KernelBuildSpec {
+            src: "src/kernel_frontier_ep.cu",
+            ptx_name: "kernel_frontier.ptx",
+            cubin_name: "kernel_frontier.cubin",
+            env_suffix: "FRONTIER",
+            scheme_a: false,
+        },
+        KernelBuildSpec {
+            src: "src/kernel_scatter_ep.cu",
+            ptx_name: "kernel_scatter.ptx",
+            cubin_name: "kernel_scatter.cubin",
+            env_suffix: "SCATTER",
+            scheme_a: false,
+        },
     ];
     if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
-        kernel_sources.push(("src/kernel_scheme_a.cu", "kernel_scheme_a.ptx", true));
+        kernel_sources.push(KernelBuildSpec {
+            src: "src/kernel_scheme_a.cu",
+            ptx_name: "kernel_scheme_a.ptx",
+            cubin_name: "kernel_scheme_a.cubin",
+            env_suffix: "SCHEME_A",
+            scheme_a: true,
+        });
     }
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_SCHEME_A");
     // Integration tests read the PTX paths via rustc-env vars
     // rather than re-deriving OUT_DIR at test time. One var per
-    // kernel, matching the runtime KERNEL_PTX_{SEARCH,PILOT,FRONTIER,SCATTER}
-    // override naming so the two sets are obviously related.
-    let search_ptx = format!("{out_dir}/kernel_search.ptx");
-    let pilot_ptx = format!("{out_dir}/kernel_pilot.ptx");
-    let frontier_ptx = format!("{out_dir}/kernel_frontier.ptx");
-    let scatter_ptx = format!("{out_dir}/kernel_scatter.ptx");
-    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SEARCH_PTX={search_ptx}");
-    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_PILOT_PTX={pilot_ptx}");
-    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_FRONTIER_PTX={frontier_ptx}");
-    println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SCATTER_PTX={scatter_ptx}");
-    if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
-        let scheme_a_ptx = format!("{out_dir}/kernel_scheme_a.ptx");
-        println!("cargo:rustc-env=GPU_SEARCH_KERNEL_SCHEME_A_PTX={scheme_a_ptx}");
+    // kernel, matching the runtime KERNEL_{PTX,CUBIN}_* override
+    // names so the build-time and runtime manifests stay aligned.
+    for kernel in &kernel_sources {
+        let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
+        let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
+        println!("cargo:rustc-env={}={ptx_path}", kernel.ptx_env_var());
+        println!("cargo:rustc-env={}={cubin_path}", kernel.cubin_env_var());
     }
 
     // Parallelize nvcc: each kernel TU is a ~2 min single-threaded
@@ -183,37 +225,45 @@ fn main() {
     // <8 GB RAM, drop to serial by setting GPU_SEARCH_SERIAL_NVCC=1.
     let serial = std::env::var("GPU_SEARCH_SERIAL_NVCC").is_ok();
     println!("cargo:rerun-if-env-changed=GPU_SEARCH_SERIAL_NVCC");
+    let ptxas = find_ptxas();
     if serial {
-        for (src_rel, ptx_name, scheme_a) in &kernel_sources {
-            let ptx_path = format!("{out_dir}/{ptx_name}");
+        for kernel in &kernel_sources {
+            let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
+            let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
             compile_kernel(
-                src_rel,
+                kernel.src,
                 &ptx_path,
+                &cubin_path,
                 &arch,
                 &compiler,
+                &ptxas,
                 rule_tracing,
                 &max_hits_flag,
-                *scheme_a,
+                kernel.scheme_a,
             );
         }
     } else {
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(kernel_sources.len());
-            for (src_rel, ptx_name, scheme_a) in &kernel_sources {
-                let ptx_path = format!("{out_dir}/{ptx_name}");
+            for kernel in &kernel_sources {
+                let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
+                let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
                 let arch_ref = &arch;
                 let compiler_ref = &compiler;
+                let ptxas_ref = &ptxas;
                 let max_hits_flag_ref = &max_hits_flag;
-                let scheme_a_flag = *scheme_a;
+                let kernel = *kernel;
                 handles.push(scope.spawn(move || {
                     compile_kernel(
-                        src_rel,
+                        kernel.src,
                         &ptx_path,
+                        &cubin_path,
                         arch_ref,
                         compiler_ref,
+                        ptxas_ref,
                         rule_tracing,
                         max_hits_flag_ref,
-                        scheme_a_flag,
+                        kernel.scheme_a,
                     );
                 }));
             }
@@ -233,6 +283,7 @@ fn main() {
     emit_cuda_rerun(std::path::Path::new("src"));
     println!("cargo:rerun-if-env-changed=CUDA_CC");
     println!("cargo:rerun-if-env-changed=CUDA_ARCH");
+    println!("cargo:rerun-if-env-changed=PTXAS");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_RULE_TRACING");
     println!("cargo:rerun-if-env-changed=KERNEL_MAX_HITS");
 }
@@ -256,11 +307,26 @@ fn emit_cuda_rerun(dir: &std::path::Path) {
     }
 }
 
+fn find_ptxas() -> String {
+    if let Ok(path) = std::env::var("PTXAS") {
+        return path;
+    }
+    if let Ok(cuda_path) = std::env::var("CUDA_PATH") {
+        let candidate = std::path::Path::new(&cuda_path).join("bin").join("ptxas");
+        if candidate.exists() {
+            return candidate.display().to_string();
+        }
+    }
+    "ptxas".to_string()
+}
+
 fn compile_kernel(
     src: &str,
     ptx_path: &str,
+    cubin_path: &str,
     arch: &str,
     compiler: &str,
+    ptxas: &str,
     rule_tracing: bool,
     max_hits_flag: &str,
     scheme_a: bool,
@@ -419,4 +485,17 @@ fn compile_kernel(
         .unwrap_or_else(|_| panic!("{compiler} not found — build with `nix develop .#cuda`"))
     };
     assert!(status.success(), "CUDA kernel compilation failed for {src}");
+
+    let status = std::process::Command::new(ptxas)
+        .args([
+            &format!("-arch={arch}"),
+            "-lineinfo",
+            "--allow-expensive-optimizations=true",
+            "-o",
+            cubin_path,
+            ptx_path,
+        ])
+        .status()
+        .unwrap_or_else(|_| panic!("{ptxas} not found — build with `nix develop .#cuda`"));
+    assert!(status.success(), "ptxas CUBIN assembly failed for {src}");
 }

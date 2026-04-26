@@ -229,8 +229,8 @@ fn scatter_e5_k13_correctness() {
          bin_capacity = {bin_capacity} (1.25× slack)"
     );
 
-    // Run scatter via the default strategy (WarpAggregated, the
-    // expected E2 winner). Task spec pins this as the E5 driver.
+    // Run scatter via the measured default strategy. Task spec pins
+    // this as the E5 driver.
     let scatter_start = Instant::now();
     let out = scatter(
         &fp_lo,

@@ -2,7 +2,7 @@
  * Scatter kernels for radix partitioning (docs/research/radix_partitioning.md
  * §4, §10 experiments E2 / E5).
  *
- * All three entry points take an array of u128 fingerprints (as two
+ * All four entry points take an array of u128 fingerprints (as two
  * parallel u64 arrays, matching the frontier kernel's output layout)
  * plus a validity mask, and bin every valid fingerprint into one of
  * P = NUM_PARTITIONS (256) output bins keyed on
@@ -21,7 +21,7 @@
  * emitted entries for partition p (or the *intended* count, if
  * overflow capped the writes).
  *
- * Three kernels compared (E2):
+ * Three scatter strategies compared (E2):
  *   1. scatter_kernel_naive            — per-thread atomicAdd on
  *                                         bin_count_out[p] for every
  *                                         valid lane. Expected

@@ -180,14 +180,14 @@ __device__ void frontier_join_kernel_impl(
         fingerprints_lo_out[tid] = 0;
         fingerprints_hi_out[tid] = 0;
         valid_out[tid] = 0;
-        form_class_out[tid] = FORM_CLASS_COMPOUND;
+        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
         return;
     }
     if (Runtime::is_undef(stack[0])) {
         fingerprints_lo_out[tid] = 0;
         fingerprints_hi_out[tid] = 0;
         valid_out[tid] = 0;
-        form_class_out[tid] = FORM_CLASS_COMPOUND;
+        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
         return;
     }
 
@@ -203,8 +203,10 @@ __device__ void frontier_join_kernel_impl(
         // Basis::ARITY == 2 — a ternary basis (TT) would supply its
         // own search-basis + tag alias and reuse this classifier
         // verbatim once its N-join kernel exists.
-        form_class_out[tid] =
-            classify_form<typename Basis::tag>(&state, stack[0]);
+        if (form_class_out) {
+            form_class_out[tid] =
+                classify_form<typename Basis::tag>(&state, stack[0]);
+        }
     }
     return;
 
@@ -215,5 +217,5 @@ degenerate:
     fingerprints_lo_out[tid] = 0;
     fingerprints_hi_out[tid] = 0;
     valid_out[tid] = 0;
-    form_class_out[tid] = FORM_CLASS_COMPOUND;
+    if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
 }

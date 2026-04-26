@@ -4,7 +4,7 @@
 //! insert time rather than during the final sort-merge. For the
 //! frontier-DP workload the dedup key is the 128-bit fingerprint and
 //! the payload is a small `(d_idx, pair_idx, form_class)` triple —
-//! trivially serialisable into a fixed 24-byte record.
+//! trivially serialisable into a fixed 32-byte record.
 //!
 //! For this workload a strict B-tree is overkill: inserts arrive
 //! in roughly fingerprint-sorted order inside each kernel batch (the
@@ -55,39 +55,34 @@ use std::mem::size_of;
 
 use rayon::prelude::*;
 
-use crate::launch_frontier::fp128;
+use crate::launch_frontier::{PairIndex, fp128};
 
 /// Flat record buffered in the B-tree and spilled to disk as a
-/// 24-byte sequence. The in-memory layout is **32 bytes** under
-/// `#[repr(C)]` because `u128`'s 16-byte alignment rounds the struct
-/// size up; the on-disk format packs the same logical content into 24
-/// bytes via [`Entry::pack_le`] / [`Entry::unpack_le`], so a `SpillRun`
-/// file size is `entry_count × DISK_ENTRY_BYTES`. Memory footprint
-/// accounting uses [`std::mem::size_of`] (= 32) so the spill-budget
-/// check doesn't under-count.
+/// 32-byte sequence. The on-disk format uses a 64-bit pair index so
+/// decompositions with more than `u32::MAX` pairs can still reconstruct
+/// witnesses correctly.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Entry {
     /// 128-bit FNV-1a fingerprint. Ordering key.
     pub fp: u128,
+    /// Pair index inside the decomposition — row-major
+    /// `i * num_b + j`.
+    pub pair_idx: PairIndex,
     /// Decomposition index within the current layer (matches the
     /// `decomps` array indexing in `launch_frontier::run_frontier_search_with`).
     pub d_idx: u16,
-    /// Pair index inside the decomposition — row-major
-    /// `i * num_b + j`.
-    pub pair_idx: u32,
     /// Form-class byte (see `launch_frontier::FORM_CLASS_*`).
     pub form_class: u8,
-    /// Reserved for future use; always zero on disk. In-memory this
-    /// sits inside the 16-byte alignment tail and is ignored; the
-    /// on-disk serializer writes 0.
+    /// Reserved for future use; always zero on disk. In-memory this sits
+    /// before the 16-byte alignment tail and is ignored.
     pub _pad: u8,
 }
 
-/// On-disk size of a single Entry, 24 bytes. Used by the pack/unpack
+/// On-disk size of a single Entry, 32 bytes. Used by the pack/unpack
 /// routines and by the spill-run file-size computation — **not** the
 /// in-memory footprint (use [`std::mem::size_of::<Entry>`] for that).
-pub const DISK_ENTRY_BYTES: usize = 24;
+pub const DISK_ENTRY_BYTES: usize = 32;
 
 /// Backwards-compatible alias; new code should prefer
 /// [`DISK_ENTRY_BYTES`] or `std::mem::size_of::<Entry>()` directly.
@@ -95,17 +90,17 @@ pub const ENTRY_BYTES: usize = DISK_ENTRY_BYTES;
 
 impl Entry {
     #[inline]
-    pub fn new(fp: u128, d_idx: u16, pair_idx: u32, form_class: u8) -> Self {
+    pub fn new(fp: u128, d_idx: u16, pair_idx: PairIndex, form_class: u8) -> Self {
         Self {
             fp,
-            d_idx,
             pair_idx,
+            d_idx,
             form_class,
             _pad: 0,
         }
     }
 
-    /// Pack into a fixed 24-byte on-disk layout (little-endian).
+    /// Pack into a fixed 32-byte on-disk layout (little-endian).
     /// Used both by in-memory spills and by the k-way merge's
     /// output-stream writer.
     #[inline]
@@ -113,13 +108,12 @@ impl Entry {
         let mut out = [0u8; ENTRY_BYTES];
         out[0..16].copy_from_slice(&self.fp.to_le_bytes());
         out[16..18].copy_from_slice(&self.d_idx.to_le_bytes());
-        out[18..22].copy_from_slice(&self.pair_idx.to_le_bytes());
-        out[22] = self.form_class;
-        out[23] = 0; // pad byte stays zero on disk
+        out[18..26].copy_from_slice(&self.pair_idx.to_le_bytes());
+        out[26] = self.form_class;
         out
     }
 
-    /// Unpack from the fixed 24-byte on-disk layout. No bounds
+    /// Unpack from the fixed 32-byte on-disk layout. No bounds
     /// checking beyond the slice length; callers must pass exactly
     /// `ENTRY_BYTES` bytes.
     #[inline]
@@ -128,13 +122,13 @@ impl Entry {
         fp_arr.copy_from_slice(&bytes[0..16]);
         let mut d_arr = [0u8; 2];
         d_arr.copy_from_slice(&bytes[16..18]);
-        let mut p_arr = [0u8; 4];
-        p_arr.copy_from_slice(&bytes[18..22]);
+        let mut p_arr = [0u8; 8];
+        p_arr.copy_from_slice(&bytes[18..26]);
         Self {
             fp: u128::from_le_bytes(fp_arr),
+            pair_idx: PairIndex::from_le_bytes(p_arr),
             d_idx: u16::from_le_bytes(d_arr),
-            pair_idx: u32::from_le_bytes(p_arr),
-            form_class: bytes[22],
+            form_class: bytes[26],
             _pad: 0,
         }
     }
@@ -146,7 +140,7 @@ pub struct EarlyAggBtree {
     /// Raw entries. Not kept sorted across inserts; sorted + dedup'd
     /// on spill.
     pub entries: Vec<Entry>,
-    /// When `entries.len() * 24 > budget_bytes`, [`should_spill`]
+    /// When `entries.len() * size_of::<Entry>() > budget_bytes`, [`should_spill`]
     /// returns true.
     pub budget_bytes: usize,
 }
@@ -199,7 +193,7 @@ impl EarlyAggBtree {
                 if registry_lookup(fp) {
                     return None;
                 }
-                Some(Entry::new(fp, d_idx, i as u32, form_classes[i]))
+                Some(Entry::new(fp, d_idx, i as PairIndex, form_classes[i]))
             })
             .collect();
         self.entries.extend(filtered);
@@ -213,9 +207,8 @@ impl EarlyAggBtree {
 
     /// Returns true iff the in-memory footprint has exceeded the
     /// configured budget. Called after each insert batch. Uses the
-    /// *in-memory* `size_of::<Entry>()` (32 B after u128 padding),
-    /// not the 24 B on-disk size — the budget constrains RAM, not
-    /// disk residence.
+    /// *in-memory* `size_of::<Entry>()` — the budget constrains RAM,
+    /// not disk residence.
     pub fn should_spill(&self) -> bool {
         self.entries.len() * size_of::<Entry>() > self.budget_bytes
     }
@@ -266,7 +259,7 @@ impl EarlyAggBtree {
 
     /// Sort + dedup + write the sorted entries to `writer`. The output
     /// stream is prefixed with a 12-byte header (4-byte magic + 8-byte
-    /// count) and followed by `entry_count × 24` bytes of packed
+    /// count) and followed by `entry_count × ENTRY_BYTES` bytes of packed
     /// entries. Matches the format [`crate::candidate_ext::spill::SpillRun::open`]
     /// expects.
     ///
@@ -278,7 +271,7 @@ impl EarlyAggBtree {
         // Header: 4-byte magic + 8-byte count. Little-endian.
         writer.write_all(&super::spill::SPILL_MAGIC)?;
         writer.write_all(&(count as u64).to_le_bytes())?;
-        // Body: 24 bytes per entry. Write in buffered chunks to avoid
+        // Body: ENTRY_BYTES per entry. Write in buffered chunks to avoid
         // per-entry syscall overhead.
         for e in &self.entries {
             let buf = e.pack_le();
@@ -319,11 +312,10 @@ mod tests {
     }
 
     #[test]
-    fn entry_on_disk_is_24_bytes() {
-        // In-memory layout is 32 B (u128's 16-B alignment pads the tail);
-        // on-disk layout is 24 B via pack_le / unpack_le. The budget
-        // check uses the in-memory size.
-        assert_eq!(DISK_ENTRY_BYTES, 24);
+    fn entry_on_disk_is_32_bytes() {
+        // The on-disk layout carries a 64-bit pair index. The budget
+        // check still uses the in-memory size.
+        assert_eq!(DISK_ENTRY_BYTES, 32);
         assert_eq!(ENTRY_BYTES, DISK_ENTRY_BYTES);
         assert_eq!(std::mem::size_of::<Entry>(), 32);
     }
@@ -382,7 +374,7 @@ mod tests {
         let budget = 10 * std::mem::size_of::<Entry>();
         let mut tree = EarlyAggBtree::new(budget);
         for i in 0..10 {
-            tree.insert_entries(std::iter::once(Entry::new(i as u128, 0, i as u32, 0)));
+            tree.insert_entries(std::iter::once(Entry::new(i as u128, 0, i as PairIndex, 0)));
             assert!(!tree.should_spill(), "under budget at i={i}");
         }
         tree.insert_entries(std::iter::once(Entry::new(999, 0, 10, 0)));

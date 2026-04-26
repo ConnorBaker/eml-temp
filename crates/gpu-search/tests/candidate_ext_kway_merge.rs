@@ -48,21 +48,21 @@ fn three_way_merge_sorted_interleaved() {
         &dir,
         0,
         (0..100)
-            .map(|i| Entry::new(i as u128 * 3, 0, i as u32, 0))
+            .map(|i| Entry::new(i as u128 * 3, 0, i as u64, 0))
             .collect(),
     );
     let r2 = make_run(
         &dir,
         1,
         (0..100)
-            .map(|i| Entry::new(i as u128 * 3 + 1, 1, i as u32, 0))
+            .map(|i| Entry::new(i as u128 * 3 + 1, 1, i as u64, 0))
             .collect(),
     );
     let r3 = make_run(
         &dir,
         2,
         (0..100)
-            .map(|i| Entry::new(i as u128 * 3 + 2, 2, i as u32, 0))
+            .map(|i| Entry::new(i as u128 * 3 + 2, 2, i as u64, 0))
             .collect(),
     );
 

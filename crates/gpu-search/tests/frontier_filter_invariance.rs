@@ -29,15 +29,18 @@ fn cuda_available() -> bool {
 fn filter_identity_at(max_k: u32) {
     let seeds = default_binary_seeds();
 
-    // Run WITH the filter (default).
+    // Run WITH the filter. Filtering implies form-class collection
+    // because packed right-level construction needs class labels.
     let mut ws_with = FrontierWorkspace::default();
-    assert!(ws_with.filter_enabled, "default should enable filter");
+    ws_with.filter_enabled = true;
     let with =
         run_frontier_search_with(&seeds, None, max_k, &mut ws_with).expect("filter-on frontier");
 
-    // Run WITHOUT the filter.
+    // Run WITHOUT the filter, but still collect class labels so the
+    // label-side invariant is checked independently of the filter.
     let mut ws_without = FrontierWorkspace::default();
     ws_without.filter_enabled = false;
+    ws_without.collect_form_classes = true;
     let without = run_frontier_search_with(&seeds, None, max_k, &mut ws_without)
         .expect("filter-off frontier");
 

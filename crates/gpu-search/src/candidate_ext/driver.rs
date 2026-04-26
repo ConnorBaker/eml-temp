@@ -30,13 +30,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use cudarc::driver::{CudaContext, CudaFunction, CudaSlice, LaunchConfig, PushKernelArg};
-use cudarc::nvrtc::Ptx;
+use cudarc::driver::{CudaContext, CudaFunction};
 use rayon::prelude::*;
 
 use crate::launch_frontier::{
-    FORM_CLASS_NAMES, FrontierIndex, FrontierLevel, LayerTiming, NUM_FORM_CLASSES, OP_EML_WITNESS,
+    EmlFrontierHooks, FORM_CLASS_NAMES, FrontierIndex, FrontierLevel, JoinOutputs, LayerTiming,
+    NUM_FORM_CLASSES, OP_EML_WITNESS, frontier_decompositions, launch_frontier_join,
+    packed_filtered_right_levels, skipped_pairs_from_filter, split_pair_index,
 };
+use crate::module_image::{FRONTIER, load_kernel_module};
 
 use super::btree::{EarlyAggBtree, Entry};
 use super::merge::kway_merge;
@@ -82,13 +84,14 @@ impl Default for CandidateExtConfig {
 pub struct LayerExtTiming {
     pub k: u32,
     pub pairs: u64,
+    pub pairs_skipped: u64,
     pub kernel_ms: u64,
     pub btree_insert_ms: u64,
     pub spill_ms: u64,
     pub merge_ms: u64,
     pub registry_merge_ms: u64,
     pub arena_ms: u64,
-    pub new_forms: u32,
+    pub new_forms: u64,
     pub spill_count: u32,
     /// Total bytes spilled across this layer's spill events. Divide
     /// by 1<<30 for GB.
@@ -127,7 +130,7 @@ pub struct CandidateExtWorkspace {
     owns_scratch: bool,
     /// Reusable device-output buffer pool (same contract as the
     /// in-memory driver's `JoinOutputs`).
-    outputs: JoinOutputsExt,
+    outputs: JoinOutputs,
     /// Filter-enabled flag, matches `FrontierWorkspace::filter_enabled`.
     pub filter_enabled: bool,
 }
@@ -153,7 +156,7 @@ impl CandidateExtWorkspace {
         Ok(Self {
             scratch_dir: dir,
             owns_scratch: owns,
-            outputs: JoinOutputsExt::new(),
+            outputs: JoinOutputs::new(),
             filter_enabled: true,
         })
     }
@@ -174,194 +177,12 @@ impl Drop for CandidateExtWorkspace {
     }
 }
 
-/// Same device-output layout as [`crate::launch_frontier::JoinOutputs`]
-/// (4 parallel buffers: fp_lo, fp_hi, valid, form_class). Kept as a
-/// private type inside the candidate_ext module so the driver can
-/// reuse buffers across decompositions without exposing them to
-/// unrelated launchers. Name differs to avoid symbol-clash with the
-/// in-memory driver.
-struct JoinOutputsExt {
-    fp_lo: Option<CudaSlice<u64>>,
-    fp_hi: Option<CudaSlice<u64>>,
-    valid: Option<CudaSlice<u8>>,
-    form_class: Option<CudaSlice<u8>>,
-    capacity: usize,
-}
-
-impl JoinOutputsExt {
-    fn new() -> Self {
-        Self {
-            fp_lo: None,
-            fp_hi: None,
-            valid: None,
-            form_class: None,
-            capacity: 0,
-        }
-    }
-
-    fn ensure_capacity(
-        &mut self,
-        stream: &Arc<cudarc::driver::CudaStream>,
-        needed: usize,
-    ) -> Result<(), String> {
-        if self.capacity >= needed && self.fp_lo.is_some() {
-            return Ok(());
-        }
-        let new_fp_lo = stream
-            .alloc_zeros::<u64>(needed)
-            .map_err(|e| format!("JoinOutputsExt fp_lo alloc: {e}"))?;
-        let new_fp_hi = stream
-            .alloc_zeros::<u64>(needed)
-            .map_err(|e| format!("JoinOutputsExt fp_hi alloc: {e}"))?;
-        let new_valid = stream
-            .alloc_zeros::<u8>(needed)
-            .map_err(|e| format!("JoinOutputsExt valid alloc: {e}"))?;
-        let new_form_class = stream
-            .alloc_zeros::<u8>(needed)
-            .map_err(|e| format!("JoinOutputsExt form_class alloc: {e}"))?;
-        self.fp_lo = Some(new_fp_lo);
-        self.fp_hi = Some(new_fp_hi);
-        self.valid = Some(new_valid);
-        self.form_class = Some(new_form_class);
-        self.capacity = needed;
-        Ok(())
-    }
-}
-
-/// Kernel launch — same contract as [`crate::launch_frontier::launch_frontier_join`]
-/// but module-private so Candidate-Ext's flavor of the output-buffer
-/// pool is used.
-fn launch_frontier_join_ext(
-    ctx: &Arc<CudaContext>,
-    func: &CudaFunction,
-    outputs: &mut JoinOutputsExt,
-    witnesses_a: &[u8],
-    witness_len_a: u32,
-    num_a_full: u64,
-    witnesses_b: &[u8],
-    witness_len_b: u32,
-    num_b_full: u64,
-) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
-    if num_a_full > u32::MAX as u64 {
-        return Err(format!(
-            "launch_frontier_join_ext: num_a={num_a_full} exceeds u32::MAX"
-        ));
-    }
-    if num_b_full > u32::MAX as u64 {
-        return Err(format!(
-            "launch_frontier_join_ext: num_b={num_b_full} exceeds u32::MAX"
-        ));
-    }
-    let num_a = num_a_full as u32;
-    let num_b = num_b_full as u32;
-    let stream = ctx.default_stream();
-    let total = num_a as u64 * num_b as u64;
-    if total == 0 {
-        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0));
-    }
-
-    let same_buffer = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
-        && witnesses_a.len() == witnesses_b.len()
-        && witness_len_a == witness_len_b;
-    let d_witnesses_a = stream
-        .memcpy_stod(witnesses_a)
-        .map_err(|e| format!("witnesses_a upload: {e}"))?;
-    let d_witnesses_b_owned: Option<CudaSlice<u8>> = if same_buffer {
-        None
-    } else {
-        Some(
-            stream
-                .memcpy_stod(witnesses_b)
-                .map_err(|e| format!("witnesses_b upload: {e}"))?,
-        )
-    };
-    let d_witnesses_b_ref: &CudaSlice<u8> = if let Some(ref b) = d_witnesses_b_owned {
-        b
-    } else {
-        &d_witnesses_a
-    };
-
-    outputs
-        .ensure_capacity(&stream, total as usize)
-        .map_err(|e| format!("ensure_capacity: {e}"))?;
-    let d_fp_lo = outputs
-        .fp_lo
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let d_fp_hi = outputs
-        .fp_hi
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let d_valid = outputs
-        .valid
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let d_form_class = outputs
-        .form_class
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let mut d_overflow: CudaSlice<u32> = stream
-        .alloc_zeros(1)
-        .map_err(|e| format!("overflow counter alloc: {e}"))?;
-
-    let block_size = 256u32;
-    let grid = (total + block_size as u64 - 1) / block_size as u64;
-    if grid > u32::MAX as u64 {
-        return Err(format!("grid {grid} > u32::MAX"));
-    }
-    let cfg = LaunchConfig {
-        grid_dim: (grid as u32, 1, 1),
-        block_dim: (block_size, 1, 1),
-        shared_mem_bytes: 0,
-    };
-
-    unsafe {
-        stream
-            .launch_builder(func)
-            .arg(&d_witnesses_a)
-            .arg(&witness_len_a)
-            .arg(&num_a)
-            .arg(d_witnesses_b_ref)
-            .arg(&witness_len_b)
-            .arg(&num_b)
-            .arg(&mut *d_fp_lo)
-            .arg(&mut *d_fp_hi)
-            .arg(&mut *d_valid)
-            .arg(&mut *d_form_class)
-            .arg(&mut d_overflow)
-            .launch(cfg)
-            .map_err(|e| format!("frontier_join_ext launch: {e}"))?;
-    }
-
-    let total_usize = total as usize;
-    let fp_lo_view = d_fp_lo.slice(..total_usize);
-    let fp_hi_view = d_fp_hi.slice(..total_usize);
-    let valid_view = d_valid.slice(..total_usize);
-    let form_class_view = d_form_class.slice(..total_usize);
-    let fp_lo = stream
-        .memcpy_dtov(&fp_lo_view)
-        .map_err(|e| format!("fp_lo D→H: {e}"))?;
-    let fp_hi = stream
-        .memcpy_dtov(&fp_hi_view)
-        .map_err(|e| format!("fp_hi D→H: {e}"))?;
-    let valid = stream
-        .memcpy_dtov(&valid_view)
-        .map_err(|e| format!("valid D→H: {e}"))?;
-    let form_class = stream
-        .memcpy_dtov(&form_class_view)
-        .map_err(|e| format!("form_class D→H: {e}"))?;
-    let overflow = stream
-        .memcpy_dtov(&d_overflow)
-        .map_err(|e| format!("overflow D→H: {e}"))?;
-    Ok((fp_lo, fp_hi, valid, form_class, overflow[0]))
-}
-
 /// Full result of a Candidate-Ext frontier run. Mirrors
 /// [`crate::launch_frontier::FrontierSearchResult`] with the
 /// additional per-layer external-sort timings + aggregate spill
 /// statistics.
 pub struct CandidateExtResult {
-    pub per_level_sizes: Vec<(u32, u32)>,
+    pub per_level_sizes: Vec<(u32, u64)>,
     pub per_layer_timing: Vec<LayerExtTiming>,
     pub target_k: Option<u32>,
     pub target_witness: Option<Vec<u8>>,
@@ -399,6 +220,11 @@ pub fn run_candidate_ext_search_with(
     config: &CandidateExtConfig,
     workspace: &mut CandidateExtWorkspace,
 ) -> Result<CandidateExtResult, String> {
+    if !config.keep_witnesses_in_memory {
+        return Err(
+            "CandidateExtConfig::keep_witnesses_in_memory=false is not implemented yet".to_string(),
+        );
+    }
     if max_k < 3 || max_k % 2 != 1 {
         return Err(format!("max_k must be odd and ≥ 3, got {max_k}"));
     }
@@ -412,19 +238,9 @@ pub fn run_candidate_ext_search_with(
         }
     }
 
-    // PTX — reuse the standard frontier kernel; Candidate-Ext is a
-    // pure host-side refactor.
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_FRONTIER") {
-        let src =
-            std::fs::read_to_string(&path).map_err(|e| format!("KERNEL_PTX_FRONTIER read: {e}"))?;
-        Ptx::from_src(src)
-    } else {
-        Ptx::from_src(include_str!(concat!(
-            env!("OUT_DIR"),
-            "/kernel_frontier.ptx"
-        )))
-    };
-    let module = ctx.load_module(ptx).map_err(|e| format!("PTX load: {e}"))?;
+    // Reuse the standard frontier kernel; Candidate-Ext is a pure
+    // host-side refactor.
+    let module = load_kernel_module(&ctx, &FRONTIER)?;
     let func = module
         .load_function(crate::kernels::FRONTIER_BINARY)
         .map_err(|e| format!("{} not found: {e}", crate::kernels::FRONTIER_BINARY))?;
@@ -445,7 +261,7 @@ pub fn run_candidate_ext_search_with(
         .write_initial(&index.all_fps)
         .map_err(|e| format!("registry seed write: {e}"))?;
 
-    let mut per_level_sizes = vec![(1, seed_leaves.len() as u32)];
+    let mut per_level_sizes = vec![(1, seed_leaves.len() as u64)];
     let mut per_layer_timing = Vec::new();
     let mut target_k = None;
     let mut target_witness: Option<Vec<u8>> = None;
@@ -485,6 +301,7 @@ pub fn run_candidate_ext_search_with(
             target_fingerprint,
             &mut target_k,
             &mut target_witness,
+            workspace.filter_enabled,
         )?;
         total_pairs += timing_result.pairs;
         total_overflow += timing_result.overflow;
@@ -509,7 +326,7 @@ pub fn run_candidate_ext_search_with(
                 "  cand-ext K={k}: {} pairs → {} new forms \
                  (kernel {}ms, btree {}ms, spill {}ms, merge {}ms, \
                   reg-merge {}ms, arena {}ms, total {}ms, \
-                  spills={} spill_bytes={:.2}GB, overflow {})",
+                  spills={} spill_bytes={:.2}GB, overflow {}, skipped_by_filter {})",
                 t.pairs,
                 t.new_forms,
                 t.kernel_ms,
@@ -522,6 +339,7 @@ pub fn run_candidate_ext_search_with(
                 t.spill_count,
                 (t.spill_bytes as f64) / (1u64 << 30) as f64,
                 timing_result.overflow,
+                t.pairs_skipped,
             );
             let total_forms: u64 = form_class_histogram.iter().sum();
             if total_forms > 0 {
@@ -556,7 +374,7 @@ struct DecompSrc<'a> {
     stride_a: usize,
     witnesses_b: &'a [u8],
     stride_b: usize,
-    num_b: u32,
+    num_b: u64,
 }
 
 /// Aggregate of one layer's work. Returned from `run_single_layer`
@@ -570,7 +388,7 @@ struct LayerWork {
 fn run_single_layer(
     ctx: &Arc<CudaContext>,
     func: &CudaFunction,
-    outputs: &mut JoinOutputsExt,
+    outputs: &mut JoinOutputs,
     k: u32,
     index: &mut FrontierIndex,
     registry: &mut FpRegistry,
@@ -579,6 +397,7 @@ fn run_single_layer(
     target_fingerprint: Option<u128>,
     target_k: &mut Option<u32>,
     target_witness: &mut Option<Vec<u8>>,
+    filter_enabled: bool,
 ) -> Result<LayerWork, String> {
     let mut timing = LayerExtTiming {
         k,
@@ -587,50 +406,46 @@ fn run_single_layer(
     let mut layer_pairs = 0u64;
     let mut layer_overflow = 0u64;
 
-    // Decomps at this layer. Matches the in-memory driver's
-    // enumeration: `(ka, kb)` with `ka + kb + 1 = k`, `ka` odd from 1
-    // upward, including `(b, a)` swaps when ka != kb.
-    let mut decomps: Vec<(u32, u32)> = Vec::new();
-    let mut a = 1u32;
-    while 2 * a + 1 <= k {
-        let b = k - a - 1;
-        decomps.push((a, b));
-        if a != b {
-            decomps.push((b, a));
-        }
-        a += 2;
-    }
+    // Decomps at this layer. Shared with the in-memory and Scheme A
+    // drivers so all three preserve the same witness-order contract.
+    let decomps = frontier_decompositions(k);
+
+    let mut layer_pairs_skipped = 0u64;
+    let packed_b_for_kb =
+        packed_filtered_right_levels::<EmlFrontierHooks>(index, &decomps, 1, filter_enabled);
 
     // Build DecompSrcs up front so the arena-build phase can borrow
     // from the same immutable slice of `index.levels`.
     let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
+    let empty_source = || DecompSrc {
+        witnesses_a: &[],
+        stride_a: 0,
+        witnesses_b: &[],
+        stride_b: 0,
+        num_b: 0,
+    };
     for &(ka, kb) in &decomps {
         let Some(ra) = index.level(ka) else {
-            sources.push(DecompSrc {
-                witnesses_a: &[],
-                stride_a: 0,
-                witnesses_b: &[],
-                stride_b: 0,
-                num_b: 0,
-            });
+            sources.push(empty_source());
             continue;
         };
         let Some(rb) = index.level(kb) else {
-            sources.push(DecompSrc {
-                witnesses_a: &[],
-                stride_a: 0,
-                witnesses_b: &[],
-                stride_b: 0,
-                num_b: 0,
-            });
+            sources.push(empty_source());
             continue;
+        };
+        let (witnesses_b, num_b) = if let Some((packed, kept_n)) = packed_b_for_kb.get(&kb) {
+            layer_pairs_skipped +=
+                skipped_pairs_from_filter(ra.num_forms(), rb.num_forms(), *kept_n);
+            (packed.as_slice(), *kept_n)
+        } else {
+            (&rb.arena[..], rb.num_forms() as u64)
         };
         sources.push(DecompSrc {
             witnesses_a: &ra.arena,
             stride_a: ra.stride as usize,
-            witnesses_b: &rb.arena,
+            witnesses_b,
             stride_b: rb.stride as usize,
-            num_b: rb.num_forms() as u32,
+            num_b,
         });
     }
 
@@ -663,7 +478,7 @@ fn run_single_layer(
             continue;
         }
         let num_a_u64 = (src.witnesses_a.len() / src.stride_a) as u64;
-        let num_b_u64 = src.num_b as u64;
+        let num_b_u64 = src.num_b;
         if num_a_u64 == 0 || num_b_u64 == 0 {
             continue;
         }
@@ -675,7 +490,7 @@ fn run_single_layer(
         layer_pairs += pairs;
 
         let kernel_start = Instant::now();
-        let (fp_lo, fp_hi, valid, form_class, overflow) = launch_frontier_join_ext(
+        let (fp_lo, fp_hi, valid, form_class, overflow) = launch_frontier_join(
             ctx,
             func,
             outputs,
@@ -685,6 +500,7 @@ fn run_single_layer(
             src.witnesses_b,
             src.stride_b as u32,
             num_b_u64,
+            true,
         )?;
         timing.kernel_ms += kernel_start.elapsed().as_millis() as u64;
         layer_overflow += overflow as u64;
@@ -743,8 +559,8 @@ fn run_single_layer(
     // merge + the downstream arena-build (if we want the target hit
     // reconstructed). To avoid a two-pass merge the driver
     // materialises the merged stream into a Vec<Entry> here. At K=17
-    // the merged stream is at most |R_17_unique| ≈ 10⁸ × 24 B ≈
-    // 2.4 GB, well under the 94 GB budget.
+    // the merged stream is at most |R_17_unique| ≈ 10⁸ × 32 B ≈
+    // 3.2 GB, well under the 94 GB budget.
     let mut merged: Vec<Entry> = Vec::new();
     let merged_emitted = kway_merge(&mut runs, hot_residue, |e| merged.push(e))
         .map_err(|e| format!("k-way merge: {e}"))?;
@@ -761,10 +577,10 @@ fn run_single_layer(
         .merge_layer(k, merged.into_iter())
         .map_err(|e| format!("registry merge: {e}"))?;
     timing.registry_merge_ms += reg_start.elapsed().as_millis() as u64;
-    timing.new_forms = novel_count as u32;
+    timing.new_forms = novel_count;
 
-    // Reload the novel entries. At K=17 this is ~10⁸ × 24 B ≈
-    // 2.4 GB; at K=19 ~10⁹ × 24 B ≈ 24 GB (still under budget).
+    // Reload the novel entries. At K=17 this is ~10⁸ × 32 B ≈
+    // 3.2 GB; at K=19 ~10⁹ × 32 B ≈ 32 GB (still under budget).
     let novel_entries = read_novel_file(&novel_path)
         .map_err(|e| format!("novel-file reload {novel_path:?}: {e}"))?;
 
@@ -775,8 +591,7 @@ fn run_single_layer(
                 *target_k = Some(k);
                 let src = &sources[entry.d_idx as usize];
                 if src.num_b > 0 {
-                    let i = (entry.pair_idx as usize) / src.num_b as usize;
-                    let j = (entry.pair_idx as usize) % src.num_b as usize;
+                    let (i, j) = split_pair_index(entry.pair_idx, src.num_b);
                     let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
                     let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
                     let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
@@ -807,8 +622,7 @@ fn run_single_layer(
                 // leaves the validation to the set-identity test.
                 return;
             }
-            let i = (entry.pair_idx as usize) / src.num_b as usize;
-            let j = (entry.pair_idx as usize) % src.num_b as usize;
+            let (i, j) = split_pair_index(entry.pair_idx, src.num_b);
             let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
             let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
             out_slice[..wa.len()].copy_from_slice(wa);
@@ -852,6 +666,7 @@ fn run_single_layer(
     );
 
     timing.pairs = layer_pairs;
+    timing.pairs_skipped = layer_pairs_skipped;
 
     // Clean up this layer's spill files (they've been merged into
     // the registry + novel file). If the caller wants to retain
@@ -928,6 +743,7 @@ mod tests {
         let t = LayerExtTiming {
             k: 9,
             pairs: 1000,
+            pairs_skipped: 0,
             kernel_ms: 10,
             btree_insert_ms: 5,
             spill_ms: 7,

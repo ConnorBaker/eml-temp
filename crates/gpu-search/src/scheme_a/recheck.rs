@@ -898,8 +898,9 @@ pub fn witness_bytes_match(candidate: &[u8], stored: &[u8]) -> bool {
 /// over a raw `Vec` keeps a witness-locator's invariants (non-empty
 /// pair on every fp, consistent ordering) checkable in one place.
 ///
-/// Memory: 8 B per form globally (`u32` layer_k + `u32` row_offset).
-/// At K=21 (10¹⁰ forms) this is 80 GB — composable with the radix
+/// Memory: 16 B per form globally after struct padding
+/// (`u32` layer_k + `u64` row_offset).
+/// At K=21 (10¹⁰ forms) this is 160 GB — composable with the radix
 /// partitioning scheme described in `docs/research/radix_partitioning.md`
 /// but as-is the single-partition build is only practical through K=19.
 #[derive(Default, Debug, Clone)]
@@ -908,10 +909,36 @@ pub struct WitnessLocator {
 }
 
 /// One witness-locator entry: `(layer_k, row_offset_within_layer)`.
+///
+/// Packed into one `u64` because the Scheme A hot path keeps one
+/// locator per global fingerprint. A padded `{ u32, u64 }` costs
+/// 16 bytes/entry and made the K=17 merge memory-traffic dominated.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct WitnessLocatorEntry {
-    pub layer_k: u32,
-    pub row_offset: u32,
+pub struct WitnessLocatorEntry(u64);
+
+impl WitnessLocatorEntry {
+    const LAYER_SHIFT: u32 = 56;
+    const ROW_MASK: u64 = (1u64 << Self::LAYER_SHIFT) - 1;
+
+    #[inline]
+    pub fn new(layer_k: u32, row_offset: u64) -> Self {
+        debug_assert!(layer_k <= 0xff, "layer_k does not fit packed locator");
+        debug_assert!(
+            row_offset <= Self::ROW_MASK,
+            "row_offset does not fit packed locator"
+        );
+        Self(((layer_k as u64) << Self::LAYER_SHIFT) | row_offset)
+    }
+
+    #[inline]
+    pub fn layer_k(self) -> u32 {
+        (self.0 >> Self::LAYER_SHIFT) as u32
+    }
+
+    #[inline]
+    pub fn row_offset(self) -> u64 {
+        self.0 & Self::ROW_MASK
+    }
 }
 
 impl WitnessLocator {
@@ -1227,47 +1254,20 @@ mod tests {
     fn witness_locator_basic_ops() {
         let mut loc = WitnessLocator::new();
         assert!(loc.is_empty());
-        loc.push(WitnessLocatorEntry {
-            layer_k: 1,
-            row_offset: 0,
-        });
-        loc.push(WitnessLocatorEntry {
-            layer_k: 3,
-            row_offset: 5,
-        });
+        loc.push(WitnessLocatorEntry::new(1, 0));
+        loc.push(WitnessLocatorEntry::new(3, 5));
         assert_eq!(loc.len(), 2);
-        assert_eq!(
-            loc.get(0),
-            Some(WitnessLocatorEntry {
-                layer_k: 1,
-                row_offset: 0
-            })
-        );
-        assert_eq!(
-            loc.get(1),
-            Some(WitnessLocatorEntry {
-                layer_k: 3,
-                row_offset: 5
-            })
-        );
+        assert_eq!(loc.get(0), Some(WitnessLocatorEntry::new(1, 0)));
+        assert_eq!(loc.get(1), Some(WitnessLocatorEntry::new(3, 5)));
         assert_eq!(loc.get(2), None);
     }
 
     #[test]
     fn witness_locator_from_iter() {
         let loc = WitnessLocator::from_iter([
-            WitnessLocatorEntry {
-                layer_k: 1,
-                row_offset: 0,
-            },
-            WitnessLocatorEntry {
-                layer_k: 1,
-                row_offset: 1,
-            },
-            WitnessLocatorEntry {
-                layer_k: 1,
-                row_offset: 2,
-            },
+            WitnessLocatorEntry::new(1, 0),
+            WitnessLocatorEntry::new(1, 1),
+            WitnessLocatorEntry::new(1, 2),
         ]);
         assert_eq!(loc.len(), 3);
     }

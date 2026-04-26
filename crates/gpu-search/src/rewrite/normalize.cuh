@@ -48,7 +48,8 @@ template <class P> using flatten_seq_t =
 // Walk a Match / Action tree threading a `Seen` tuple of integer
 // constants (the original Var indices encountered, in first-occurrence
 // order). Each Var<N> / Satisfies<N, _> / Ref<N> is remapped to its
-// position in Seen (or appended if new).
+// position in Seen. SameId<M,N> references those existing binders and
+// is remapped in a second pass after the full binder order is known.
 
 template <int N> using int_const = std::integral_constant<int, N>;
 
@@ -84,28 +85,80 @@ template <int N, class Seen> struct idx_for {
         : std::tuple_size_v<Seen>;
 };
 
+// ---------- Match binder collection ----------
+//
+// First pass: collect every Var<N>/Satisfies<N,P> binder in
+// left-to-right first-occurrence order. SameId<M,N> is deliberately
+// not a binder; it is checked against this final set in the second
+// pass. This two-pass shape lets SameId refer to sibling binders that
+// appear later in the match tree.
+
+template <class M, class Seen> struct collect_match_seen { using type = Seen; };
+
+template <int N, class Seen>
+struct collect_match_seen<match::Var<N>, Seen> {
+    using type = typename idx_for<N, Seen>::new_seen;
+};
+
+template <int N, class P, class Seen>
+struct collect_match_seen<match::Satisfies<N, P>, Seen> {
+    using type = typename idx_for<N, Seen>::new_seen;
+};
+
+template <class Seen, class... Ps> struct collect_shape_seen;
+template <class Seen>
+struct collect_shape_seen<Seen> { using type = Seen; };
+template <class Seen, class P, class... Rest>
+struct collect_shape_seen<Seen, P, Rest...> {
+    using after_first = typename collect_match_seen<P, Seen>::type;
+    using type = typename collect_shape_seen<after_first, Rest...>::type;
+};
+
+template <class Op, class... Ps, class Seen>
+struct collect_match_seen<match::Shape<Op, Ps...>, Seen> {
+    using type = typename collect_shape_seen<Seen, Ps...>::type;
+};
+
 // ---------- Match renumbering ----------
 //
-// `renumber_match<M, Seen>` yields (new_M, new_seen). Walks M
-// left-to-right; leaf Var<N> / Satisfies<N, P> either reuses an
-// existing Seen position or appends.
+// `renumber_match<M, Seen>` yields the renamed match using the final
+// Seen tuple from `collect_match_seen`. It does not append new binders;
+// missing entries are bugs in the caller and fire static_asserts.
 
 template <class M, class Seen> struct renumber_match;
 
 // Leaf: Var<N>.
 template <int N, class Seen>
 struct renumber_match<match::Var<N>, Seen> {
-    using mapped   = idx_for<N, Seen>;
-    using type     = match::Var<mapped::value>;
-    using new_seen = typename mapped::new_seen;
+    static constexpr int mapped = pos_in<int_const<N>, Seen>::value;
+    static_assert(mapped >= 0, "Var<N> missing from collected match binder set");
+    using type     = match::Var<mapped>;
+    using new_seen = Seen;
 };
 
 // Leaf: Satisfies<N, P>.
 template <int N, class P, class Seen>
 struct renumber_match<match::Satisfies<N, P>, Seen> {
-    using mapped   = idx_for<N, Seen>;
-    using type     = match::Satisfies<mapped::value, P>;
-    using new_seen = typename mapped::new_seen;
+    static constexpr int mapped = pos_in<int_const<N>, Seen>::value;
+    static_assert(mapped >= 0, "Satisfies<N, P> missing from collected match binder set");
+    using type     = match::Satisfies<mapped, P>;
+    using new_seen = Seen;
+};
+
+template <int M, int N, class Seen>
+struct renumber_match<match::SameId<M, N>, Seen> {
+    static constexpr int mapped_m = pos_in<int_const<M>, Seen>::value;
+    static constexpr int mapped_n = pos_in<int_const<N>, Seen>::value;
+    static_assert(mapped_m >= 0 && mapped_n >= 0,
+                  "SameId<M, N> references an index with no sibling Var/Satisfies binder");
+    using type     = match::SameId<mapped_m, mapped_n>;
+    using new_seen = Seen;
+};
+
+template <class P, class Seen>
+struct renumber_match<match::Where<P>, Seen> {
+    using type     = match::Where<P>;
+    using new_seen = Seen;
 };
 
 // Leaf: Exactly<Seed>, RatLit<K, V>, AnyKind<K> — no Var.
@@ -135,7 +188,7 @@ struct renumber_shape_children<Seen> {
 template <class Seen, class P, class... Rest>
 struct renumber_shape_children<Seen, P, Rest...> {
     using first_r      = renumber_match<P, Seen>;
-    using rest_r       = renumber_shape_children<typename first_r::new_seen, Rest...>;
+    using rest_r       = renumber_shape_children<Seen, Rest...>;
     using types        = decltype(std::tuple_cat(
         std::declval<std::tuple<typename first_r::type>>(),
         std::declval<typename rest_r::types>()));
@@ -200,10 +253,11 @@ struct renumber_action<action::Normalize<E>, Seen> {
 template <class R> struct normalize_rule { using type = R; };
 template <class M, class A, class Me>
 struct normalize_rule<Rule<M, A, Me>> {
-    using match_r = renumber_match<M, std::tuple<>>;
+    using seen = typename collect_match_seen<M, std::tuple<>>::type;
+    using match_r = renumber_match<M, seen>;
     using type = Rule<
         typename match_r::type,
-        typename renumber_action<A, typename match_r::new_seen>::type,
+        typename renumber_action<A, seen>::type,
         Me>;
 };
 template <class R> using normalize_rule_t = typename normalize_rule<R>::type;

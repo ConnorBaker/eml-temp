@@ -12,9 +12,9 @@
 //! tail effect that wastes ~50% of GPU time on the last wave.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use cudarc::nvrtc::Ptx;
 
 use crate::bytecode;
+use crate::module_image::{SEARCH, load_kernel_module};
 use expr_dag::Base;
 
 /// Maximum hits per kernel launch.
@@ -107,20 +107,7 @@ pub fn gpu_search_rewrite_at_k(
 
     let stream = ctx.default_stream();
 
-    // Load PTX — honor KERNEL_PTX_SEARCH env var for rapid
-    // iteration (overrides the compile-time embedded PTX). Each
-    // launcher uses a launcher-specific env var so a stray export
-    // can't silently inject the wrong PTX into a different kernel.
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_SEARCH") {
-        let src = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read KERNEL_PTX_SEARCH={path}: {e}"))?;
-        Ptx::from_src(src)
-    } else {
-        Ptx::from_src(include_str!(concat!(env!("OUT_DIR"), "/kernel_search.ptx")))
-    };
-    let module = ctx
-        .load_module(ptx)
-        .map_err(|e| format!("Failed to load rewrite kernel PTX: {e}"))?;
+    let module = load_kernel_module(&ctx, &SEARCH)?;
     let func = module
         .load_function(kernel_name)
         .map_err(|e| format!("Rewrite kernel function '{kernel_name}' not found: {e}"))?;
@@ -193,18 +180,26 @@ pub fn gpu_search_rewrite_at_k(
     let total_overflows = overflow_host[0] as u64;
 
     if total_overflows > 0 {
-        eprintln!("  WARNING: {total_overflows} threads overflowed pool/intern tables at K={k}");
+        return Err(format!(
+            "{total_overflows} threads overflowed pool/intern tables at K={k}; \
+             rewrite search results would be incomplete"
+        ));
+    }
+    if count > MAX_HITS {
+        return Err(format!(
+            "hit buffer overflow at K={k}: kernel recorded {count} hits but host buffer holds \
+             only {MAX_HITS}; rewrite search results would be incomplete"
+        ));
     }
 
     let mut all_hits: Vec<(String, u32)> = Vec::new();
 
     if count > 0 {
-        let actual_count = count.min(MAX_HITS);
         let hit_ids_host = stream
             .memcpy_dtov(&d_hit_ids)
             .map_err(|e| format!("Failed to read hit IDs: {e}"))?;
 
-        for &global_id in &hit_ids_host[..actual_count] {
+        for &global_id in &hit_ids_host[..count] {
             let shape_rank = (global_id / assignments_per_shape) as u64;
             let assign_id = global_id % assignments_per_shape;
 
@@ -228,19 +223,6 @@ pub fn gpu_search_rewrite_at_k(
             eprintln!("  *** HIT (rewrite): K={k} {sexp}");
             all_hits.push((sexp, k));
         }
-
-        if count > MAX_HITS {
-            eprintln!(
-                "  WARNING: hit buffer overflow at K={k}: {count} hits, only {MAX_HITS} recorded"
-            );
-        }
-    }
-
-    if total_overflows > 0 {
-        eprintln!(
-            "  WARNING: {total_overflows} threads overflowed at K={k} \
-             (results may be incomplete for those threads)"
-        );
     }
 
     Ok(all_hits)

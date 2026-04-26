@@ -13,7 +13,7 @@
 #include "../../../syntax/tt/expr.cuh"
 #include "../../../syntax/tt/kinds.cuh"
 #include "../../../theory/tt/seeds.cuh"
-#include "../../../flat_pool_machine.cuh"  // OverflowReason
+#include "../overflow.cuh"
 #include "../pool_machine.cuh"
 
 namespace backend::gpu::tt {

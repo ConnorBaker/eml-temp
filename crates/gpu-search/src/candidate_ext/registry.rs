@@ -145,10 +145,10 @@ impl FpRegistry {
         let novel_path = self.novel_dir.join(format!("novel_k{layer_k}.run"));
         let new_registry_path = self.path.with_extension("run.new");
 
-        // Open the existing registry for streaming read. If it
-        // doesn't exist yet (first layer) we treat the registry
-        // iterator as empty.
-        let mut registry_reader: Option<BufReader<File>> = if self.path.exists() {
+        // Open the existing registry for streaming read. The entry count
+        // was validated when the registry opened; read exactly that many
+        // entries so truncation cannot silently drop known fingerprints.
+        let mut registry_reader: Option<BufReader<File>> = if self.entry_count > 0 {
             Some(BufReader::with_capacity(
                 4 * 1024 * 1024,
                 File::open(&self.path)?,
@@ -156,27 +156,15 @@ impl FpRegistry {
         } else {
             None
         };
+        let mut registry_remaining = self.entry_count;
 
         let mut novel_writer =
             BufWriter::with_capacity(4 * 1024 * 1024, File::create(&novel_path)?);
         let mut new_registry_writer =
             BufWriter::with_capacity(8 * 1024 * 1024, File::create(&new_registry_path)?);
 
-        // Helper: read the next registry u128, or None on EOF.
-        let read_registry_fp = |reader: &mut Option<BufReader<File>>| -> io::Result<Option<u128>> {
-            let Some(r) = reader else {
-                return Ok(None);
-            };
-            let mut buf = [0u8; REGISTRY_ENTRY_BYTES];
-            match r.read_exact(&mut buf) {
-                Ok(()) => Ok(Some(u128::from_le_bytes(buf))),
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-                Err(e) => Err(e),
-            }
-        };
-
         // Streaming 2-way merge.
-        let mut cur_registry = read_registry_fp(&mut registry_reader)?;
+        let mut cur_registry = read_registry_fp(&mut registry_reader, &mut registry_remaining)?;
         let mut cur_layer = layer_iter.next();
         let mut novel_count: u64 = 0;
         let mut new_registry_count: u64 = 0;
@@ -188,7 +176,8 @@ impl FpRegistry {
                         // Registry-only: pass through to new registry.
                         new_registry_writer.write_all(&r.to_le_bytes())?;
                         new_registry_count += 1;
-                        cur_registry = read_registry_fp(&mut registry_reader)?;
+                        cur_registry =
+                            read_registry_fp(&mut registry_reader, &mut registry_remaining)?;
                     } else if r > l.fp {
                         // Layer-only (novel): emit to both new registry
                         // AND the novel file.
@@ -201,7 +190,8 @@ impl FpRegistry {
                         // Tie: emit to new registry once, skip from novel.
                         new_registry_writer.write_all(&r.to_le_bytes())?;
                         new_registry_count += 1;
-                        cur_registry = read_registry_fp(&mut registry_reader)?;
+                        cur_registry =
+                            read_registry_fp(&mut registry_reader, &mut registry_remaining)?;
                         cur_layer = layer_iter.next();
                     }
                 }
@@ -209,7 +199,7 @@ impl FpRegistry {
                     // Drain the registry.
                     new_registry_writer.write_all(&r.to_le_bytes())?;
                     new_registry_count += 1;
-                    cur_registry = read_registry_fp(&mut registry_reader)?;
+                    cur_registry = read_registry_fp(&mut registry_reader, &mut registry_remaining)?;
                 }
                 (None, Some(l)) => {
                     new_registry_writer.write_all(&l.fp.to_le_bytes())?;
@@ -245,18 +235,33 @@ impl FpRegistry {
     /// small-K only; at K=19+ this will OOM by design. Used by the
     /// set-identity test to diff against the in-memory driver.
     pub fn read_all(&self) -> io::Result<Vec<u128>> {
-        let mut out = Vec::with_capacity(self.entry_count as usize);
+        let capacity = usize::try_from(self.entry_count).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "registry {:?} contains {} entries, exceeds usize::MAX",
+                    self.path, self.entry_count
+                ),
+            )
+        })?;
+        let mut out = Vec::with_capacity(capacity);
         if !self.path.exists() {
+            if self.entry_count > 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!(
+                        "registry {:?} is missing but entry_count is {}",
+                        self.path, self.entry_count
+                    ),
+                ));
+            }
             return Ok(out);
         }
         let mut r = BufReader::with_capacity(4 * 1024 * 1024, File::open(&self.path)?);
         let mut buf = [0u8; REGISTRY_ENTRY_BYTES];
-        loop {
-            match r.read_exact(&mut buf) {
-                Ok(()) => out.push(u128::from_le_bytes(buf)),
-                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-                Err(e) => return Err(e),
-            }
+        for _ in 0..self.entry_count {
+            r.read_exact(&mut buf)?;
+            out.push(u128::from_le_bytes(buf));
         }
         Ok(out)
     }
@@ -293,22 +298,43 @@ impl FpRegistry {
     }
 }
 
+fn read_registry_fp(
+    reader: &mut Option<BufReader<File>>,
+    remaining: &mut u64,
+) -> io::Result<Option<u128>> {
+    if *remaining == 0 {
+        return Ok(None);
+    }
+    let Some(r) = reader else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "registry has remaining entries but no file reader",
+        ));
+    };
+    let mut buf = [0u8; REGISTRY_ENTRY_BYTES];
+    r.read_exact(&mut buf)?;
+    *remaining -= 1;
+    Ok(Some(u128::from_le_bytes(buf)))
+}
+
 /// Read all entries from a `novel_k<K>.run` file into a Vec. Used
 /// by the driver's arena-build phase; tests use it to verify merge
 /// correctness.
 pub fn read_novel_file(path: &Path) -> io::Result<Vec<Entry>> {
     use super::btree::ENTRY_BYTES;
+    let count_u64 = novel_entry_count(path)?;
+    let count = usize::try_from(count_u64).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("novel file {path:?} contains {count_u64} entries, exceeds usize::MAX"),
+        )
+    })?;
     let mut r = BufReader::with_capacity(4 * 1024 * 1024, File::open(path)?);
-    let meta = std::fs::metadata(path)?;
-    let count = (meta.len() / ENTRY_BYTES as u64) as usize;
     let mut out = Vec::with_capacity(count);
     let mut buf = [0u8; ENTRY_BYTES];
     for _ in 0..count {
-        match r.read_exact(&mut buf) {
-            Ok(()) => out.push(Entry::unpack_le(&buf)),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(e),
-        }
+        r.read_exact(&mut buf)?;
+        out.push(Entry::unpack_le(&buf));
     }
     // Guarantee: the merge writes entries in sorted order. Keep an
     // assertion in debug for cheap insurance; release skips it.
@@ -334,9 +360,7 @@ pub struct NovelFileReader {
 
 impl NovelFileReader {
     pub fn open(path: &Path) -> io::Result<Self> {
-        use super::btree::ENTRY_BYTES;
-        let meta = std::fs::metadata(path)?;
-        let count = meta.len() / ENTRY_BYTES as u64;
+        let count = novel_entry_count(path)?;
         Ok(Self {
             reader: BufReader::with_capacity(4 * 1024 * 1024, File::open(path)?),
             remaining: count,
@@ -346,6 +370,18 @@ impl NovelFileReader {
     pub fn count(&self) -> u64 {
         self.remaining
     }
+}
+
+fn novel_entry_count(path: &Path) -> io::Result<u64> {
+    use super::btree::ENTRY_BYTES;
+    let len = std::fs::metadata(path)?.len();
+    if len % ENTRY_BYTES as u64 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("novel file {path:?} size {len} is not a multiple of {ENTRY_BYTES}"),
+        ));
+    }
+    Ok(len / ENTRY_BYTES as u64)
 }
 
 impl Iterator for NovelFileReader {
@@ -407,6 +443,21 @@ mod tests {
     }
 
     #[test]
+    fn read_all_errors_on_truncated_registry() {
+        let dir = scratch_dir("truncated_registry");
+        let path = dir.join("all_fps_sorted.run");
+        let mut reg = FpRegistry::open(&path, &dir).unwrap();
+        reg.write_initial(&[10u128, 20]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(REGISTRY_ENTRY_BYTES as u64 + 1).unwrap();
+
+        let err = reg.read_all().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn merge_layer_emits_novel_and_merges_registry() {
         let dir = scratch_dir("merge");
         let path = dir.join("all_fps_sorted.run");
@@ -453,6 +504,24 @@ mod tests {
 
         let novel_entries = read_novel_file(&novel_path).unwrap();
         assert_eq!(novel_entries.len(), 2);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn novel_file_size_must_be_entry_aligned() {
+        let dir = scratch_dir("bad_novel");
+        let path = dir.join("novel_bad.run");
+        std::fs::write(
+            &path,
+            vec![0u8; crate::candidate_ext::btree::ENTRY_BYTES - 1],
+        )
+        .unwrap();
+
+        let err = read_novel_file(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let err = NovelFileReader::open(&path).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
         std::fs::remove_dir_all(&dir).ok();
     }

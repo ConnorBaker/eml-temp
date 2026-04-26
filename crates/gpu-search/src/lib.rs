@@ -4,30 +4,36 @@
 //! anywhere. The kernel interns canonical forms into a per-thread
 //! node pool; two trees are "equal" iff the pool hash matches.
 //!
-//! # Four modes, three kernels
+//! # Workloads and kernel TUs
 //!
-//! This crate implements four distinct GPU workloads over a shared
-//! rewrite runtime. Each targets a different question:
+//! This crate implements several CUDA workloads plus one host audit path.
+//! Each targets a different question:
 //!
-//! | Mode         | Question                                            | Launcher             | Kernel PTX        | Kernel entry points                                                    |
+//! | Mode         | Question                                            | Launcher             | Kernel image      | Kernel entry points                                                    |
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
 //! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search`   | `search_kernel_rewrite_{unary,binary}_batched`                         |
 //! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot`    | `pilot_fingerprint_kernel_{unary,binary}_batched`                      |
 //! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` | `frontier_join_kernel_binary`                                          |
+//! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
 //!
 //! Search and pilot both enumerate `C_n × |leaves|^n` trees from a
 //! Catalan-unranked bytecode (`bytecode.rs`); frontier enumerates
-//! pair-joins between already-discovered forms; audit post-processes
-//! frontier output.
+//! pair-joins between already-discovered forms; scatter benchmarks
+//! radix partitioning for frontier output; audit post-processes frontier
+//! layers on the host.
 //!
-//! ## Why three kernels instead of one
+//! ## Why split kernel TUs
 //!
 //! The original crate had a single `kernel_rewrite.cu`. That TU now
-//! splits into three so (a) the 2 KiB-per-thread `Fp128 h[POOL_SIZE]`
-//! array in pilot/frontier doesn't inflate search's register
-//! pressure, and (b) each kernel's cold JIT cost is paid only when
-//! that kernel runs. See `build.rs` for the compile mapping.
+//! splits into separate CUDA translation units so (a) the 2
+//! KiB-per-thread `Fp128 h[POOL_SIZE]` array in pilot/frontier doesn't
+//! inflate search's register pressure, (b) scatter experiments don't
+//! pull in the rewrite runtime, and (c) each runtime mode loads only
+//! the CUBIN image it needs. The default CUDA build emits search,
+//! pilot, frontier, and scatter PTX for inspection plus exact-arch
+//! CUBIN for runtime; `--features scheme-a` adds the 64-bit frontier
+//! variant. See `build.rs` for the compile mapping.
 //!
 //! # File layout
 //!
@@ -40,12 +46,16 @@
 //! ├── launch_rewrite.rs              — search launcher (CPU)
 //! ├── launch_pilot.rs                — pilot launcher (CPU)
 //! ├── launch_frontier.rs             — frontier launcher + 128-bit FNV-1a CPU mirror
+//! ├── launch_scatter.rs              — radix-partitioning scatter launcher
 //! ├── equiv_audit.rs                 — egglog-based equivalence audit over frontier `R_k`
+//! ├── candidate_ext/                 — external-sort frontier driver (`candidate-ext`)
+//! ├── scheme_a/                      — 64-bit fingerprint frontier support (`scheme-a`)
 //! │
 //! ├── kernel_search.cu               — search entry points (nvcc translation unit)
 //! ├── kernel_pilot.cu                — pilot entry points (nvcc TU)
 //! ├── kernel_frontier_ep.cu          — frontier entry point (nvcc TU)
-//! │
+//! ├── kernel_scatter_ep.cu           — radix scatter entry points (nvcc TU)
+//! ├── kernel_scheme_a.cu             — optional Scheme A frontier entry point
 //! ├── kernel_pilot_fingerprint.cuh   — pool_subtree_hash + pilot impl template
 //! ├── kernel_frontier.cuh            — frontier impl template
 //! ├── rewrite_search_kernel.cuh      — search impl template (shared Basis/Runtime)
@@ -99,28 +109,33 @@ pub mod launch_frontier;
 mod launch_pilot;
 mod launch_rewrite;
 pub mod launch_scatter;
+mod module_image;
 pub mod rule_tracing;
 #[cfg(feature = "scheme-a")]
 pub mod scheme_a;
 
-/// PTX kernel entry-point names. One source of truth shared by
-/// every launcher (`launch_*.rs`) and every profiler / tester that
-/// needs to invoke `ncu --kernel-name` or `load_function` by name.
+/// CUDA kernel entry-point names. One source of truth shared by every
+/// launcher (`launch_*.rs`) and every profiler / tester that needs to
+/// invoke `ncu --kernel-name` or `load_function` by name.
 ///
 /// If a kernel is renamed in its `.cu` file, update the matching
 /// constant here and the compiler will surface every caller — no
-/// silent string-literal drift across the two Rust launchers + the
-/// `bench` subcommand + the `ptx_invariants` test.
+/// silent string-literal drift across launchers, profilers, and
+/// the `ptx_invariants` test.
 pub mod kernels {
     pub const SEARCH_UNARY: &str = "search_kernel_rewrite_unary_batched";
     pub const SEARCH_BINARY: &str = "search_kernel_rewrite_binary_batched";
     pub const PILOT_UNARY: &str = "pilot_fingerprint_kernel_unary_batched";
     pub const PILOT_BINARY: &str = "pilot_fingerprint_kernel_binary_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
+    pub const SCATTER_NAIVE: &str = "scatter_kernel_naive";
+    pub const SCATTER_WARP_AGGREGATED: &str = "scatter_kernel_warp_aggregated";
+    pub const SCATTER_COUNT_ONLY: &str = "scatter_kernel_count_only";
+    pub const SCATTER_SCATTER_OFFSETS: &str = "scatter_kernel_scatter_offsets";
     /// Scheme A 64-bit-fingerprint frontier kernel entry point. Only
     /// present when the `scheme-a` feature is active; the kernel is
     /// compiled from `src/kernel_scheme_a.cu` with `-DSCHEME_A` and
-    /// ships alongside the default 128-bit frontier PTX.
+    /// ships alongside the default 128-bit frontier image.
     #[cfg(feature = "scheme-a")]
     pub const FRONTIER_BINARY_SCHEME_A: &str = "frontier_join_kernel_binary_scheme_a";
 }

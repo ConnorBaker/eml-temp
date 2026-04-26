@@ -135,13 +135,36 @@ template <class K> struct predicate_egg<predicates::KindEquals<K>> {
              + " " + var + ")";
     }
 };
+
+inline std::string rat_expr_literal(int numerator, int denominator) {
+    std::string out = "(Rat (bigrat (bigint ";
+    out += std::to_string(numerator);
+    out += ") (bigint ";
+    out += std::to_string(denominator);
+    out += ")))";
+    return out;
+}
+
 // Parameterized: direct rational-literal equality — pattern-match
 // the Rat constructor against a concrete BigRat literal.
 template <int V> struct predicate_egg<predicates::RatEqualsLit<V>> {
     static constexpr bool has_branch = true;
     static std::string emit(const std::string& var) {
-        return std::string{"(= "} + var + " (Rat (bigrat (bigint "
-             + std::to_string(V) + ") (bigint 1))))";
+        return std::string{"(= "} + var + " " + rat_expr_literal(V, 1) + ")";
+    }
+};
+template <int M, int N> struct predicate_egg<predicates::RatEq<M, N>> {
+    static_assert(N != 0, "RatEq<M, N> requires N != 0");
+    static constexpr bool has_branch = true;
+    static std::string emit(const std::string& var) {
+        return std::string{"(= "} + var + " " + rat_expr_literal(M, N) + ")";
+    }
+};
+template <int M, int N> struct predicate_egg<predicates::RatLess<M, N>> {
+    static_assert(N != 0, "RatLess<M, N> requires N != 0");
+    static constexpr bool has_branch = true;
+    static std::string emit(const std::string& var) {
+        return std::string{"(< "} + var + " " + rat_expr_literal(M, N) + ")";
     }
 };
 // Compositional: `And<A, B>` faithful iff both sides faithful;
@@ -425,9 +448,7 @@ inline std::string seed_egg_literal() {
         int8_t num = n.rat();
         // Egglog's BigRat literals wrap numerator/denominator in
         // `(bigint N)` per the convention used by bases/reduce_common.egg.
-        return std::string{"(Rat (bigrat (bigint "}
-             + std::to_string(static_cast<int>(num))
-             + ") (bigint 1)))";
+        return rat_expr_literal(static_cast<int>(num), 1);
     } else {
         return std::string{"("} + std::string{K::egglog_name} + ")";
     }
@@ -484,10 +505,7 @@ inline MatchRender render_match_leaf(match::Exactly<Seed>) {
 }
 template <class K, int V>
 inline MatchRender render_match_leaf(match::RatLit<K, V>) {
-    return MatchRender{
-        std::string{"(Rat (bigrat (bigint "}
-            + std::to_string(V) + ") (bigint 1)))",
-        {}};
+    return MatchRender{rat_expr_literal(V, 1), {}};
 }
 template <int N, class P>
 inline MatchRender render_match_leaf(match::Satisfies<N, P>) {

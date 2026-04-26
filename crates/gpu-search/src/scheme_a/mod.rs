@@ -136,16 +136,14 @@ impl Default for SchemeAConfig {
     }
 }
 
-/// Kernel entry-point name for the Scheme A frontier kernel. One
-/// source of truth shared by the launcher and any test that loads
-/// the PTX directly. Matches the `extern "C" __global__` name in
-/// `src/kernel_scheme_a.cu`.
-pub const FRONTIER_BINARY_SCHEME_A: &str = "frontier_join_kernel_binary_scheme_a";
+/// Kernel entry-point name for the Scheme A frontier kernel.
+pub use crate::kernels::FRONTIER_BINARY_SCHEME_A;
 
 /// Scheme A PTX path, set by `build.rs` as the
-/// `GPU_SEARCH_KERNEL_SCHEME_A_PTX` rustc-env. Tests and the
-/// launcher read this to locate the compiled artifact without
-/// re-deriving `OUT_DIR` at test time.
+/// `GPU_SEARCH_KERNEL_SCHEME_A_PTX` rustc-env. Tests read this to
+/// locate the compiled text artifact without re-deriving `OUT_DIR` at
+/// test time; runtime launchers use the exact-arch CUBIN image by
+/// default.
 ///
 /// Returns `None` on the (impossible under this feature gate)
 /// case where the env var is missing — defensive, lets callers

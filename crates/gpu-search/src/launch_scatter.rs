@@ -1,5 +1,5 @@
 //! Scatter launcher for radix partitioning — Rust host for the three
-//! scatter kernels in `kernel_scatter_ep.cu`, plus the `validate_*`
+//! scatter strategies in `kernel_scatter_ep.cu`, plus the `validate_*`
 //! helpers used by experiment E5.
 //!
 //! ## Role
@@ -22,9 +22,9 @@
 //!    `scatter_kernel_scatter_offsets` writes into a dense output
 //!    buffer. Fewer atomics but two input passes.
 //!
-//! `ScatterStrategy::WarpAggregated` is the default (marked the
-//! "expected E2 winner" per §4). `Naive` and `CubHistogram` variants
-//! are also exposed for side-by-side benchmarking.
+//! `ScatterStrategy::CubHistogram` is the default per the measured §10
+//! E2 result. `Naive` and `WarpAggregated` variants are also exposed for
+//! side-by-side benchmarking.
 //!
 //! ## Output layout
 //!
@@ -58,19 +58,19 @@
 //! harness in `tests/bench_scatter.rs`.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use cudarc::nvrtc::Ptx;
+
+use crate::module_image::{SCATTER, load_kernel_module};
 
 /// Partition count committed by the radix doc. Kept in lockstep with
 /// the `#define NUM_PARTITIONS 256` in `kernel_scatter_ep.cu`.
 pub const NUM_PARTITIONS: usize = 256;
 
-/// Kernel entry-point names. One source of truth shared by every
-/// launcher invocation that needs `load_function` by name.
+/// Kernel entry-point names. Re-exported from the crate-level source of
+/// truth so older callers of `launch_scatter::kernels::*` keep compiling.
 pub mod kernels {
-    pub const SCATTER_NAIVE: &str = "scatter_kernel_naive";
-    pub const SCATTER_WARP_AGGREGATED: &str = "scatter_kernel_warp_aggregated";
-    pub const SCATTER_COUNT_ONLY: &str = "scatter_kernel_count_only";
-    pub const SCATTER_SCATTER_OFFSETS: &str = "scatter_kernel_scatter_offsets";
+    pub use crate::kernels::{
+        SCATTER_COUNT_ONLY, SCATTER_NAIVE, SCATTER_SCATTER_OFFSETS, SCATTER_WARP_AGGREGATED,
+    };
 }
 
 /// Partition key: top 8 bits of `fp_hi`. CPU mirror of the kernel's
@@ -82,9 +82,9 @@ pub fn partition_of_fp(fp: u128) -> u8 {
     ((fp >> 120) & 0xff) as u8
 }
 
-/// One of three scatter-kernel implementations. The default
-/// ([`ScatterStrategy::WarpAggregated`]) is the expected E2 winner per
-/// `docs/research/radix_partitioning.md` §4. Benchmarks in
+/// One of three scatter strategies. The default
+/// ([`ScatterStrategy::CubHistogram`]) follows the measured E2 result in
+/// `docs/research/radix_partitioning.md` §10. Benchmarks in
 /// `tests/bench_scatter.rs` compare all three on identical input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScatterStrategy {
@@ -173,20 +173,7 @@ pub fn scatter(
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
     let stream = ctx.default_stream();
 
-    // Launcher-specific PTX override.
-    let ptx = if let Ok(path) = std::env::var("KERNEL_PTX_SCATTER") {
-        let src = std::fs::read_to_string(&path)
-            .map_err(|e| format!("Failed to read KERNEL_PTX_SCATTER={path}: {e}"))?;
-        Ptx::from_src(src)
-    } else {
-        Ptx::from_src(include_str!(concat!(
-            env!("OUT_DIR"),
-            "/kernel_scatter.ptx"
-        )))
-    };
-    let module = ctx
-        .load_module(ptx)
-        .map_err(|e| format!("PTX load failed: {e}"))?;
+    let module = load_kernel_module(&ctx, &SCATTER)?;
 
     // Upload inputs once; every strategy consumes the same three.
     let d_fp_lo_in = stream

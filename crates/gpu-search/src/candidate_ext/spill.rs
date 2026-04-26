@@ -11,7 +11,7 @@
 //!   Offset  Size  Field
 //!   0       4     magic = b"ESP0" (early-aggregation spill, v0)
 //!   4       8     entry_count (u64, little-endian)
-//!   12      ...   entry_count × 24 bytes of Entry records (little-endian)
+//!   12      ...   entry_count × 32 bytes of Entry records (little-endian)
 //! ```
 //!
 //! Entries are sorted by `fp` ascending and are guaranteed unique
@@ -26,7 +26,7 @@
 //! [`SpillRun`] opens a file and holds a [`std::fs::File`] handle;
 //! iteration is via a buffered reader, so the entire run does not
 //! need to be resident in RAM. At K=17 a single spill run is at most
-//! ~2.4 GB (100M entries × 24 B); at K=19 a single run is capped by
+//! ~3.2 GB (100M entries × 32 B); at K=19 a single run is capped by
 //! the B-tree budget (~8 GB default).
 //!
 //! # Cleanup
@@ -56,7 +56,7 @@ pub const SPILL_MAGIC: [u8; 4] = *b"ESP0";
 pub const SPILL_HEADER_BYTES: usize = 4 + 8;
 
 /// Default B-tree RAM budget before spilling: 8 GB. At K=17 a full
-/// layer's candidates total ~100M × 24 B = ~2.4 GB, so the in-memory
+/// layer's candidates total ~100M × 32 B = ~3.2 GB, so the in-memory
 /// tree easily holds the whole layer without spilling. At K=19 with
 /// ~10⁹ candidates the budget triggers multiple spills per layer,
 /// which is the design's intent. Callers can override via
@@ -93,6 +93,30 @@ impl SpillRun {
         let mut count_bytes = [0u8; 8];
         file.read_exact(&mut count_bytes)?;
         let entry_count = u64::from_le_bytes(count_bytes);
+        let expected_len = entry_count
+            .checked_mul(ENTRY_BYTES as u64)
+            .and_then(|body| body.checked_add(SPILL_HEADER_BYTES as u64))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "spill run {:?}: header entry count {entry_count} overflows u64",
+                        path
+                    ),
+                )
+            })?;
+        let actual_len = file.metadata()?.len();
+        if actual_len != expected_len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "spill run {:?}: file size {actual_len} does not match header count \
+                     {entry_count} × {ENTRY_BYTES} bytes plus {SPILL_HEADER_BYTES}-byte header \
+                     ({expected_len})",
+                    path
+                ),
+            ));
+        }
         Ok(Self {
             path,
             entry_count,
@@ -237,11 +261,26 @@ mod tests {
     }
 
     #[test]
+    fn header_count_must_match_file_size() {
+        let dir = scratch_dir();
+        let path = spill_file_path(&dir, 17, 0);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&SPILL_MAGIC);
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; ENTRY_BYTES - 1]);
+        std::fs::write(&path, bytes).unwrap();
+        let err = SpillRun::open(&path).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
     fn iter_returns_all_entries_in_sorted_order() {
         let dir = scratch_dir();
         let mut tree = EarlyAggBtree::new(1 << 20);
         for i in (0..100).rev() {
-            tree.insert_entries(std::iter::once(Entry::new(i as u128 * 7, 0, i as u32, 0)));
+            tree.insert_entries(std::iter::once(Entry::new(i as u128 * 7, 0, i as u64, 0)));
         }
         let path = spill_file_path(&dir, 17, 0);
         {

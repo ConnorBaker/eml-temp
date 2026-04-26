@@ -62,12 +62,12 @@ different question and invoking a different CUDA kernel. They share
 a common runtime (pool machine + rewrite framework); the kernels
 differ only in what they emit.
 
-| Subcommand    | Question answered                                          | Kernel PTX                           | Notes |
+| Subcommand    | Question answered                                          | Kernel image                         | Notes |
 |---------------|------------------------------------------------------------|--------------------------------------|-------|
-| `search`      | For each K, list trees evaluating to target                | `kernel_search.ptx`                  | Catalan×assignments grid, baseline |
-| `pilot`       | Cardinality `|R(K)|` of distinct canonical forms           | `kernel_pilot.ptx`                   | Per-thread 128-bit FNV-1a, host dedup |
-| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | `kernel_frontier.ptx`              | Layer-by-layer pair-join DP |
-| `equiv-audit` | Which frontier forms would egglog merge?                   | `kernel_frontier.ptx` then host egglog | Lower-bounds the kernel's theory incompleteness |
+| `search`      | For each K, list trees evaluating to target                | `kernel_search.cubin`                | Catalan×assignments grid, baseline |
+| `pilot`       | Cardinality `|R(K)|` of distinct canonical forms           | `kernel_pilot.cubin`                 | Per-thread 128-bit FNV-1a, host dedup |
+| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | `kernel_frontier.cubin`            | Layer-by-layer pair-join DP |
+| `equiv-audit` | Which frontier forms would egglog merge?                   | `kernel_frontier.cubin` then host egglog | Lower-bounds the kernel's theory incompleteness |
 
 Kernel source files live in `crates/gpu-search/src/`; launchers are
 `launch_{rewrite,pilot,frontier}.rs` + the host-side `equiv_audit.rs`.
@@ -93,15 +93,19 @@ visibility table, and a fingerprint-contract summary.
   rewrite theory. OOM-prone: layers exceeding `--max-audit-size`
   (default 10k) are skipped and reported.
 
-### Kernel PTX overrides
+### Kernel image overrides
 
-Each launcher honours a launcher-specific `KERNEL_PTX_*` env var for
-rapid iteration without a full cargo rebuild. This includes the
-experimental scatter launcher in `launch_scatter.rs`:
+`build.rs` emits both PTX and exact-arch CUBIN for every kernel. Runtime
+launchers load the embedded CUBIN by default so normal runs do not pay
+CUDA driver's PTX JIT cost. Each launcher also honours a
+launcher-specific `KERNEL_CUBIN_*` env var for testing an assembled
+image, and a `KERNEL_PTX_*` env var for rapid source-level debugging:
 
 ```bash
-export KERNEL_PTX_SEARCH=/tmp/my_search.ptx
-# or KERNEL_PTX_PILOT, KERNEL_PTX_FRONTIER, KERNEL_PTX_SCATTER
+export KERNEL_CUBIN_SEARCH=/tmp/my_search.cubin
+# or KERNEL_CUBIN_PILOT, KERNEL_CUBIN_FRONTIER, KERNEL_CUBIN_SCATTER
+
+export KERNEL_PTX_SEARCH=/tmp/my_search.ptx  # debug-only: driver JITs PTX
 ```
 
 Compile a single kernel manually:
@@ -111,11 +115,13 @@ cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
     -o /tmp/my_search.ptx src/kernel_search.cu
+ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
+    -o /tmp/my_search.cubin /tmp/my_search.ptx
 ```
 
-Integration tests read PTX paths via build-script env vars
-(`GPU_SEARCH_KERNEL_{SEARCH,PILOT,FRONTIER,SCATTER}_PTX`); those
-point at the compiled artifacts for this build's feature set.
+Integration tests read PTX/CUBIN paths via build-script env vars
+(`GPU_SEARCH_KERNEL_{SEARCH,PILOT,FRONTIER,SCATTER}_{PTX,CUBIN}`);
+those point at the compiled artifacts for this build's feature set.
 
 ## Survey regeneration
 
@@ -201,13 +207,14 @@ target/release/tree-search bench mul --max-k 17 --runs 3 --baseline /tmp/baselin
 # Wall-clock only (skip ncu profiling)
 target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
 
-# Quick CUDA-only compile check (no cargo rebuild, ~11s)
-# Kernels are split across four source files — check each one
-# as needed:
+# Quick CUDA-only compile + assemble check (no cargo rebuild, ~11s)
+# Kernels are split across four source files — check each one as needed:
 cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
     -o /tmp/test_kernel_search.ptx src/kernel_search.cu
+ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
+    -o /tmp/test_kernel_search.cubin /tmp/test_kernel_search.ptx
 # likewise src/kernel_pilot.cu, src/kernel_frontier_ep.cu,
 # and src/kernel_scatter_ep.cu
 ```
@@ -229,7 +236,7 @@ frontier kernel and the Scheme A 64-bit variant, then classifies
 the outcome (A/B/C/D/E per `docs/research/smaller_fingerprints.md`
 §7 Exp 3). Requires the `scheme-a` feature everywhere in the build
 chain because the Scheme A frontier kernel (`frontier_join_kernel_binary_scheme_a`)
-only exists in `--features scheme-a` PTX.
+only exists in `--features scheme-a` kernel images.
 
 ```bash
 # 1. Collect the 128-bit baseline — default features (no scheme-a).

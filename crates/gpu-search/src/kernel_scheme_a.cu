@@ -16,6 +16,7 @@
  */
 
 #include "eml_search_basis.cuh"
+#include "kernel_frontier.cuh"           // classify_form + FORM_CLASS_* constants
 #include "kernel_pilot_fingerprint.cuh"  // pool_subtree_hash_fp64 + FNV constants
 #include "rewrite_kernel_config.cuh"
 #include "syntax/eml/expr.cuh"
@@ -40,6 +41,7 @@ extern "C" __global__ void frontier_join_kernel_binary_scheme_a(
     uint32_t       num_b,
     uint64_t*      fingerprints_out,
     uint8_t*       valid_out,
+    uint8_t*       form_class_out,
     uint32_t*      overflow_count
 ) {
     using Basis   = EmlSearchBasis;
@@ -106,21 +108,27 @@ extern "C" __global__ void frontier_join_kernel_binary_scheme_a(
         atomicAdd(overflow_count, 1);
         fingerprints_out[tid] = 0;
         valid_out[tid] = 0;
+        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
         return;
     }
     if (Runtime::is_undef(stack[0])) {
         fingerprints_out[tid] = 0;
         valid_out[tid] = 0;
+        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
         return;
     }
 
     fingerprints_out[tid] =
         backend::gpu::pool_subtree_hash_fp64(state.pool, state.pool_size, stack[0]);
     valid_out[tid] = 1;
+    if (form_class_out) {
+        form_class_out[tid] = classify_form<typename Basis::tag>(&state, stack[0]);
+    }
     return;
 
 degenerate:
     if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
     fingerprints_out[tid] = 0;
     valid_out[tid] = 0;
+    if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
 }
