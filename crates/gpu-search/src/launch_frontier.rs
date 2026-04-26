@@ -2383,7 +2383,10 @@ mod scheme_a_impl {
             }
 
             let dedup_start = std::time::Instant::now();
-            candidates.par_sort_by_key(|c| c.fp);
+            candidates.par_sort_unstable_by(|a, b| {
+                a.fp.cmp(&b.fp)
+                    .then_with(|| candidate_input_order(a.meta).cmp(&candidate_input_order(b.meta)))
+            });
             // Within-layer dedup: keep one representative per fp64.
             // When two candidates share a fp64 we rerun the
             // canonical-pool recheck (same function as the
