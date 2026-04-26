@@ -119,7 +119,8 @@ extern "C" __global__ void frontier_join_kernel_binary_scheme_a(
     }
 
     fingerprints_out[tid] =
-        backend::gpu::pool_subtree_hash_fp64(state.pool, state.pool_size, stack[0]);
+        backend::gpu::pool_subtree_hash_fp64<typename Basis::tag>(
+            state.pool, state.pool_size, stack[0]);
     valid_out[tid] = 1;
     if (form_class_out) {
         form_class_out[tid] = classify_form<typename Basis::tag>(&state, stack[0]);

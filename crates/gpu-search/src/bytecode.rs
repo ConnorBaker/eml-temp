@@ -235,6 +235,23 @@ pub fn compile_all_shapes(arity: usize, num_leaves: u32, fc: &[u64]) -> Vec<Vec<
         .collect()
 }
 
+/// Compile every shape and pack the fixed-width bytecodes
+/// contiguously for direct GPU upload.
+///
+/// Returns `(num_instrs, packed)`, where shape `rank` starts at
+/// `rank * num_instrs`. This avoids building a `Vec<Vec<u8>>` in
+/// callers that never need to inspect individual shape programs.
+pub fn compile_all_shapes_packed(arity: usize, num_leaves: u32, fc: &[u64]) -> (u32, Vec<u8>) {
+    let n = num_internal(arity, num_leaves);
+    let num_shapes = fc_saturating(fc, n);
+    let num_instrs = (arity * n + 1) as u32;
+    let mut packed = Vec::with_capacity(num_shapes as usize * num_instrs as usize);
+    for rank in 0..num_shapes {
+        packed.extend(compile_shape(arity, num_leaves, rank, fc));
+    }
+    (num_instrs, packed)
+}
+
 /// Legacy binary-only shape compile (kept for callers that pass
 /// ordinary Catalan tables directly). Equivalent to
 /// `compile_shape(2, num_leaves, shape_rank, catalan)`.
@@ -474,6 +491,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn packed_shape_bytecodes_match_flattened_shape_list() {
+        let fc = fuss_catalan_table(3, 3);
+        let num_leaves = 5;
+        let all = compile_all_shapes(3, num_leaves, &fc);
+        let (num_instrs, packed) = compile_all_shapes_packed(3, num_leaves, &fc);
+        assert_eq!(num_instrs, all[0].len() as u32);
+        let flattened: Vec<u8> = all.into_iter().flatten().collect();
+        assert_eq!(packed, flattened);
     }
 
     /// Exhaustive comparison: bytecode f64 eval matches ExprDag eval for all

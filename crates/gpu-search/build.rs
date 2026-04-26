@@ -248,7 +248,7 @@ fn main() {
     write_generated_kernel_config(&out_dir, max_hits_value, max_leaves);
     println!("cargo:rerun-if-changed=src/rewrite_kernel_config.cuh");
 
-    // Five separate kernel source files → five separate PTX artifacts
+    // Separate kernel source files → separate PTX artifacts
     // plus exact-arch CUBIN images. PTX stays available for text
     // invariants and source inspection; runtime launchers load CUBIN
     // by default to avoid first-use driver JIT.
@@ -258,7 +258,7 @@ fn main() {
     // Kept separate from the frontier TU so it can compile without
     // dragging in the frontier kernel's template instantiations.
     //
-    // `scheme-a` feature adds a conditional sixth: a 64-bit fingerprint
+    // `scheme-a` feature adds a conditional extra: a 64-bit fingerprint
     // variant of the frontier kernel (see
     // `docs/research/smaller_fingerprints.md` §2A). Compiled with
     // `-DSCHEME_A` so `kernel_pilot_fingerprint.cuh` exposes its
@@ -283,6 +283,13 @@ fn main() {
             ptx_name: "kernel_pilot.ptx",
             cubin_name: "kernel_pilot.cubin",
             env_suffix: "PILOT",
+            scheme_a: false,
+        },
+        KernelBuildSpec {
+            src: "src/kernel_tt_pilot.cu",
+            ptx_name: "kernel_tt_pilot.ptx",
+            cubin_name: "kernel_tt_pilot.cubin",
+            env_suffix: "TT_PILOT",
             scheme_a: false,
         },
         KernelBuildSpec {

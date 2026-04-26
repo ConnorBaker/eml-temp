@@ -193,7 +193,8 @@ __device__ void frontier_join_kernel_impl(
 
     {
         backend::gpu::Fp128 fp =
-            backend::gpu::pool_subtree_hash(state.pool, state.pool_size, stack[0]);
+            backend::gpu::pool_subtree_hash<typename Basis::tag>(
+                state.pool, state.pool_size, stack[0]);
         fingerprints_lo_out[tid] = fp.lo;
         fingerprints_hi_out[tid] = fp.hi;
         valid_out[tid] = 1;

@@ -1,5 +1,5 @@
 //! Pilot launcher: estimates |R(K)| — the count of distinct canonical
-//! forms reachable by trees of leaf count (K+1)/2 under the current
+//! forms reachable by trees at total node count K under the current
 //! canonicalization theory.
 //!
 //! Launches `pilot_fingerprint_kernel_*_batched`, copies all per-thread
@@ -19,12 +19,14 @@ use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use rustc_hash::FxHashSet;
 
 use crate::bytecode;
-use crate::module_image::{PILOT, load_kernel_module};
+use crate::launch_common::{ensure_num_leaves_supported, k_to_internal_and_leaves};
+use crate::module_image::{PILOT, TT_PILOT, load_kernel_module};
 use expr_dag::Base;
 
 /// Result of a single pilot run.
 pub struct PilotResult {
-    /// K value (odd; = 2 * num_leaves - 1).
+    /// Total tree node count. For arity `m`, valid values satisfy
+    /// `K = m * num_internal + 1`.
     pub k: u32,
     /// Total candidate trees enumerated (shapes × assignments).
     pub total_trees: u64,
@@ -57,22 +59,47 @@ pub struct RawPilotResult {
     pub overflow_count: u64,
 }
 
-/// Run the pilot kernel at a single K. Returns |R(K)| and diagnostics.
-pub fn gpu_pilot_at_k(
+struct PilotLaunchPlan {
+    arity: usize,
+    num_leaves: u32,
+    num_shapes: u32,
+    assignments_per_shape: u64,
+    total_trees: u64,
+    module_spec: &'static crate::module_image::KernelModuleSpec,
+    kernel_name: &'static str,
+}
+
+fn pilot_kernel_for(
+    base: &dyn Base,
+    is_binary: bool,
+) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
+    match (base.name(), is_binary) {
+        ("eml", false) => Ok((&PILOT, crate::kernels::PILOT_UNARY)),
+        ("eml", true) => Ok((&PILOT, crate::kernels::PILOT_BINARY)),
+        ("tt", false) => Ok((&TT_PILOT, crate::kernels::TT_PILOT_UNARY)),
+        ("tt", true) => Ok((&TT_PILOT, crate::kernels::TT_PILOT_BINARY)),
+        (name, _) => Err(format!(
+            "pilot kernel has no image for base '{name}'. Supported GPU bases: eml, tt."
+        )),
+    }
+}
+
+fn plan_pilot_launch(
     k: u32,
     base: &dyn Base,
     is_binary: bool,
-    catalan: &[u64],
-) -> Result<PilotResult, String> {
-    if base.name() != "eml" {
-        return Err(format!(
-            "pilot kernel currently supports only base 'eml'; got '{}'",
+    shape_counts: &[u64],
+) -> Result<PilotLaunchPlan, String> {
+    let arity = base.arity();
+    let (num_internal, num_leaves) = k_to_internal_and_leaves(k, arity)?;
+    ensure_num_leaves_supported("pilot", base.name(), k, num_leaves)?;
+
+    let num_shapes_u64 = *shape_counts.get(num_internal).ok_or_else(|| {
+        format!(
+            "shape-count table too short for base '{}' at K={k}: need index {num_internal}",
             base.name()
-        ));
-    }
-    let num_leaves = (k + 1) / 2;
-    let n = num_leaves as usize;
-    let num_shapes_u64 = catalan[n - 1];
+        )
+    })?;
     if num_shapes_u64 > u32::MAX as u64 {
         return Err(format!(
             "Number of shapes ({num_shapes_u64}) exceeds u32::MAX at K={k}."
@@ -86,40 +113,59 @@ pub fn gpu_pilot_at_k(
         base.unary_leaves()
     };
     let num_types = leaves.len() as u64;
-    let assignments_per_shape = num_types.pow(num_leaves);
-
+    let assignments_per_shape = num_types
+        .checked_pow(num_leaves)
+        .ok_or_else(|| format!("assignments_per_shape overflows u64 at K={k}"))?;
     let total_trees = (num_shapes as u64)
         .checked_mul(assignments_per_shape)
         .ok_or_else(|| format!("total thread count overflows u64 at K={k}"))?;
+    let (module_spec, kernel_name) = pilot_kernel_for(base, is_binary)?;
+
+    Ok(PilotLaunchPlan {
+        arity,
+        num_leaves,
+        num_shapes,
+        assignments_per_shape,
+        total_trees,
+        module_spec,
+        kernel_name,
+    })
+}
+
+fn packed_shape_bytecodes(plan: &PilotLaunchPlan, shape_counts: &[u64]) -> (u32, Vec<u8>) {
+    bytecode::compile_all_shapes_packed(plan.arity, plan.num_leaves, shape_counts)
+}
+
+/// Run the pilot kernel at a single K. Returns |R(K)| and diagnostics.
+pub fn gpu_pilot_at_k(
+    k: u32,
+    base: &dyn Base,
+    is_binary: bool,
+    shape_counts: &[u64],
+) -> Result<PilotResult, String> {
+    let plan = plan_pilot_launch(k, base, is_binary, shape_counts)?;
 
     // Guard against a silly run that would OOM the host. At u64 per
     // thread, 2e9 threads = 16 GB — stop before that; the user can
     // raise the cap if they really want K≥21 pilots.
     const MAX_PILOT_TREES: u64 = 2_000_000_000;
-    if total_trees > MAX_PILOT_TREES {
+    if plan.total_trees > MAX_PILOT_TREES {
         return Err(format!(
-            "K={k} has {total_trees} candidate trees; exceeds pilot cap \
-             MAX_PILOT_TREES={MAX_PILOT_TREES}. Raise if you have the RAM."
+            "K={k} has {} candidate trees; exceeds pilot cap \
+             MAX_PILOT_TREES={MAX_PILOT_TREES}. Raise if you have the RAM.",
+            plan.total_trees
         ));
     }
 
-    let kernel_name = if is_binary {
-        crate::kernels::PILOT_BINARY
-    } else {
-        crate::kernels::PILOT_UNARY
-    };
-
     eprintln!(
-        "  pilot K={k}: {num_shapes} shapes × {assignments_per_shape} assignments \
-         = {total_trees} candidate trees"
+        "  pilot base={} K={k}: {} shapes × {} assignments = {} candidate trees",
+        base.name(),
+        plan.num_shapes,
+        plan.assignments_per_shape,
+        plan.total_trees
     );
 
-    let all_bytecodes = bytecode::compile_all_shapes(base.arity(), num_leaves, catalan);
-    let num_instrs = all_bytecodes.first().map_or(0, |bc| bc.len()) as u32;
-    let packed_bytecodes: Vec<u8> = all_bytecodes
-        .iter()
-        .flat_map(|bc| bc.iter().copied())
-        .collect();
+    let (num_instrs, packed_bytecodes) = packed_shape_bytecodes(&plan, shape_counts);
 
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
 
@@ -133,30 +179,30 @@ pub fn gpu_pilot_at_k(
 
     let stream = ctx.default_stream();
 
-    let module = load_kernel_module(&ctx, &PILOT)?;
+    let module = load_kernel_module(&ctx, plan.module_spec)?;
     let func = module
-        .load_function(kernel_name)
-        .map_err(|e| format!("kernel '{kernel_name}' not found: {e}"))?;
+        .load_function(plan.kernel_name)
+        .map_err(|e| format!("kernel '{}' not found: {e}", plan.kernel_name))?;
 
     let d_bytecodes = stream
         .memcpy_stod(&packed_bytecodes)
         .map_err(|e| format!("bytecode upload failed: {e}"))?;
 
     let mut d_fp_lo: CudaSlice<u64> = stream
-        .alloc_zeros(total_trees as usize)
+        .alloc_zeros(plan.total_trees as usize)
         .map_err(|e| format!("fp_lo buffer alloc failed: {e}"))?;
     let mut d_fp_hi: CudaSlice<u64> = stream
-        .alloc_zeros(total_trees as usize)
+        .alloc_zeros(plan.total_trees as usize)
         .map_err(|e| format!("fp_hi buffer alloc failed: {e}"))?;
     let mut d_valid: CudaSlice<u8> = stream
-        .alloc_zeros(total_trees as usize)
+        .alloc_zeros(plan.total_trees as usize)
         .map_err(|e| format!("valid buffer alloc failed: {e}"))?;
     let mut d_overflow: CudaSlice<u32> = stream
         .alloc_zeros(1)
         .map_err(|e| format!("overflow counter alloc failed: {e}"))?;
 
     let block_size = 256u32;
-    let grid = (total_trees + block_size as u64 - 1) / block_size as u64;
+    let grid = (plan.total_trees + block_size as u64 - 1) / block_size as u64;
     if grid > u32::MAX as u64 {
         return Err(format!("grid size {grid} > u32::MAX at K={k}"));
     }
@@ -171,9 +217,9 @@ pub fn gpu_pilot_at_k(
             .launch_builder(&func)
             .arg(&d_bytecodes)
             .arg(&num_instrs)
-            .arg(&(num_leaves as u32))
-            .arg(&num_shapes)
-            .arg(&assignments_per_shape)
+            .arg(&plan.num_leaves)
+            .arg(&plan.num_shapes)
+            .arg(&plan.assignments_per_shape)
             .arg(&mut d_fp_lo)
             .arg(&mut d_fp_hi)
             .arg(&mut d_valid)
@@ -227,7 +273,7 @@ pub fn gpu_pilot_at_k(
 
     Ok(PilotResult {
         k,
-        total_trees,
+        total_trees: plan.total_trees,
         unique_forms: unique.len() as u64,
         undef_count: undef_only,
         overflow_count,
@@ -244,54 +290,20 @@ pub fn gpu_pilot_raw(
     k: u32,
     base: &dyn Base,
     is_binary: bool,
-    catalan: &[u64],
+    shape_counts: &[u64],
 ) -> Result<RawPilotResult, String> {
-    if base.name() != "eml" {
-        return Err(format!(
-            "raw pilot kernel currently supports only base 'eml'; got '{}'",
-            base.name()
-        ));
-    }
-    let num_leaves = (k + 1) / 2;
-    let n = num_leaves as usize;
-    let num_shapes_u64 = catalan[n - 1];
-    if num_shapes_u64 > u32::MAX as u64 {
-        return Err(format!(
-            "Number of shapes ({num_shapes_u64}) exceeds u32::MAX at K={k}."
-        ));
-    }
-    let num_shapes = num_shapes_u64 as u32;
-    let leaves = if is_binary {
-        base.leaves()
-    } else {
-        base.unary_leaves()
-    };
-    let num_types = leaves.len() as u64;
-    let assignments_per_shape = num_types.pow(num_leaves);
-    let total_trees = (num_shapes as u64)
-        .checked_mul(assignments_per_shape)
-        .ok_or_else(|| format!("total thread count overflows u64 at K={k}"))?;
+    let plan = plan_pilot_launch(k, base, is_binary, shape_counts)?;
 
     // Size guard — raw mode is for tests only; don't accept large K.
-    if total_trees > 1_000_000 {
+    if plan.total_trees > 1_000_000 {
         return Err(format!(
-            "gpu_pilot_raw: {total_trees} trees exceeds 1M cap — \
-             use gpu_pilot_at_k for aggregate results at larger K."
+            "gpu_pilot_raw: {} trees exceeds 1M cap — use gpu_pilot_at_k \
+             for aggregate results at larger K.",
+            plan.total_trees
         ));
     }
 
-    let kernel_name = if is_binary {
-        crate::kernels::PILOT_BINARY
-    } else {
-        crate::kernels::PILOT_UNARY
-    };
-
-    let all_bytecodes = bytecode::compile_all_shapes(base.arity(), num_leaves, catalan);
-    let num_instrs = all_bytecodes.first().map_or(0, |bc| bc.len()) as u32;
-    let packed_bytecodes: Vec<u8> = all_bytecodes
-        .iter()
-        .flat_map(|bc| bc.iter().copied())
-        .collect();
+    let (num_instrs, packed_bytecodes) = packed_shape_bytecodes(&plan, shape_counts);
 
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
     unsafe {
@@ -299,29 +311,29 @@ pub fn gpu_pilot_raw(
         let _ = cuCtxSetLimit(CU_LIMIT_STACK_SIZE, 1536);
     }
     let stream = ctx.default_stream();
-    let module = load_kernel_module(&ctx, &PILOT)?;
+    let module = load_kernel_module(&ctx, plan.module_spec)?;
     let func = module
-        .load_function(kernel_name)
-        .map_err(|e| format!("kernel '{kernel_name}' not found: {e}"))?;
+        .load_function(plan.kernel_name)
+        .map_err(|e| format!("kernel '{}' not found: {e}", plan.kernel_name))?;
 
     let d_bytecodes = stream
         .memcpy_stod(&packed_bytecodes)
         .map_err(|e| format!("bytecode upload: {e}"))?;
     let mut d_fp_lo: CudaSlice<u64> = stream
-        .alloc_zeros(total_trees as usize)
+        .alloc_zeros(plan.total_trees as usize)
         .map_err(|e| format!("fp_lo alloc: {e}"))?;
     let mut d_fp_hi: CudaSlice<u64> = stream
-        .alloc_zeros(total_trees as usize)
+        .alloc_zeros(plan.total_trees as usize)
         .map_err(|e| format!("fp_hi alloc: {e}"))?;
     let mut d_valid: CudaSlice<u8> = stream
-        .alloc_zeros(total_trees as usize)
+        .alloc_zeros(plan.total_trees as usize)
         .map_err(|e| format!("valid alloc: {e}"))?;
     let mut d_overflow: CudaSlice<u32> = stream
         .alloc_zeros(1)
         .map_err(|e| format!("overflow alloc: {e}"))?;
 
     let block_size = 256u32;
-    let grid = (total_trees + block_size as u64 - 1) / block_size as u64;
+    let grid = (plan.total_trees + block_size as u64 - 1) / block_size as u64;
     let cfg = LaunchConfig {
         grid_dim: (grid as u32, 1, 1),
         block_dim: (block_size, 1, 1),
@@ -332,9 +344,9 @@ pub fn gpu_pilot_raw(
             .launch_builder(&func)
             .arg(&d_bytecodes)
             .arg(&num_instrs)
-            .arg(&(num_leaves as u32))
-            .arg(&num_shapes)
-            .arg(&assignments_per_shape)
+            .arg(&plan.num_leaves)
+            .arg(&plan.num_shapes)
+            .arg(&plan.assignments_per_shape)
             .arg(&mut d_fp_lo)
             .arg(&mut d_fp_hi)
             .arg(&mut d_valid)
@@ -360,9 +372,33 @@ pub fn gpu_pilot_raw(
         .collect();
     Ok(RawPilotResult {
         k,
-        total_trees,
+        total_trees: plan.total_trees,
         fingerprints,
         valid,
         overflow_count: overflow[0] as u64,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pilot_plan_uses_arity_aware_tt_shape_counts() {
+        let shapes = bytecode::fuss_catalan_table(3, 4);
+        let plan = plan_pilot_launch(7, &expr_dag::Tt, true, &shapes).unwrap();
+        assert_eq!(plan.arity, 3);
+        assert_eq!(plan.num_leaves, 5);
+        assert_eq!(plan.num_shapes, 3);
+        assert_eq!(plan.assignments_per_shape, 4u64.pow(5));
+        assert_eq!(plan.total_trees, 3 * 4u64.pow(5));
+    }
+
+    #[test]
+    fn pilot_plan_rejects_invalid_tt_k_values() {
+        let shapes = bytecode::fuss_catalan_table(3, 4);
+        assert!(plan_pilot_launch(2, &expr_dag::Tt, true, &shapes).is_err());
+        assert!(plan_pilot_launch(3, &expr_dag::Tt, true, &shapes).is_err());
+        assert!(plan_pilot_launch(5, &expr_dag::Tt, true, &shapes).is_err());
+    }
 }

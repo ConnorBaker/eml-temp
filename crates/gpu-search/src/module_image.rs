@@ -33,6 +33,13 @@ pub(crate) static PILOT: KernelModuleSpec = KernelModuleSpec {
     embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_PILOT_CUBIN")),
 };
 
+pub(crate) static TT_PILOT: KernelModuleSpec = KernelModuleSpec {
+    name: "tt-pilot",
+    cubin_env: "KERNEL_CUBIN_TT_PILOT",
+    ptx_env: "KERNEL_PTX_TT_PILOT",
+    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_TT_PILOT_CUBIN")),
+};
+
 pub(crate) static FRONTIER: KernelModuleSpec = KernelModuleSpec {
     name: "frontier",
     cubin_env: "KERNEL_CUBIN_FRONTIER",

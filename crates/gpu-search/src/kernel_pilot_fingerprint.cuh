@@ -20,8 +20,9 @@
 // whose hash happened to be 0 (probability 2⁻⁶⁴ per form). With the
 // explicit valid byte, every unique hash is kept regardless of value.
 
+#include "backend/gpu/basis_traits.cuh"
 #include "rewrite_kernel_config.cuh"
-#include "syntax/eml/expr.cuh"
+#include "syntax/kind_traits.cuh"
 
 namespace backend::gpu {
 
@@ -77,10 +78,10 @@ using Fp64 = uint64_t;
 // Structural 128-bit hash of `root`'s subtree. Walks the pool in
 // index order: every node's children (by pool index) were interned
 // earlier, so h[c1] / h[c2] are already populated by the time we
-// hit a compound node. Discriminator layout matches
-// `syntax::eml::Kinds` (Undef=0 ... Mul=11).
+// hit a compound node. Discriminator layout is derived from the
+// basis's `BasisTraits<Tag>::kinds` tuple rather than duplicated here.
 //
-// Commutative operators (Add=10, Mul=11) sort their child hashes
+// Commutative operators sort their child hashes
 // before folding so two threads that reach the same canonical form
 // via different intern orders produce the same fingerprint. Without
 // this sort, intern_binary's pool-idx-based tie-break (see
@@ -93,36 +94,34 @@ using Fp64 = uint64_t;
 //
 // Memory: Fp128 is 16 bytes, h[POOL_SIZE] = 2 KiB per thread.
 // Spills to local memory.
-__device__ Fp128 pool_subtree_hash(const syntax::eml::Node* pool,
+template <class Tag>
+__device__ Fp128 pool_subtree_hash(const node_of_t<Tag>* pool,
                                     uint8_t pool_size,
-                                    syntax::eml::Expr root) {
+                                    expr_of_t<Tag> root) {
+    using KindTable = syntax::RuntimeKindTable<typename BasisTraits<Tag>::kinds>;
+
     Fp128 h[POOL_SIZE];
     for (uint8_t i = 0; i < pool_size; i++) {
-        syntax::eml::Node n = pool[i];
+        node_of_t<Tag> n = pool[i];
         uint8_t d = n.disc();
         uint64_t lo = fnv1a_lo_step(fnv1a_lo_init(), static_cast<uint64_t>(d));
         uint64_t hi = fnv1a_hi_step(fnv1a_hi_init(), static_cast<uint64_t>(d));
 
-        // Arity dispatch by disc. Matches Kinds tuple:
-        //   0=Undef, 1=NegInf, 2=PosInf, 3=Var0, 4=Var1 — nullary
-        //   5=Rat                                        — value
-        //   6=Exp, 7=Ln, 8=Recip                         — unary
-        //   9=Sub                                        — binary (non-commutative)
-        //   10=Add, 11=Mul                               — binary (commutative)
-        if (d <= 4) {
-            // Nullary: disc alone identifies the kind uniquely.
-        } else if (d == 5) {
+        const uint8_t arity = KindTable::arity(d);
+        if (KindTable::is_value(d)) {
             int8_t v = n.rat();
             uint64_t vext = static_cast<uint64_t>(static_cast<int64_t>(v));
             lo = fnv1a_lo_step(lo, vext);
             hi = fnv1a_hi_step(hi, vext);
-        } else if (d <= 8) {
+        } else if (arity == 0) {
+            // Nullary: disc alone identifies the kind uniquely.
+        } else if (arity == 1) {
             lo = fnv1a_lo_step(lo, h[n.c1()].lo);
             hi = fnv1a_hi_step(hi, h[n.c1()].hi);
         } else {
             uint64_t a_lo = h[n.c1()].lo, a_hi = h[n.c1()].hi;
             uint64_t b_lo = h[n.c2()].lo, b_hi = h[n.c2()].hi;
-            if (d >= 10) {
+            if (KindTable::is_commutative(d)) {
                 // Commutative: sort children lexicographically by
                 // (hi, lo). Deterministic across intern orders.
                 bool swap = (a_hi > b_hi) || (a_hi == b_hi && a_lo > b_lo);
@@ -158,27 +157,31 @@ __device__ Fp128 pool_subtree_hash(const syntax::eml::Node* pool,
 // Memory: h[POOL_SIZE] = 1 KiB per thread (was 2 KiB) — the primary
 // kernel-side win of Scheme A beyond the host-side dedup speedups.
 #ifdef SCHEME_A
-__device__ Fp64 pool_subtree_hash_fp64(const syntax::eml::Node* pool,
+template <class Tag>
+__device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
                                         uint8_t pool_size,
-                                        syntax::eml::Expr root) {
+                                        expr_of_t<Tag> root) {
+    using KindTable = syntax::RuntimeKindTable<typename BasisTraits<Tag>::kinds>;
+
     Fp64 h[POOL_SIZE];
     for (uint8_t i = 0; i < pool_size; i++) {
-        syntax::eml::Node n = pool[i];
+        node_of_t<Tag> n = pool[i];
         uint8_t d = n.disc();
         uint64_t hash = fnv1a_lo_step(fnv1a_lo_init(), static_cast<uint64_t>(d));
 
-        if (d <= 4) {
-            // Nullary: disc alone identifies the kind uniquely.
-        } else if (d == 5) {
+        const uint8_t arity = KindTable::arity(d);
+        if (KindTable::is_value(d)) {
             int8_t v = n.rat();
             uint64_t vext = static_cast<uint64_t>(static_cast<int64_t>(v));
             hash = fnv1a_lo_step(hash, vext);
-        } else if (d <= 8) {
+        } else if (arity == 0) {
+            // Nullary: disc alone identifies the kind uniquely.
+        } else if (arity == 1) {
             hash = fnv1a_lo_step(hash, h[n.c1()]);
         } else {
             uint64_t a = h[n.c1()];
             uint64_t b = h[n.c2()];
-            if (d >= 10) {
+            if (KindTable::is_commutative(d)) {
                 // Commutative: sort by the u64 hash. Single compare
                 // replaces the 128-bit (hi, lo) tuple compare.
                 if (a > b) { uint64_t t = a; a = b; b = t; }
@@ -286,7 +289,8 @@ __device__ void pilot_fingerprint_kernel_impl(
     }
 
     backend::gpu::Fp128 fp =
-        backend::gpu::pool_subtree_hash(state.pool, state.pool_size, root);
+        backend::gpu::pool_subtree_hash<typename Basis::tag>(
+            state.pool, state.pool_size, root);
     fingerprints_lo_out[global_id] = fp.lo;
     fingerprints_hi_out[global_id] = fp.hi;
     valid_out[global_id] = 1;

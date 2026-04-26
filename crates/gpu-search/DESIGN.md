@@ -19,8 +19,9 @@ redesign.
 
 - **Single basis per kernel image.** EML has full search, pilot,
   frontier, scatter, and audit support. TT (ternary T operator) has
-  its own theory, GPU backend shape layer, and search kernel image;
-  pilot/frontier/equiv-audit parity is explicitly deferred. Coexistence
+  its own theory, GPU backend shape layer, search kernel image, and
+  pilot kernel image; frontier/equiv-audit parity is explicitly
+  deferred. Coexistence
   of multiple bases in one CUDA translation unit is not a goal.
 - **Compile-time erasure.** All abstraction machinery resolves at
   template instantiation time. The generated PTX matches — within
@@ -218,7 +219,8 @@ crates/gpu-search/src/
 ├── kernel_search.cu                # kernel entry: baseline search
 ├── tt_search_basis.cuh             # TT leaf alphabet, combine, Target dispatch
 ├── kernel_tt.cu                    # kernel entry: TT search
-├── kernel_pilot.cu                 # kernel entry: fingerprint pilot
+├── kernel_pilot.cu                 # kernel entry: EML fingerprint pilot
+├── kernel_tt_pilot.cu              # kernel entry: TT fingerprint pilot
 ├── kernel_frontier_ep.cu           # kernel entry: frontier-DP join
 ├── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
 └── kernel_scheme_a.cu              # optional Scheme A 64-bit frontier join
@@ -1980,8 +1982,9 @@ rules per operator, 5 distinct CallTree shapes), the
 rules each ≈ 2500 `try_fire` instantiations.
 
 Kernel entry points are split across `kernel_search.cu`,
-`kernel_pilot.cu`, `kernel_frontier_ep.cu`, and standalone support TUs
-such as `kernel_scatter_ep.cu` and the optional `kernel_scheme_a.cu`.
+`kernel_tt.cu`, `kernel_pilot.cu`, `kernel_tt_pilot.cu`,
+`kernel_frontier_ep.cu`, and standalone support TUs such as
+`kernel_scatter_ep.cu` and the optional `kernel_scheme_a.cu`.
 Each TU compiles independently, so adding a new kernel or growing one
 does not inflate the others' compile time. The build.rs runs `nvcc` in
 parallel (serial under `GPU_SEARCH_SERIAL_NVCC=1`).
@@ -2149,24 +2152,26 @@ The abstraction-first pieces for TT search have landed:
   Every call site spells the instantiation explicitly; there are
   no unparameterized short-name aliases.
 
-- **TT GPU backend and ternary search kernel**. The TT theory
+- **TT GPU backend plus ternary search/pilot kernels**. The TT theory
   (`syntax/tt/`, `theory/tt/`) and backend shape layer
   (`backend/gpu/tt/`) now instantiate the generic runtime scaffolding:
   TT has a `SupportedShapes` tuple, `canonical_plan<Raw*>`
   specializations for its CallTree rules, `TtBackend`, and backend-side
   shape/plan audits. TT search uses `kernel_tt.cu` +
   `tt_search_basis.cuh`, loaded as its own CUBIN/PTX image, and
-  `tree-search --base tt --gpu` routes to that kernel.
+  `tree-search --base tt --gpu` routes to that kernel. TT pilot uses a
+  separate `kernel_tt_pilot.cu` image but shares the generic pilot loop
+  and basis-derived pool fingerprinting.
 
 The following TT-related items are **explicitly deferred** and
 tracked here so they do not re-enter scope silently:
 
-- **Multi-kernel TT support**. Only the `search` kernel is in
-  scope for the initial TT backend landing. Pilot, frontier, and
-  equiv-audit parity with EML are deferred. Each additional kernel entry point is a
-  separate TU + launcher following the pattern in `kernel_pilot.cu`
-  / `kernel_frontier_ep.cu`; the library and theory layers should
-  need no further changes.
+- **TT frontier / equiv-audit support**. TT pilot parity is present,
+  but frontier still uses an EML-specific binary pair-join DP. TT
+  frontier needs a ternary join over triples of prior layers, TT leaf
+  witness bytes, TT target fingerprints, and a separate CUDA entry
+  point. Equiv-audit also needs TT witness decoding plus TT egglog
+  rules before it can be a meaningful oracle.
 
 Several concerns previously tracked here are now enforced
 structurally and need no separate follow-up:
@@ -2357,9 +2362,9 @@ The TT basis supports the ternary search operator
 canonical-form alphabet is a parallel of EML's (Mul, Sub, Add, Ln,
 Exp, Recip) — T itself is the search atom, not a canonical-form kind.
 This sub-tree exists at the rewrite-library and backend-shape levels
-and is exercised by the dedicated TT search kernel. The current search
-target catalog mirrors EML's unary/binary targets; three-variable target
-plumbing is a later extension.
+and is exercised by the dedicated TT search and pilot kernels. The
+current search target catalog mirrors EML's unary/binary targets;
+three-variable target plumbing is a later extension.
 
 | File | Role |
 | --- | --- |
@@ -2407,11 +2412,12 @@ asserts every `static_assert` passes.
 | `rewrite_kernel_config.cuh` | `POOL_SIZE`, `MAX_LEAVES`, `INTERN_CAP`, `HYLO_STACK_SIZE` |
 | `flat_pool_machine.cuh` | `State`, `init_state`, `intern_unary`, `intern_binary`, `intern_for<Op>`, `intern_rat`, `set_overflow` |
 | `eml_search_basis.cuh` | Leaf alphabet, `Combine<EmlRuntime>`, `Target` dispatch |
-| `kernel_pilot_fingerprint.cuh` | `pool_subtree_hash` + pilot implementation template |
+| `kernel_pilot_fingerprint.cuh` | Basis-generic `pool_subtree_hash` + pilot implementation template |
 | `kernel_frontier.cuh` | Frontier implementation template |
 | `kernel_search.cu` | Search kernel entry (`search_kernel_rewrite_{unary,binary}_batched`) |
 | `kernel_tt.cu` | TT search kernel entry (`search_kernel_tt_{unary,binary}_batched`) |
-| `kernel_pilot.cu` | Pilot kernel entry (`pilot_fingerprint_kernel_{unary,binary}_batched`) |
+| `kernel_pilot.cu` | EML pilot kernel entry (`pilot_fingerprint_kernel_{unary,binary}_batched`) |
+| `kernel_tt_pilot.cu` | TT pilot kernel entry (`pilot_fingerprint_kernel_tt_{unary,binary}_batched`) |
 | `kernel_frontier_ep.cu` | Frontier kernel entry (`frontier_join_kernel_binary`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
 | `kernel_scheme_a.cu` | Optional Scheme A frontier entry (`frontier_join_kernel_binary_scheme_a`, feature `scheme-a`) |
@@ -2432,11 +2438,11 @@ asserts every `static_assert` passes.
 
 ### Build
 
-`build.rs` compiles five default PTX artifacts and five exact-arch
-CUBIN images from five `.cu` translation units. Runtime launchers load
+`build.rs` compiles six default PTX artifacts and six exact-arch
+CUBIN images from six `.cu` translation units. Runtime launchers load
 the embedded CUBIN by default to avoid driver PTX JIT; PTX remains
 available for invariants and explicit `KERNEL_PTX_*` debug overrides.
-With `--features scheme-a`, the script adds a sixth PTX/CUBIN pair for
+With `--features scheme-a`, the script adds an extra PTX/CUBIN pair for
 the 64-bit frontier variant:
 
 | Source | PTX env var | CUBIN env var |
@@ -2444,6 +2450,7 @@ the 64-bit frontier variant:
 | `src/kernel_search.cu` | `GPU_SEARCH_KERNEL_SEARCH_PTX` | `GPU_SEARCH_KERNEL_SEARCH_CUBIN` |
 | `src/kernel_tt.cu` | `GPU_SEARCH_KERNEL_TT_SEARCH_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN` |
 | `src/kernel_pilot.cu` | `GPU_SEARCH_KERNEL_PILOT_PTX` | `GPU_SEARCH_KERNEL_PILOT_CUBIN` |
+| `src/kernel_tt_pilot.cu` | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
 | `src/kernel_frontier_ep.cu` | `GPU_SEARCH_KERNEL_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_FRONTIER_CUBIN` |
 | `src/kernel_scatter_ep.cu` | `GPU_SEARCH_KERNEL_SCATTER_PTX` | `GPU_SEARCH_KERNEL_SCATTER_CUBIN` |
 | `src/kernel_scheme_a.cu` | `GPU_SEARCH_KERNEL_SCHEME_A_PTX` | `GPU_SEARCH_KERNEL_SCHEME_A_CUBIN` (feature `scheme-a`) |

@@ -14,25 +14,21 @@
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 
 use crate::bytecode;
+use crate::launch_common::{
+    MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves, search_target_name_to_id,
+};
 use crate::module_image::{SEARCH, TT_SEARCH, load_kernel_module};
 use expr_dag::Base;
-
-mod kernel_config {
-    include!(concat!(env!("OUT_DIR"), "/kernel_config.rs"));
-}
 
 /// Target IDs matching the search-basis target order in
 /// `src/{eml,tt}_search_basis.cuh`. `build.rs` checks those device-side
 /// tuples against the generated manifest used here.
 fn target_name_to_id(name: &str) -> Option<u32> {
-    kernel_config::SEARCH_TARGET_NAMES
-        .iter()
-        .position(|candidate| *candidate == name)
-        .map(|id| id as u32)
+    search_target_name_to_id(name)
 }
 
 pub fn gpu_search_rewrite_supported_targets() -> &'static [&'static str] {
-    kernel_config::SEARCH_TARGET_NAMES
+    crate::launch_common::SEARCH_TARGET_NAMES
 }
 
 pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
@@ -53,26 +49,6 @@ fn search_kernel_for(
              Supported GPU bases: eml, tt."
         )),
     }
-}
-
-fn k_to_internal_and_leaves(k: u32, arity: usize) -> Result<(usize, u32), String> {
-    if arity < 2 {
-        return Err(format!("base arity must be at least 2, got {arity}"));
-    }
-    if k < 1 {
-        return Err(format!("K must be at least 1, got K={k}"));
-    }
-    let arity_u32 = arity as u32;
-    let rest = k - 1;
-    if rest % arity_u32 != 0 {
-        return Err(format!(
-            "K={k} is not a valid total node count for arity-{arity} trees; \
-             valid K satisfy K = {arity}*n + 1."
-        ));
-    }
-    let num_internal = (rest / arity_u32) as usize;
-    let num_leaves = ((arity - 1) * num_internal + 1) as u32;
-    Ok((num_internal, num_leaves))
 }
 
 fn format_tree_sexp_from_bytecode(
@@ -134,14 +110,7 @@ pub fn gpu_search_rewrite_at_k(
 
     let arity = base.arity();
     let (num_internal, num_leaves) = k_to_internal_and_leaves(k, arity)?;
-    if num_leaves > kernel_config::MAX_LEAVES {
-        return Err(format!(
-            "K={k} has {num_leaves} leaves for base '{}', exceeding the rewrite kernel's \
-             MAX_LEAVES={}. Increase MAX_LEAVES in rewrite_kernel_config.cuh and rebuild.",
-            base.name(),
-            kernel_config::MAX_LEAVES
-        ));
-    }
+    ensure_num_leaves_supported("rewrite", base.name(), k, num_leaves)?;
     let n = num_leaves as usize;
     let num_shapes_u64 = *shape_counts.get(num_internal).ok_or_else(|| {
         format!(
@@ -212,7 +181,7 @@ pub fn gpu_search_rewrite_at_k(
 
     // Allocate output buffers
     let mut d_hit_ids: CudaSlice<u64> = stream
-        .alloc_zeros(kernel_config::MAX_HITS)
+        .alloc_zeros(MAX_HITS)
         .map_err(|e| format!("Failed to allocate hit buffer: {e}"))?;
     let mut d_hit_count: CudaSlice<u32> = stream
         .alloc_zeros(1)
@@ -278,11 +247,10 @@ pub fn gpu_search_rewrite_at_k(
              rewrite search results would be incomplete"
         ));
     }
-    if count > kernel_config::MAX_HITS {
+    if count > MAX_HITS {
         return Err(format!(
             "hit buffer overflow at K={k}: kernel recorded {count} hits but host buffer holds \
-             only {}; rewrite search results would be incomplete",
-            kernel_config::MAX_HITS
+             only {MAX_HITS}; rewrite search results would be incomplete",
         ));
     }
 
@@ -334,20 +302,13 @@ mod tests {
             ("div", 7),
             ("sqr", 8),
         ];
-        assert_eq!(kernel_config::SEARCH_TARGET_NAMES.len(), expected.len());
+        assert_eq!(
+            crate::launch_common::SEARCH_TARGET_NAMES.len(),
+            expected.len()
+        );
         for (name, id) in expected {
             assert_eq!(target_name_to_id(name), Some(id));
         }
         assert_eq!(target_name_to_id("sqrt"), None);
-    }
-
-    #[test]
-    fn k_to_internal_and_leaves_handles_ternary_tt_sizes() {
-        assert_eq!(k_to_internal_and_leaves(1, 3), Ok((0, 1)));
-        assert_eq!(k_to_internal_and_leaves(4, 3), Ok((1, 3)));
-        assert_eq!(k_to_internal_and_leaves(7, 3), Ok((2, 5)));
-        assert!(k_to_internal_and_leaves(2, 3).is_err());
-        assert!(k_to_internal_and_leaves(3, 3).is_err());
-        assert!(k_to_internal_and_leaves(5, 3).is_err());
     }
 }

@@ -12,7 +12,7 @@
 //! | Mode         | Question                                            | Launcher             | Kernel image      | Kernel entry points                                                    |
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
 //! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search` / `kernel_tt` | `search_kernel_rewrite_{unary,binary}_batched`, `search_kernel_tt_{unary,binary}_batched` |
-//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot`    | `pilot_fingerprint_kernel_{unary,binary}_batched`                      |
+//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot` / `kernel_tt_pilot` | `pilot_fingerprint_kernel_{unary,binary}_batched`, `pilot_fingerprint_kernel_tt_{unary,binary}_batched` |
 //! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` | `frontier_join_kernel_binary`                                          |
 //! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
@@ -31,7 +31,7 @@
 //! inflate search's register pressure, (b) scatter experiments don't
 //! pull in the rewrite runtime, and (c) each runtime mode loads only
 //! the CUBIN image it needs. The default CUDA build emits EML search,
-//! TT search, pilot, frontier, and scatter PTX for inspection plus
+//! TT search, EML pilot, TT pilot, frontier, and scatter PTX for inspection plus
 //! exact-arch CUBIN for runtime; `--features scheme-a` adds the 64-bit
 //! frontier variant. See `build.rs` for the compile mapping.
 //!
@@ -53,7 +53,8 @@
 //! │
 //! ├── kernel_search.cu               — search entry points (nvcc translation unit)
 //! ├── kernel_tt.cu                   — TT search entry points (nvcc TU)
-//! ├── kernel_pilot.cu                — pilot entry points (nvcc TU)
+//! ├── kernel_pilot.cu                — EML pilot entry points (nvcc TU)
+//! ├── kernel_tt_pilot.cu             — TT pilot entry points (nvcc TU)
 //! ├── kernel_frontier_ep.cu          — frontier entry point (nvcc TU)
 //! ├── kernel_scatter_ep.cu           — radix scatter entry points (nvcc TU)
 //! ├── kernel_scheme_a.cu             — optional Scheme A frontier entry point
@@ -66,8 +67,8 @@
 //! ├── tt_search_basis.cuh            — TT Leaf alphabet, ternary combine, Target dispatch
 //! │
 //! ├── rewrite/                       — interpret_runtime, computes, plans, audits
-//! ├── theory/eml/                    — rewrite rules, canonical seeds
-//! └── syntax/eml/                    — Kinds tuple, Expr handles, priority table
+//! ├── theory/{eml,tt}/               — rewrite rules, canonical seeds
+//! └── syntax/{eml,tt}/               — Kinds tuple, Expr handles, priority table
 //! ```
 //!
 //! # Fingerprints
@@ -107,6 +108,7 @@ pub mod bytecode;
 #[cfg(feature = "candidate-ext")]
 pub mod candidate_ext;
 pub mod equiv_audit;
+mod launch_common;
 pub mod launch_frontier;
 mod launch_pilot;
 mod launch_rewrite;
@@ -131,6 +133,8 @@ pub mod kernels {
     pub const TT_SEARCH_BINARY: &str = "search_kernel_tt_binary_batched";
     pub const PILOT_UNARY: &str = "pilot_fingerprint_kernel_unary_batched";
     pub const PILOT_BINARY: &str = "pilot_fingerprint_kernel_binary_batched";
+    pub const TT_PILOT_UNARY: &str = "pilot_fingerprint_kernel_tt_unary_batched";
+    pub const TT_PILOT_BINARY: &str = "pilot_fingerprint_kernel_tt_binary_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
     pub const SCATTER_NAIVE: &str = "scatter_kernel_naive";
     pub const SCATTER_WARP_AGGREGATED: &str = "scatter_kernel_warp_aggregated";

@@ -175,3 +175,48 @@ fn kernel_matches_cpu_fingerprint_at_k3() {
         "expected 12 distinct canonical forms at K=3 (pilot + audit-verified)"
     );
 }
+
+#[test]
+fn tt_pilot_hashes_ternary_basis_at_k4() {
+    use gpu_search::fingerprint::*;
+
+    match probe_gpu() {
+        GpuState::Absent => {
+            eprintln!("tt_pilot_hashes_ternary_basis_at_k4: no GPU detected — skipping.");
+            return;
+        }
+        GpuState::BrokenWith(e) => {
+            panic!(
+                "tt_pilot_hashes_ternary_basis_at_k4: GPU present but CUDA context failed \
+                 to initialize: {e}"
+            );
+        }
+        GpuState::Working => {}
+    }
+
+    fn tt_rat_fingerprint(value: i8) -> u128 {
+        let mut lo = fnv1a_lo_step(fnv1a_lo_init(), 6);
+        let mut hi = fnv1a_hi_step(fnv1a_hi_init(), 6);
+        lo = fnv1a_lo_step(lo, value as i64 as u64);
+        hi = fnv1a_hi_step(hi, value as i64 as u64);
+        fp128(lo, hi)
+    }
+
+    let shapes = gpu_search::bytecode::fuss_catalan_table(3, 4);
+    let raw = gpu_search::gpu_pilot_raw(4, &expr_dag::Tt, /* binary */ true, &shapes)
+        .expect("TT gpu_pilot_raw at K=4");
+
+    assert_eq!(raw.total_trees, 64);
+    assert_eq!(raw.fingerprints.len(), 64);
+
+    // K=4 has one shape: T(leaf0, leaf1, leaf2). Binary target leaves
+    // are encoded as base-4 digits [One, Var0, Var1, NegInf]. The
+    // all-Var0 assignment is 1*16 + 1*4 + 1 = 21.
+    let idx = 21;
+    assert_eq!(raw.valid[idx], 1, "T(Var0, Var0, Var0) should be valid");
+    assert_eq!(
+        raw.fingerprints[idx],
+        tt_rat_fingerprint(1),
+        "TT T(Var0, Var0, Var0) should canonicalize to Rat(1) and hash with TT Rat disc"
+    );
+}

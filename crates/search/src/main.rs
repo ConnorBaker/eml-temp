@@ -146,11 +146,14 @@ enum Commands {
         driver: String,
     },
     /// Pilot: estimate |R(K)| — the count of distinct canonical forms
-    /// reachable by trees of leaf count (K+1)/2. Decides whether a
+    /// reachable at total node count K. Decides whether a
     /// size-layered frontier DP is tractable vs. requires a relational
     /// GDlog-style back-end.
     Pilot {
-        /// K values to run (odd; comma-separated). Default: 3,5,7,9,11,13,15.
+        /// Base function.
+        #[arg(long, default_value = "eml")]
+        base: String,
+        /// K values to run (comma-separated). For arity m, valid K satisfy K = m*n + 1.
         #[arg(long, default_value = "3,5,7,9,11,13,15")]
         k_list: String,
         /// Treat leaves as the unary alphabet (3 leaves) instead of binary (4 leaves).
@@ -629,18 +632,18 @@ fn main() {
             }
         }
         Commands::Pilot {
+            base,
             k_list,
             unary_leaves,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (k_list, unary_leaves);
+                let _ = (base, k_list, unary_leaves);
                 eprintln!("pilot requires --features gpu");
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
             {
-                let catalan = enumerate::catalan_table(enumerate::MAX_STACK_LEAVES);
                 // Collect parse failures and abort — silently skipping
                 // invalid tokens risks running a completely different
                 // set of Ks than the user thought they were specifying.
@@ -664,14 +667,38 @@ fn main() {
                     eprintln!("pilot: --k-list must contain at least one integer");
                     std::process::exit(1);
                 }
+                let base_obj = resolve_base(&base);
+                let arity = base_obj.arity();
+                let arity_u32 = arity as u32;
+                let max_internal = ks
+                    .iter()
+                    .filter_map(|&k| {
+                        if k >= 1 && (k - 1) % arity_u32 == 0 {
+                            Some(((k - 1) / arity_u32) as usize)
+                        } else {
+                            None
+                        }
+                    })
+                    .max()
+                    .unwrap_or(0);
+                let shape_counts = gpu_search::bytecode::fuss_catalan_table(arity, max_internal);
                 println!("k,total_trees,unique_forms,undef_count,overflow_count,elapsed_ms");
                 for &k in &ks {
-                    if k % 2 != 1 {
-                        eprintln!("pilot: K must be odd; got K={k}. Skipping.");
+                    if k < 1 || (k - 1) % arity_u32 != 0 {
+                        eprintln!(
+                            "pilot: K={k} is invalid for base '{}' (arity {arity}); \
+                             valid K satisfy K = {arity}*n + 1. Skipping.",
+                            base_obj.name()
+                        );
                         continue;
                     }
                     let start = std::time::Instant::now();
-                    match gpu_search::gpu_pilot_at_k(k, &expr_dag::Eml, !unary_leaves, &catalan) {
+                    match gpu_search::gpu_pilot_at_k(
+                        k,
+                        base_obj.as_ref(),
+                        !unary_leaves,
+                        &shape_counts,
+                    ) {
                         Ok(r) => {
                             let ms = start.elapsed().as_millis();
                             println!(

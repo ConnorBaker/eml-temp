@@ -4,9 +4,9 @@
 //! within budget, expected kernel entry points present).
 //!
 //! Runs without a GPU — inspects the PTX files as text. Covers every
-//! default per-kernel PTX blob (EML search, TT search, pilot, frontier,
-//! scatter) since the file-split refactor. A vprintf leak in any of them fails the
-//! corresponding test.
+//! default per-kernel PTX blob (EML search, TT search, EML pilot, TT pilot,
+//! frontier, scatter) since the file-split refactor. A vprintf leak in any of
+//! them fails the corresponding test.
 
 use std::fs;
 
@@ -22,6 +22,9 @@ fn tt_search_ptx_path() -> String {
 }
 fn pilot_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_PILOT_PTX").to_string()
+}
+fn tt_pilot_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_PILOT_PTX").to_string()
 }
 fn frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_FRONTIER_PTX").to_string()
@@ -72,27 +75,35 @@ fn default_build_has_no_vprintf() {
 fn kernel_ptx_line_count_within_budget() {
     const MAX_TOTAL_LINES: usize = 800_000;
     const MAX_BODY_LINES: usize = 650_000;
-    let ptx = ptx_text();
-    let lines = ptx.lines();
-    let mut total_lines = 0usize;
-    let mut body_lines = 0usize;
-    for line in lines {
-        total_lines += 1;
-        let trimmed = line.trim_start();
-        if !(trimmed.starts_with(".loc") || trimmed.starts_with(".file")) {
-            body_lines += 1;
+    for (name, path) in [
+        ("search", search_ptx_path()),
+        ("tt-search", tt_search_ptx_path()),
+        ("pilot", pilot_ptx_path()),
+        ("tt-pilot", tt_pilot_ptx_path()),
+        ("frontier", frontier_ptx_path()),
+        ("scatter", scatter_ptx_path()),
+    ] {
+        let ptx = ptx_text_at(&path);
+        let mut total_lines = 0usize;
+        let mut body_lines = 0usize;
+        for line in ptx.lines() {
+            total_lines += 1;
+            let trimmed = line.trim_start();
+            if !(trimmed.starts_with(".loc") || trimmed.starts_with(".file")) {
+                body_lines += 1;
+            }
         }
+        assert!(
+            total_lines < MAX_TOTAL_LINES,
+            "{name} PTX has {total_lines} total lines, exceeds budget of {MAX_TOTAL_LINES}. \
+             Template expansion may have regressed; investigate."
+        );
+        assert!(
+            body_lines < MAX_BODY_LINES,
+            "{name} PTX has {body_lines} non-line-info lines, exceeds budget of {MAX_BODY_LINES}. \
+             Template expansion may have regressed; investigate."
+        );
     }
-    assert!(
-        total_lines < MAX_TOTAL_LINES,
-        "PTX has {total_lines} total lines, exceeds budget of {MAX_TOTAL_LINES}. \
-         Template expansion may have regressed; investigate."
-    );
-    assert!(
-        body_lines < MAX_BODY_LINES,
-        "PTX has {body_lines} non-line-info lines, exceeds budget of {MAX_BODY_LINES}. \
-         Template expansion may have regressed; investigate."
-    );
 }
 
 /// Both batched kernels must be present in the search PTX.
@@ -134,6 +145,7 @@ fn non_search_ptx_have_no_vprintf() {
     for (name, path) in [
         ("tt-search", tt_search_ptx_path()),
         ("pilot", pilot_ptx_path()),
+        ("tt-pilot", tt_pilot_ptx_path()),
         ("frontier", frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
     ] {
@@ -158,6 +170,9 @@ fn per_kernel_entry_points_present() {
     let pilot = ptx_text_at(&pilot_ptx_path());
     assert!(pilot.contains(kernels::PILOT_UNARY));
     assert!(pilot.contains(kernels::PILOT_BINARY));
+    let tt_pilot = ptx_text_at(&tt_pilot_ptx_path());
+    assert!(tt_pilot.contains(kernels::TT_PILOT_UNARY));
+    assert!(tt_pilot.contains(kernels::TT_PILOT_BINARY));
     let frontier = ptx_text_at(&frontier_ptx_path());
     assert!(frontier.contains(kernels::FRONTIER_BINARY));
     let scatter = ptx_text_at(&scatter_ptx_path());
