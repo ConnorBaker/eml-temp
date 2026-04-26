@@ -1208,22 +1208,18 @@ pub fn run_frontier_search_with(
             }
 
             let dedup_start = std::time::Instant::now();
-            // Phase 1: parallel filter against the global sorted fp
-            // registry. A new candidate has valid[i] == 1 AND its fp
-            // (combined 128-bit from the two channels) is not
-            // already in `all_fps`. The explicit valid array removes
+            // Phase 1: collect every valid candidate. Cross-layer
+            // filtering against `index.all_fps` is delayed until
+            // after sorting below: one sequential merge-style pass is
+            // cheaper than ~100M binary searches into the global
+            // registry at K=17. The explicit valid array removes
             // sentinel-collision risk; the 128-bit fp makes
             // form-to-form collisions astronomically unlikely at
             // scale (~1.5e-21 at K=19 under ideal-independence).
-            let all_fps = &index.all_fps;
             let mut new_candidates: Vec<Candidate128> = (0..fp_lo.len())
                 .into_par_iter()
                 .filter_map(|idx| {
                     if valid[idx] == 0 {
-                        return None;
-                    }
-                    let fp = fp128(fp_lo[idx], fp_hi[idx]);
-                    if all_fps.binary_search(&fp).is_ok() {
                         return None;
                     }
                     let class = if collect_form_class {
@@ -1246,11 +1242,10 @@ pub fn run_frontier_search_with(
         }
 
         // After all decompositions for this layer are processed,
-        // dedup within candidates (same fp from multiple decomps or
-        // multiple pairs) by sort + unique. `prev` is Option<u128>
-        // so a real fingerprint equal to any sentinel value (e.g. a
-        // 2⁻¹²⁸-probability u128::MAX collision) is never silently
-        // dropped on the first iteration.
+        // sort candidates, drop fingerprints already present in the
+        // global registry, and dedup within this layer. `prev` is
+        // Option<(hi, lo)> so a real fingerprint equal to any sentinel
+        // value is never silently dropped on the first iteration.
         //
         // Stable sort so ties break by input order — the arena build
         // and target-witness reconstruction thus pick a deterministic
@@ -1261,14 +1256,24 @@ pub fn run_frontier_search_with(
         candidates.par_sort_by(|a, b| a.fp_hi.cmp(&b.fp_hi).then_with(|| a.fp_lo.cmp(&b.fp_lo)));
         let mut write = 0usize;
         let mut prev: Option<(u64, u64)> = None;
+        let mut i_old = 0usize;
+        let old_fps = &index.all_fps;
         for read in 0..candidates.len() {
             let c = candidates[read];
             let fp_key = (c.fp_hi, c.fp_lo);
-            if prev != Some(fp_key) {
-                candidates[write] = c;
-                write += 1;
-                prev = Some(fp_key);
+            if prev == Some(fp_key) {
+                continue;
             }
+            let fp = c.fp();
+            while i_old < old_fps.len() && old_fps[i_old] < fp {
+                i_old += 1;
+            }
+            prev = Some(fp_key);
+            if i_old < old_fps.len() && old_fps[i_old] == fp {
+                continue;
+            }
+            candidates[write] = c;
+            write += 1;
         }
         candidates.truncate(write);
         dedup_ms += dedup_start.elapsed().as_millis() as u64;
