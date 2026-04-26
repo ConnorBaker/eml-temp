@@ -133,16 +133,6 @@ struct UnwrapRuleMismatch {
         "Contract documented in plan.cuh's has_unwrap_rule docstring.");
 };
 
-template <class Alg>
-struct MissingAlgHandler {
-    static_assert(sizeof(Alg) == 0,
-        "ALG DISPATCH ERROR: an entry in the backend's Algs tuple has no "
-        "`entry_handler_for<Alg>` specialization. Every algorithm tag used "
-        "by the plan metaprogram must have a concrete handler (e.g., a "
-        "`backend::gpu::eml::AlgEntry<Op>`). Add one, or remove the tag "
-        "from Algs.");
-};
-
 template <class Build>
 struct UnsupportedPlanShape {
     static_assert(sizeof(Build) == 0,

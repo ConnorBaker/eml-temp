@@ -1,10 +1,10 @@
 //! Compiles the TT theory's audit block standalone.
 //!
-//! The TT basis has a theory + audits at the rewrite-library level
-//! (`src/theory/tt/`), but no GPU backend yet — so TT isn't included
-//! in the main kernel build. This test closes the gap: it shells out
-//! to `nvcc` to compile `tests/tt_theory_audits/driver.cu` to PTX,
-//! asserting that every `static_assert` in TT's audit block passes.
+//! The TT basis has theory and backend-shape audits, but no kernel TU
+//! yet — so TT isn't included in the main kernel build. This test
+//! closes the gap: it shells out to `nvcc` to compile
+//! `tests/tt_theory_audits/driver.cu` to PTX, asserting that every
+//! `static_assert` in TT's audit block passes.
 //!
 //! If a classifier refactor breaks TT's zero-Rearrangement audit, or
 //! a NormalizeProgram change breaks idempotence on a TT op, this

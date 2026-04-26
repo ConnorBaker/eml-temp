@@ -1,11 +1,8 @@
 #pragma once
 
-// theory::tt — theory-chosen Compute primitive properties. Mirror of
-// theory::eml::compute_properties, minus the GPU-specific OverflowPolicy /
-// BackendRatIntern / BackendInternFor specializations (those require a
-// concrete backend::gpu::State, which TT doesn't yet have — see
-// DESIGN.md §"Active multi-basis workstream" for the TT backend
-// follow-up).
+// theory::tt — theory-chosen Compute primitive properties and backend
+// bridges. Mirrors theory::eml::compute_properties for TT's State and
+// Rat kind.
 //
 // Keys theory_properties_of on (`RatXXX_<syntax::tt::Rat>`, `TtTheory`)
 // so each theory's Rat instantiations get their own audit slot. With
@@ -16,6 +13,9 @@
 #include <tuple>
 
 #include "../../rewrite/computes.cuh"
+#include "../../rewrite/plan.cuh"
+#include "../../backend/gpu/tt/pool.cuh"
+#include "../../syntax/tt/expr.cuh"
 #include "seeds.cuh"
 
 // Forward-declaration of TtTheory so the specializations below have a
@@ -25,7 +25,36 @@ namespace theory::tt {
 struct TtTheory;
 }
 
+namespace rewrite::plan {
+
+template <>
+struct BackendInternFor<backend::gpu::tt::State> {
+    template <class Op, class... Args>
+    [[nodiscard]] __forceinline__ __device__
+    static syntax::tt::Expr for_op(backend::gpu::tt::State* s, Args... args) {
+        return backend::gpu::tt::intern_for<Op>(s, args...);
+    }
+};
+
+}  // namespace rewrite::plan
+
 namespace rewrite::computes {
+
+template <>
+struct OverflowPolicy<backend::gpu::tt::State> {
+    [[nodiscard]] __forceinline__ __device__
+    static syntax::tt::Expr undef_expr() {
+        return theory::tt::CanonUndef::expr();
+    }
+};
+
+template <>
+struct BackendRatIntern<backend::gpu::tt::State> {
+    [[nodiscard]] __forceinline__ __device__
+    static syntax::tt::Expr intern_rat(backend::gpu::tt::State* s, int8_t v) {
+        return backend::gpu::tt::intern(s, syntax::tt::disc_v<syntax::tt::Rat>, v, 0);
+    }
+};
 
 // RatAdd: identity is 0.
 template <>

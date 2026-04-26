@@ -1,21 +1,25 @@
 // Scaffold test for backend::gpu::tt::. Validates that the TT backend
-// layer's traits specialization satisfies BasisTraitsComplete and
-// that the generic decision / hylo / konts / alg_entry templates can
-// all be instantiated against `tt_tag` without errors.
+// layer's traits specialization satisfies BasisTraitsComplete, that
+// the supported-shape / Kont registry is well-formed, and that the
+// generic decision / hylo / konts / alg_entry templates can all be
+// instantiated against `tt_tag` without errors.
 //
-// Does NOT build a full TT search kernel — that requires the match
-// evaluation layer, supported-shapes registry, and theory-to-backend
-// bindings which are separate follow-up work (see DESIGN.md §"Active
-// multi-basis workstream"). This file only proves the generic
-// runtime layer is truly basis-agnostic.
+// Does NOT build a full TT search kernel — tree enumeration,
+// tt_search_basis.cuh, and Rust launcher wiring are separate follow-up
+// work (see DESIGN.md §"Active multi-basis workstream").
+
+#include <tuple>
+#include <type_traits>
 
 #include "../../src/backend/gpu/alg_entry.cuh"
 #include "../../src/backend/gpu/basis_traits.cuh"
 #include "../../src/backend/gpu/decision.cuh"
 #include "../../src/backend/gpu/hylo.cuh"
 #include "../../src/backend/gpu/konts.cuh"
+#include "../../src/backend/gpu/tt/handlers.cuh"
 #include "../../src/backend/gpu/tt/alg.cuh"
 #include "../../src/backend/gpu/tt/pool.cuh"
+#include "../../src/backend/gpu/tt/supported_shapes.cuh"
 #include "../../src/backend/gpu/tt/traits.cuh"
 
 // ---------- Trait completeness ----------
@@ -62,6 +66,17 @@ static_assert(
     backend::gpu::BasisTraits<backend::gpu::tt::tt_tag>::
         template alg_index_v<syntax::tt::Recip> == 5,
     "Recip must be at index 5 in TT Algs");
+
+static_assert(backend::gpu::tt::kMaxSavedSlots ==
+              rewrite::max_saved_slots_v<backend::gpu::tt::SupportedShapes>,
+              "TT saved-frame width must be derived from SupportedShapes.");
+
+static_assert(std::tuple_size_v<backend::gpu::tt::AllKonts> > 0,
+              "TT CallTree rules should synthesize at least one Kont.");
+
+static_assert(std::is_same_v<
+    backend::gpu::tt::TtBackend::SupportedShapes,
+    backend::gpu::tt::SupportedShapes>);
 
 // Forces an entry point so nvcc emits a PTX artifact. The kernel body
 // is empty — the real verification is the static_asserts above, which

@@ -317,51 +317,6 @@ namespace audit_neg_unwrap_rule_mismatch {
 
 #endif  // AUDIT_NEG_UNWRAP_RULE_MISMATCH
 
-// ---- MissingAlgHandler -------------------------------------------
-#if AUDIT_NEG_MISSING_ALG_HANDLER
-
-// Drive handlers.cuh's find_missing_handler walker on a synthetic
-// Algs tuple. The runner's tuple includes a tag without an
-// entry_handler_for specialization, so find_missing_handler emits
-// `errors::MissingAlgHandler<Tag>`.
-#include "../../src/rewrite/errors.cuh"
-#include <tuple>
-
-namespace audit_neg_missing_alg_handler {
-    struct AlgMissing {};  // No entry_handler_for specialization.
-
-    // Re-declare the scaffold locally so the fragment isn't tied to
-    // backend::gpu::eml's include chain. Mirrors the public contract
-    // documented in handlers.cuh.
-    template <class Alg> struct entry_handler_for;  // primary undefined
-
-    template <class Alg, class = void>
-    struct has_entry_handler : std::false_type {};
-    template <class Alg>
-    struct has_entry_handler<Alg,
-        std::void_t<typename entry_handler_for<Alg>::type>>
-        : std::true_type {};
-
-    template <class AlgsTuple> struct find_missing_handler {
-        using type = void;
-    };
-    template <class A, class... Rest>
-    struct find_missing_handler<std::tuple<A, Rest...>> {
-        using type = std::conditional_t<has_entry_handler<A>::value,
-            typename find_missing_handler<std::tuple<Rest...>>::type,
-            rewrite::errors::MissingAlgHandler<A>>;
-    };
-
-    using BadAlgs = std::tuple<AlgMissing>;
-    using _diag = typename find_missing_handler<BadAlgs>::type;
-    static_assert(std::is_same_v<_diag, void>,
-        "Expected failure — Algs tuple contains a tag with no "
-        "entry_handler_for specialization. See errors::MissingAlgHandler "
-        "in the compile trace.");
-}
-
-#endif  // AUDIT_NEG_MISSING_ALG_HANDLER
-
 // ---- CircularHomomorphism ----------------------------------------
 #if AUDIT_NEG_CIRCULAR_HOMOMORPHISM
 

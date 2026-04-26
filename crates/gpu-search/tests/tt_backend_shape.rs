@@ -1,11 +1,11 @@
 //! Compiles a TT-backend scaffold standalone.
 //!
 //! The TT backend layer (`src/backend/gpu/tt/`) defines State + intern
-//! helpers + Alg tags + BasisTraits<tt_tag> specialization but no full
-//! search kernel. This test uses nvcc to compile a driver that
-//! instantiates the generic decision / hylo / konts machinery against
-//! `backend::gpu::tt::tt_tag` and asserts every shape-related
-//! static_assert (including `BasisTraitsComplete<tt_tag>`) passes.
+//! helpers + Alg tags + supported shapes + BasisTraits<tt_tag>
+//! specialization, but no full search kernel. This test uses nvcc to
+//! compile a driver that instantiates the generic decision / hylo /
+//! konts machinery against `backend::gpu::tt::tt_tag` and asserts the
+//! backend-shape static_asserts pass.
 //!
 //! If the traits seam is under-specified or the TT specialization
 //! lacks a required member, the nvcc compile fails with a

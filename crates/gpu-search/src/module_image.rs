@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use cudarc::driver::{CudaContext, CudaModule};
 use cudarc::nvrtc::Ptx;
@@ -47,6 +48,8 @@ pub(crate) static SCHEME_A: KernelModuleSpec = KernelModuleSpec {
     embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_SCHEME_A_CUBIN")),
 };
 
+static CUBIN_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn load_kernel_module(
     ctx: &Arc<CudaContext>,
     spec: &KernelModuleSpec,
@@ -82,8 +85,9 @@ fn materialize_embedded_cubin(name: &str, bytes: &[u8]) -> Result<PathBuf, Strin
         }
     }
 
+    let nonce = CUBIN_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut tmp = path.clone();
-    tmp.set_extension(format!("{}.tmp", std::process::id()));
+    tmp.set_extension(format!("{}.{}.tmp", std::process::id(), nonce));
     std::fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &path)
         .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))?;

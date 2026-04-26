@@ -42,7 +42,6 @@ fn negative_fragments_manifest_present() {
         "conflicting_rules",
         "unsupported_plan_shape",
         "unwrap_rule_mismatch",
-        "missing_alg_handler",
         "circular_homomorphism",
         "measure_mismatch",
         "missing_identity",
@@ -127,10 +126,6 @@ const FRAGMENTS: &[NegFragment] = &[
     NegFragment {
         tag: "unwrap_rule_mismatch",
         expected_stderr: "UnwrapRuleMismatch",
-    },
-    NegFragment {
-        tag: "missing_alg_handler",
-        expected_stderr: "MissingAlgHandler",
     },
     NegFragment {
         tag: "circular_homomorphism",

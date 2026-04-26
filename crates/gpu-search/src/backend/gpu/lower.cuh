@@ -8,9 +8,8 @@
 //
 // All basis-specific types/helpers flow through Backend's member
 // types (decision_t, state_t, saved_frame_t, algs_tuple,
-// all_konts_tuple, tag). Per-basis layers alias
-// `Lower<ShapeTag> = backend::gpu::Lower<MyBackend, ShapeTag>` in
-// their own namespace.
+// all_konts_tuple, tag). Per-basis Backend structs inherit the
+// `Lower<ShapeTag>` alias from BackendBundle.
 
 #include <cstddef>
 #include <type_traits>

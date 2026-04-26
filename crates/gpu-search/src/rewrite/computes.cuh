@@ -321,6 +321,16 @@ struct tuple_contains_type<F, std::tuple<H, T...>>
 template <class F> struct is_library_primitive
     : tuple_contains_type<F, library_primitives> {};
 
+// Rat primitives are library-owned for every basis-specific Rat kind.
+// `library_primitives` still lists one canonical representative of each
+// primitive family for the library-property fold and Rust test manifest;
+// well-formedness of a theory's concrete Rat instantiations is audited in
+// `theory/<basis>/compute_properties.cuh`.
+template <class Rat> struct is_library_primitive<RatAdd_<Rat>> : std::true_type {};
+template <class Rat> struct is_library_primitive<RatSub_<Rat>> : std::true_type {};
+template <class Rat> struct is_library_primitive<RatMul_<Rat>> : std::true_type {};
+template <class Rat> struct is_library_primitive<RatNeg_<Rat>> : std::true_type {};
+
 template <class F> inline constexpr bool is_library_primitive_v = is_library_primitive<F>::value;
 template <class F> inline constexpr bool is_compose_v           = is_compose<F>::value;
 

@@ -200,13 +200,13 @@ crates/gpu-search/src/
 │       ├── konts.cuh               # TreeKont, KontsFor,
 │       │                           # CollectKontsFromShapes,
 │       │                           # kont_dispatch_impl.
-│       ├── lower.cuh               # Shape-family fallthrough (specializes
-│       │                           # nothing; EML pins the concrete
-│       │                           # Lower<ShapeTag> specializations).
+│       ├── lower.cuh               # Generic shape-family lowerer.
+│       ├── match_eval.cuh          # Generic matcher / predicate walker.
+│       ├── runtime_types.cuh       # Generic SavedFrame/Decision/Frame aliases.
+│       ├── backend_bundle.cuh      # Shared Backend associated-type bundle.
 │       └── eml/                    # namespace: backend::gpu::eml::
-│           [EML-specific: Algs registry, SupportedShapes, Decision /
-│            SavedFrame / Konts aliases, Lower specializations,
-│            EmlBackend, EmlRuntime.]
+│           [EML-specific: Algs registry, SupportedShapes, RuntimeTypes
+│            aliases, EmlBackend, EmlRuntime.]
 │
 ├── theory/                         # namespace: theory::
 │   └── eml/                        # namespace: theory::eml::
@@ -263,9 +263,9 @@ types.
 **`backend::gpu::eml::`** is the thin theory-specific backend layer
 that instantiates the generic machinery for EML. It declares the
 `Algs` tuple, the `SupportedShapes` whitelist and the
-`derive::build_to_plan` metaprogram, specializes `Lower<ShapeTag>`
-for every shape the EML theory emits, and exposes `EmlBackend`
-(handler bundle for `InterpretForRuntime`) and `EmlRuntime`
+raw CallTree action shapes, derives `Decision` / `SavedFrame`
+aliases from `SupportedShapes`, and exposes `EmlBackend`
+(an instantiation of `BackendBundle`) and `EmlRuntime`
 (semantic-operation interface consumed by the search basis).
 
 **`theory::eml::`** owns the basis declarations:
@@ -304,7 +304,8 @@ interfaces:
 - `rewrite::shapes::*` — library vocabulary for lowering shapes;
   backend whitelists its `SupportedShapes`; `BackendCoversTheory`
   audits coverage.
-- `backend::gpu::eml::Lower<ShapeTag>::emit` — backend provides;
+- `Backend::Lower<ShapeTag>::emit` — `backend::gpu::Lower<Backend, ShapeTag>`
+  provides;
   the runtime interpreter invokes.
 - `rewrite::CanonicalProgramFor_t<Theory, Op>` — library computes
   from the theory's `ProgramFor<Op>`; all audits and interpreters
@@ -826,7 +827,7 @@ The library ships two catamorphism scaffolds over the Program AST.
 Decision-emitting catamorphism. It drives the kernel's runtime
 rewriting. Backends provide handlers for matching
 (`MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck`) and
-lowering (`Lower<ShapeTag>`); the scaffold walks
+lowering (`Backend::Lower<ShapeTag>`); the scaffold walks
 `CanonicalProgramFor_t<Theory, Op>`, invokes handlers per rule,
 and emits a `Decision` for the first-fired rule (or signals the
 caller should fall through to the backend's `TerminalEmit<Op>`).
@@ -1150,7 +1151,7 @@ converts a raw `expr::Build<...>` action tree into a canonical
   unary:** routes to `errors::UnsupportedPlanShape<Build>` via the
   `recursive_two_unsupported` fallback. The error template is
   instantiated only when a downstream `canonical_plan` /
-  `Lower<ShapeTag>` site consumes the type — that use point fires
+  `Backend::Lower<ShapeTag>` site consumes the type — that use point fires
   the `static_assert(sizeof(Build) == 0)` inside the error
   template. Hand-write a `canonical_plan<MyBuild>` specialization
   to bypass. Verified by the `SyntheticBothDeep` assertion, which
@@ -1454,20 +1455,21 @@ above) and strip a level. The localized guard gives a synthesis-
 site diagnostic; theory-wide enforcement is the
 `UnwrapRulePlanSafety<SupportedShapes>` audit.
 
-**`Lower<ShapeTag>` specializations** (`lower.cuh`): one per
-supported shape, emitting a `Decision` via `done`, `tail`, or
-`call`-with-Kont. `Lower<CallTree<Plan>>` resolves the head and
-saved frame for the first stage via `resolve_head` / `fill_saved`
-and emits a `CALL` with the synthesized `TreeKont<HeadStage, Rest>`.
+**`Lower<Backend, ShapeTag>` specializations** (`backend/gpu/lower.cuh`):
+generic lowerers for `PureReturn`, `ReturnCompute`, `TailInto`, and
+`CallTree`, emitting a `Decision` via DONE, TAIL, or CALL-with-Kont.
+`Lower<CallTree<Plan>>` resolves the head and saved frame for the
+first stage via `resolve_head` / `fill_saved` and emits a `CALL` with
+the synthesized `TreeKont<HeadStage, Rest>`.
 
 **`MatchAppliesAt` / `MatchExtractBindings` / `MatchValueCheck`**
-(`match_eval.cuh`): the pool-walking matcher machinery.
+(`backend/gpu/match_eval.cuh`): the pool-walking matcher machinery.
 `MatchExtractBindings` is compile-time-resolved; depth is bounded
 by the Match's structural depth.
 
 **`AlgEntry<Op>`** (`handlers.cuh`): unified binary/unary entry
-parameterized on `syntax::eml::is_binary_v<Op>`. Accepts the
-`prebuilt` bit and dispatches:
+parameterized on `rewrite::ArityOf<Op>`. Accepts the `prebuilt` bit
+and dispatches:
 
 - `prebuilt == false`: dispatch on `a.kind` (and `b.kind` for
   binary) via `DispatchBinOp<Op>` / `DispatchUnOp<Op>`.
@@ -1477,40 +1479,22 @@ parameterized on `syntax::eml::is_binary_v<Op>`. Accepts the
   which case the plan must never pre-build that node — EML only
   sets this for `Recip`).
 
-`entry_handler_for<AlgTag>` maps every tag in `Algs` to its
-`AlgEntry<Op>` specialization. A compile-time audit
-(`all_have_handlers<Algs>`) surfaces the first missing handler via
-`rewrite::errors::MissingAlgHandler<Alg>`.
-
 **`AlgDispatchEntry`** (`handlers.cuh`): the top-level
 runtime-to-compile-time bridge. Walks the `Algs` tuple with
 `if` + `if constexpr`, routing on the runtime `alg` index to the
 right `AlgEntry<Op>::apply`. NVCC compiles the chain to a jump
 table.
 
-**`EmlBackend`** (`handlers.cuh`): the aggregate that bundles
-every handler `InterpretForRuntime` asks for:
+**`EmlBackend`** (`handlers.cuh`): the `BackendBundle`
+instantiation that bundles every handler `InterpretForRuntime` asks
+for:
 
 ```cpp
-struct EmlBackend {
-    using state_t    = backend::gpu::State;
-    using decision_t = Decision;
-    template <class... Ks> using child_exprs_t = ChildExprs<Ks...>;
-    template <size_t N>    using bindings_t    = Bindings<N>;
-
-    template <class M, class Op, class... Ks>
-    using MatchAppliesAt = backend::gpu::eml::MatchAppliesAt<M, Op, Ks...>;
-    template <class M> using MatchExtractBindings =
-        backend::gpu::eml::MatchExtractBindings<M>;
-    template <class M> using MatchValueCheck =
-        backend::gpu::eml::MatchValueCheck<M>;
-    template <class ShapeTag> using Lower =
-        backend::gpu::eml::Lower<ShapeTag>;
-    template <class Op> using TerminalEmit =
-        backend::gpu::eml::TerminalEmit<Op>;
-
-    using SupportedShapes = backend::gpu::eml::SupportedShapes;
-};
+struct EmlBackend
+  : backend::gpu::BackendBundle<
+        EmlBackend, theory::eml::EmlTheory, eml_tag,
+        State, Decision, SavedFrame, Frame, Algs, SupportedShapes,
+        AllKonts, Mul, Sub, Add, Ln, Exp, Recip> {};
 ```
 
 **`EmlRuntime`** (`handlers.cuh`): the semantic-operation interface
@@ -1758,9 +1742,6 @@ struct DuplicateSupportedShape { /* ... */ };
 template <class Theory, class Op,
           bool DeclaredUnwrap, bool HasSelfInverseRule>
 struct UnwrapRuleMismatch { /* ... */ };
-
-template <class Alg>
-struct MissingAlgHandler { /* ... */ };
 
 template <class Build>
 struct UnsupportedPlanShape { /* ... */ };
@@ -2183,24 +2164,15 @@ abstraction-first:
   no unparameterized short-name aliases.
 
 - **TT GPU backend and ternary search kernel**. The TT theory
-  (`syntax/tt/`, `theory/tt/`) exists at the rewrite-library level
-  with every library-side audit passing. A GPU backend + kernel
-  for T-basis search requires (a) a `rewrite::ternary_t` arity tag
-  + `intern_ternary<Op>` pool helper (library scaffold; T is not
-  in TT's canonical-form kind universe, but the arity tag makes
-  future ternary canonical ops possible), (b) a ternary
-  `AlgEntry<Op>` dispatch path in a new `backend/gpu/tt/` layer,
-  (c) a Fuss-Catalan ternary-tree enumerator delivered by the
-  arbitrary-arity-base work above, (d) a new `kernel_tt.cu` entry
-  point + `tt_search_basis.cuh` (Combine, Target dispatch), and
-  (e) wiring a `--base tt` option in `tree-search`. The new
-  `backend/gpu/tt/` mirrors `backend/gpu/eml/` but consumes
-  `syntax::tt::*` and `theory::tt::*`. Because today's
-  `backend::gpu::` "generic" layer hardcodes `syntax::eml::*`
-  types (`decision.cuh`, `hylo.cuh`, `konts.cuh`, `lower.cuh`,
-  `flat_pool_machine.cuh`), a preliminary genericization pass is
-  required before `backend::gpu::tt::` can instantiate the generic
-  machinery. Approach is under research; see deferrals below.
+  (`syntax/tt/`, `theory/tt/`) and backend shape layer
+  (`backend/gpu/tt/`) now instantiate the generic runtime scaffolding:
+  TT has a `SupportedShapes` tuple, `canonical_plan<Raw*>`
+  specializations for its CallTree rules, `TtBackend`, and backend-side
+  shape/plan audits. A full T-basis search kernel still requires
+  (a) arbitrary-arity search enumeration / bytecode plumbing for
+  ternary trees, (b) a new `kernel_tt.cu` entry point +
+  `tt_search_basis.cuh` (Combine, Target dispatch), and (c) wiring a
+  `--base tt` option in `tree-search`.
 
 The following TT-related items are **explicitly deferred** and
 tracked here so they do not re-enter scope silently:
@@ -2213,17 +2185,13 @@ tracked here so they do not re-enter scope silently:
   / `kernel_frontier_ep.cu`; the library and theory layers should
   need no further changes.
 
-- **CallTree-shape TT rules**. TT currently omits `sub_ln_ln`,
-  `add_ln_ln`, and `recip_mul`-as-`Distribution` because those
-  require backend-side `canonical_plan<Raw*>` specializations that
-  the TT backend will define. These will be added as a follow-up
-  commit once the TT backend is operational. Audit gaps from this
-  omission are already recorded in
-  `theory/tt/audits.cuh::TtRearrangementAllowList`'s context
-  comments; no new allow-list entries are required.
-
 Several concerns previously tracked here are now enforced
 structurally and need no separate follow-up:
+
+- TT CallTree-shape rules (`sub_ln_ln`, `add_ln_ln`, and
+  `recip_mul` as `Distribution<Recip, Mul>`) are covered by
+  `backend/gpu/tt/supported_shapes.cuh` and audited through
+  `BackendCoversTheory`.
 
 - Unreachable `UnsupportedPlanShape<Build>` routing and absent
   exercise: `PlanInternBoundByOpArity` and
@@ -2298,7 +2266,7 @@ through interned `Expr` handles.
 | Involution | An operation that is its own inverse: `F(F(x)) = x`. |
 | Kind | A constructor type (`Mul`, `Sub`, `Ln`, `Rat`, `Undef`, ...). |
 | Kont | Synthesized continuation type for a CALL decision. Registered in `AllKonts` with a compile-time index. |
-| Lowering | Translation of a semantic Action to execution-layer `Decision`. Library-parameterized via `Lower<ShapeTag>` specializations. |
+| Lowering | Translation of a semantic Action to execution-layer `Decision`. Library-parameterized via `Lower<Backend, ShapeTag>` specializations. |
 | Match | A pattern that recognizes an expression shape. Expressed in the Match DSL. |
 | `MatchAppliesAt` | Backend handler returning compile-time applicability of a Match at `(Op, ChildKinds...)`. |
 | `MatchExtractBindings` | Backend handler that walks the pool following Match's Shape structure and returns `Bindings<N>`. |
@@ -2370,19 +2338,23 @@ through interned `Expr` handles.
 | `decision.cuh` | `SavedFrameN<N>`, `DecisionT<SF>` |
 | `hylo.cuh` | Generic `hylo_run` trampoline |
 | `konts.cuh` | `TreeKont`, `KontsFor`, `CollectKontsFromShapes`, `kont_dispatch_impl`, `index_of_v` |
-| `lower.cuh` | Primary `Lower<ShapeTag>` template (EML pins specializations) |
+| `bindings.cuh` | Tag-keyed `ChildExprs` and `Bindings` aggregates |
+| `resolve.cuh` | Generic `resolve_value<Tag, E>` expression resolver |
+| `match_eval.cuh` | Generic match applicability, binding extraction, and value-check machinery |
+| `lower.cuh` | Generic `Lower<Backend, ShapeTag>` specializations |
+| `runtime_types.cuh` | Generic `RuntimeTypes<Tag, SupportedShapes>` deriving `kMaxSavedSlots`, `SavedFrame`, `Decision`, and `Frame` |
+| `alg_dispatch.cuh` | Generic `TerminalEmit`, `KontDispatch`, and `AlgDispatch` |
+| `dispatch_common.cuh` | Generic op dispatch visitors, `StandardDispatchPolicy`, and `Runtime` |
+| `backend_bundle.cuh` | CRTP associated-type bundle shared by EML, TT, and future backends |
 
 ### EML backend (`backend/gpu/eml/`)
 
 | File | Role |
 | --- | --- |
 | `alg.cuh` | `AlgMul/Sub/Add/Ln/Exp/Recip`, `Algs` tuple, `alg_index_v`, `alg_tag_for<Op>` |
-| `rewrite_logic.cuh` | Concrete `Decision`, `SavedFrame`, `Frame` aliases; `kMaxSavedSlots`; `done`, `tail` factories |
+| `rewrite_logic.cuh` | EML aliases for generic `RuntimeTypes<eml_tag, SupportedShapes>` |
 | `supported_shapes.cuh` | `SupportedShapes` tuple; `derive::build_to_plan` metaprogram; Raw* action-tree shapes + metaprogram verification; `canonical_plan<RawShape>` specializations; `AllKonts`, `all_kont_index_v` |
-| `resolve.cuh` | `intern_for_{unary,binary}<Op>` wrappers + `resolve_value<E>` walker that converts `rewrite::expr::*` trees (Ref / Canonical / Build / Compute) into concrete Exprs against `Bindings`. Used by `Lower` specializations for `PureReturn`, `ReturnCompute`, and `TailInto`. (The Plan-stage resolvers `resolve_head` / `resolve_barg` / `fill_saved` live in `rewrite/plan.cuh`.) |
-| `match_eval.cuh` | `MatchAppliesAt`, `MatchExtractBindings`, `MatchValueCheck` |
-| `lower.cuh` | `Lower<ShapeTag>` specializations for the EML shapes |
-| `handlers.cuh` | `KontDispatch`, `TerminalEmit<Op>`, `EmlBackend` aggregate, `AlgEntry<Op>`, `entry_handler_for<AlgTag>`, `AlgDispatchEntry`, `sym_*` helpers, `EmlRuntime` |
+| `handlers.cuh` | `EmlBackend` instantiation of `BackendBundle`; `KontDispatch`, `AlgDispatchEntry`, and `EmlRuntime` aliases |
 
 ### Theory (`theory/eml/`)
 
@@ -2401,21 +2373,32 @@ The TT basis supports the ternary search operator
 `T(x, y, z) = exp(x) · ln(z) · recip(ln(x)) · recip(exp(y))`. The
 canonical-form alphabet is a parallel of EML's (Mul, Sub, Add, Ln,
 Exp, Recip) — T itself is the search atom, not a canonical-form kind.
-This sub-tree exists at the rewrite-library level; a GPU backend +
-ternary search kernel is deferred (see Part VIII "Remaining work").
+This sub-tree exists at the rewrite-library and backend-shape levels;
+the ternary search kernel is deferred (see Part VIII "Remaining work").
 
 | File | Role |
 | --- | --- |
 | `seeds.cuh` | Parallel to `theory/eml/seeds.cuh`, plus `CanonVar2` (T is 3-variable) |
 | `domains.cuh` | Same `HasUndef` / `FiniteDomain` / `HasOneInfinite` family, on `syntax::tt::*` kinds |
-| `theory.cuh` | `TtTheory` + `ProgramFor<Op>` for each canonical-form op. Rules restricted to flat shapes (no CallTree) so the library-level audits pass without a GPU backend |
-| `compute_properties.cuh` | `theory_properties_of<Prim>` on TT seeds |
+| `theory.cuh` | `TtTheory` + `ProgramFor<Op>` for each canonical-form op, including TT's CallTree-shape `sub_ln_ln`, `add_ln_ln`, and `recip_mul` rules |
+| `compute_properties.cuh` | `theory_properties_of<Prim>` on TT seeds plus `OverflowPolicy`, `BackendRatIntern`, and `BackendInternFor` bridges for TT State |
 | `plan_properties.cuh` | `has_unwrap_rule<syntax::tt::Recip>` |
-| `audits.cuh` | Library-level audit block: TheoryExhaustiveFor, NoConflictingRules, NegationEncodingConsistent, Commutative/AbelianGroup/DistinctIdentityAbsorber, NoCircularHomomorphisms, MeasureConsistency, AllRulesNamed, RuleNamedUnique, NoUnclassifiedRules (+ allow-list for `tt_sub_zero_sub_zero_x`), AllowListMembersExist, BuildArityConsistent, UnwrapRuleConsistent, EveryClassificationHasMeasure, per-op NormalizeProgram idempotence. Backend-side audits (BackendCoversTheory, NoDuplicateShapes, PlanSavedCanonicalFreeness, PlanInternBoundByOpArity, UnwrapRulePlanSafety) are deferred until a TT backend exists. |
+| `audits.cuh` | TT audit block: theory-level audits plus backend shape/plan audits (`BackendCoversTheory`, `NoDuplicateShapes`, `PlanInvariants`, `PlanInternBoundByOpArity`, `PlanSavedCanonicalFreeness`, `UnwrapRulePlanSafety`) against `backend::gpu::tt::SupportedShapes` |
 
 Compilation of TT's audit block is verified by `tests/tt_theory_audits.rs`,
 which nvcc-compiles `tests/tt_theory_audits/driver.cu` to PTX and
 asserts every `static_assert` passes.
+
+### TT backend (`backend/gpu/tt/`)
+
+| File | Role |
+| --- | --- |
+| `alg.cuh` | TT `Algs` tuple and `alg_index_v` / `alg_tag_for<Op>` aliases |
+| `pool.cuh` | TT `PoolPolicy`, `State`, `init_state`, witness leaf mapping, and generic pool-helper re-exports |
+| `traits.cuh` | `BasisTraits<tt_tag>` specialization |
+| `supported_shapes.cuh` | TT `SupportedShapes`; Raw CallTree action shapes; `canonical_plan<RawShape>` specializations; `AllKonts` |
+| `rewrite_logic.cuh` | TT aliases for generic `RuntimeTypes<tt_tag, SupportedShapes>` |
+| `handlers.cuh` | `TtBackend` instantiation of `BackendBundle`; `KontDispatch`, `AlgDispatchEntry`, and `TtRuntime` aliases |
 
 ### Syntax (`syntax/`)
 
@@ -2458,7 +2441,7 @@ asserts every `static_assert` passes.
 | `tests/rule_tracing_e2e.rs` | Rebuilds with `--features rule-tracing`, exercises rule-firing printf pipeline |
 | `tests/ptx_invariants.rs` | Inspects compiled PTX blobs (no GPU required) |
 | `tests/renderer_witness.rs` + `tests/renderer_witness/` | nvcc-compiles a host driver that exercises MeasureReport / CostReport at runtime; greps stdout for expected substrings |
-| `tests/tt_theory_audits.rs` + `tests/tt_theory_audits/` | nvcc-compiles TT's audit block standalone (TT has no kernel TU yet); verifies library-level TT theory compiles cleanly |
+| `tests/tt_theory_audits.rs` + `tests/tt_theory_audits/` | nvcc-compiles TT's audit block standalone (TT has no kernel TU yet); verifies theory and backend-shape audits compile cleanly |
 
 ### Build
 

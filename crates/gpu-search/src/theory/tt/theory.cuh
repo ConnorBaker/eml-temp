@@ -10,12 +10,10 @@
 // plus the usual variables / literals / infinities / undef.
 //
 // Rules are drawn from `theory::common::standard_rules`, parameterized
-// on `TtTheory` via its member `TheoryTraits` types. TT inherits every
-// shared rule verbatim; it has no basis-specific extras in this pass.
-// The CallTree-shape EML rules (sub_ln_ln, add_ln_ln, recip_mul as
-// Distribution) are deferred — they need backend-side `canonical_plan`
-// specializations that will land with the TT GPU backend follow-up
-// (DESIGN.md §"Active multi-basis workstream").
+// on `TtTheory` via its member `TheoryTraits` types. TT inherits shared
+// flat rules verbatim and adds the CallTree-shape homomorphism /
+// distribution rules once the TT backend's supported-shape registry is
+// visible.
 
 #include <tuple>
 
@@ -82,6 +80,10 @@ static_assert(theory::common::TheoryTraitsC<TtTheory>,
               "TtTheory must satisfy theory::common::TheoryTraitsC.");
 
 namespace sr = theory::common::standard_rules;
+namespace mat = rewrite::match;
+namespace act = rewrite::action;
+namespace exp = rewrite::expr;
+namespace met = rewrite::meta;
 
 // ---------- Mul ----------
 // Subset of EML's Mul program — no sign-propagation rules for
@@ -106,10 +108,10 @@ struct TtTheory::ProgramFor<Mul> {
 };
 
 // ---------- Sub ----------
-// Subset of EML's Sub program — no sub_zero_ln, nested-Sub rearrangements,
-// or sub_ln_ln HomomorphismWithInv. Retains flat identities and the
-// double-negation (sub_zero_sub_zero_x) required by
-// NegationEncodingConsistent.
+// Subset of EML's Sub program — no sub_zero_ln or nested-Sub
+// rearrangements yet. Retains flat identities, the double-negation
+// (sub_zero_sub_zero_x) required by NegationEncodingConsistent, and the
+// CallTree-shape sub_ln_ln homomorphism.
 template <>
 struct TtTheory::ProgramFor<Sub> {
     using type = rewrite::Seq<
@@ -124,12 +126,20 @@ struct TtTheory::ProgramFor<Sub> {
         sr::SubXPosInf<TtTheory>,
         sr::SubPosInfX<TtTheory>,
         sr::SubNegInfX<TtTheory>,
+        rewrite::Rule<mat::Shape<Sub,
+                                 mat::Shape<Ln, mat::Var<0>>,
+                                 mat::Shape<Ln, mat::Var<1>>>,
+                      act::Normalize<exp::Build<Ln,
+                          exp::Build<Mul, act::Ref<0>,
+                              exp::Build<Recip, act::Ref<1>>>>>,
+                      met::Tag<"sub_ln_ln">>,
         rewrite::Terminal<Sub>
     >;
 };
 
 // ---------- Add ----------
-// Subset of EML's Add program — no add_neg_left/right or add_ln_ln.
+// Subset of EML's Add program — no add_neg_left/right yet. Includes
+// the CallTree-shape add_ln_ln homomorphism.
 template <>
 struct TtTheory::ProgramFor<Add> {
     using type = rewrite::Seq<
@@ -140,6 +150,12 @@ struct TtTheory::ProgramFor<Add> {
         sr::AddNegInfX<TtTheory>,
         sr::AddIdentity<TtTheory>,
         sr::AddInverse<TtTheory>,
+        rewrite::Rule<mat::Shape<Add,
+                                 mat::Shape<Ln, mat::Var<0>>,
+                                 mat::Shape<Ln, mat::Var<1>>>,
+                      act::Normalize<exp::Build<Ln,
+                          exp::Build<Mul, act::Ref<0>, act::Ref<1>>>>,
+                      met::Tag<"add_ln_ln">>,
         rewrite::Terminal<Add>
     >;
 };
@@ -173,8 +189,8 @@ struct TtTheory::ProgramFor<Exp> {
 };
 
 // ---------- Recip ----------
-// Subset of EML's Recip program — no recip_mul (Distribution<Recip, Mul>
-// is CallTree-shape and deferred until a TT backend exists).
+// Subset of EML's Recip program plus the CallTree-shape recip_mul
+// Distribution<Recip, Mul> rule.
 template <>
 struct TtTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
@@ -185,6 +201,11 @@ struct TtTheory::ProgramFor<Recip> {
         sr::RecipZero<TtTheory>,
         sr::RecipOne<TtTheory>,
         sr::RecipNegOne<TtTheory>,
+        rewrite::Rule<mat::Shape<Recip, mat::Shape<Mul, mat::Var<0>, mat::Var<1>>>,
+                      act::Normalize<exp::Build<Mul,
+                          exp::Build<Recip, act::Ref<0>>,
+                          exp::Build<Recip, act::Ref<1>>>>,
+                      met::Tag<"recip_mul">>,
         rewrite::Terminal<Recip>
     >;
 };
