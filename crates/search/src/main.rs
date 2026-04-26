@@ -8,7 +8,7 @@ mod generate;
 mod targets;
 
 use clap::{Parser, Subcommand};
-use expr_dag::{Base, Eml};
+use expr_dag::{Base, Eml, Tt};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -16,8 +16,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 fn resolve_base(name: &str) -> Box<dyn Base> {
     match name {
         "eml" => Box::new(Eml),
+        "tt" => Box::new(Tt),
         _ => {
-            eprintln!("Unknown base: {name}. Available: eml");
+            eprintln!("Unknown base: {name}. Available: eml, tt");
             std::process::exit(1);
         }
     }

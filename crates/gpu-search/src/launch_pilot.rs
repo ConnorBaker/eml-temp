@@ -64,6 +64,12 @@ pub fn gpu_pilot_at_k(
     is_binary: bool,
     catalan: &[u64],
 ) -> Result<PilotResult, String> {
+    if base.name() != "eml" {
+        return Err(format!(
+            "pilot kernel currently supports only base 'eml'; got '{}'",
+            base.name()
+        ));
+    }
     let num_leaves = (k + 1) / 2;
     let n = num_leaves as usize;
     let num_shapes_u64 = catalan[n - 1];
@@ -240,6 +246,12 @@ pub fn gpu_pilot_raw(
     is_binary: bool,
     catalan: &[u64],
 ) -> Result<RawPilotResult, String> {
+    if base.name() != "eml" {
+        return Err(format!(
+            "raw pilot kernel currently supports only base 'eml'; got '{}'",
+            base.name()
+        ));
+    }
     let num_leaves = (k + 1) / 2;
     let n = num_leaves as usize;
     let num_shapes_u64 = catalan[n - 1];

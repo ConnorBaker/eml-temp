@@ -1,14 +1,14 @@
 //! Compiles the TT theory's audit block standalone.
 //!
-//! The TT basis has theory and backend-shape audits, but no kernel TU
-//! yet — so TT isn't included in the main kernel build. This test
-//! closes the gap: it shells out to `nvcc` to compile
+//! The TT basis has theory and backend-shape audits in the main TT
+//! search kernel build. This test also compiles that audit block
+//! standalone: it shells out to `nvcc` to compile
 //! `tests/tt_theory_audits/driver.cu` to PTX, asserting that every
 //! `static_assert` in TT's audit block passes.
 //!
 //! If a classifier refactor breaks TT's zero-Rearrangement audit, or
 //! a NormalizeProgram change breaks idempotence on a TT op, this
-//! catches it without requiring a full TT kernel.
+//! catches it without requiring the full TT search kernel TU.
 //!
 //! Gated on `nvcc` availability; returns cleanly on CUDA-less hosts.
 

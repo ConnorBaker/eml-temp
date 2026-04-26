@@ -3,8 +3,9 @@
 // theory::tt  — static_assert audit block for the TT theory.
 //
 // Mirror of theory::eml::audits for TT. Backend-side shape/plan audits
-// run against backend::gpu::tt::SupportedShapes; TT still has no kernel
-// entrypoint, but the rewrite backend contract is checked here.
+// run against backend::gpu::tt::SupportedShapes. This header is compiled
+// both by the TT search kernel TU and by a standalone test driver so the
+// rewrite backend contract stays checked outside full kernel builds too.
 
 #include "../../rewrite/audits.cuh"
 #include "../../rewrite/algebra_laws.cuh"

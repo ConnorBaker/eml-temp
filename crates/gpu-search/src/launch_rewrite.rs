@@ -14,26 +14,105 @@
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 
 use crate::bytecode;
-use crate::module_image::{SEARCH, load_kernel_module};
+use crate::module_image::{SEARCH, TT_SEARCH, load_kernel_module};
 use expr_dag::Base;
 
-/// Maximum hits per kernel launch.
-const MAX_HITS: usize = 1_048_576;
+mod kernel_config {
+    include!(concat!(env!("OUT_DIR"), "/kernel_config.rs"));
+}
 
-/// Target IDs matching the EML search basis target order in
-/// `src/eml_search_basis.cuh`.
+/// Target IDs matching the search-basis target order in
+/// `src/{eml,tt}_search_basis.cuh`. `build.rs` checks those device-side
+/// tuples against the generated manifest used here.
 fn target_name_to_id(name: &str) -> Option<u32> {
-    match name {
-        "exp" => Some(0),
-        "ln" => Some(1),
-        "neg" => Some(2),
-        "recip" => Some(3),
-        "sub" => Some(4),
-        "add" => Some(5),
-        "mul" => Some(6),
-        "div" => Some(7),
-        "sqr" => Some(8),
-        _ => None,
+    kernel_config::SEARCH_TARGET_NAMES
+        .iter()
+        .position(|candidate| *candidate == name)
+        .map(|id| id as u32)
+}
+
+pub fn gpu_search_rewrite_supported_targets() -> &'static [&'static str] {
+    kernel_config::SEARCH_TARGET_NAMES
+}
+
+pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
+    target_name_to_id(name).is_some()
+}
+
+fn search_kernel_for(
+    base: &dyn Base,
+    is_binary_target: bool,
+) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
+    match (base.name(), is_binary_target) {
+        ("eml", false) => Ok((&SEARCH, crate::kernels::SEARCH_UNARY)),
+        ("eml", true) => Ok((&SEARCH, crate::kernels::SEARCH_BINARY)),
+        ("tt", false) => Ok((&TT_SEARCH, crate::kernels::TT_SEARCH_UNARY)),
+        ("tt", true) => Ok((&TT_SEARCH, crate::kernels::TT_SEARCH_BINARY)),
+        (name, _) => Err(format!(
+            "GPU rewrite search has no kernel image for base '{name}'. \
+             Supported GPU bases: eml, tt."
+        )),
+    }
+}
+
+fn k_to_internal_and_leaves(k: u32, arity: usize) -> Result<(usize, u32), String> {
+    if arity < 2 {
+        return Err(format!("base arity must be at least 2, got {arity}"));
+    }
+    if k < 1 {
+        return Err(format!("K must be at least 1, got K={k}"));
+    }
+    let arity_u32 = arity as u32;
+    let rest = k - 1;
+    if rest % arity_u32 != 0 {
+        return Err(format!(
+            "K={k} is not a valid total node count for arity-{arity} trees; \
+             valid K satisfy K = {arity}*n + 1."
+        ));
+    }
+    let num_internal = (rest / arity_u32) as usize;
+    let num_leaves = ((arity - 1) * num_internal + 1) as u32;
+    Ok((num_internal, num_leaves))
+}
+
+fn format_tree_sexp_from_bytecode(
+    base: &dyn Base,
+    leaves: &[expr_dag::Leaf],
+    bytecode: &[u8],
+    leaf_code: &[u8],
+) -> Result<String, String> {
+    let arity = base.arity();
+    let tag = base.sexp_tag();
+    let mut stack: Vec<String> = Vec::with_capacity(bytecode.len());
+    for &op in bytecode {
+        if op != bytecode::OP_APPLY {
+            let leaf_pos = op as usize;
+            let leaf_kind = *leaf_code.get(leaf_pos).ok_or_else(|| {
+                format!("bytecode leaf index {leaf_pos} exceeds leaf assignment length")
+            })? as usize;
+            let leaf = leaves
+                .get(leaf_kind)
+                .ok_or_else(|| format!("leaf kind {leaf_kind} exceeds leaf alphabet length"))?;
+            stack.push(leaf.sexp.to_string());
+            continue;
+        }
+
+        if stack.len() < arity {
+            return Err(format!(
+                "malformed bytecode for base '{}': apply needs {arity} operands, stack has {}",
+                base.name(),
+                stack.len()
+            ));
+        }
+        let children = stack.split_off(stack.len() - arity);
+        stack.push(format!("({tag} {})", children.join(" ")));
+    }
+    match stack.len() {
+        1 => Ok(stack.pop().unwrap()),
+        n => Err(format!(
+            "malformed bytecode for base '{}': final stack has {n} entries",
+            base.name()
+        )),
     }
 }
 
@@ -48,18 +127,33 @@ pub fn gpu_search_rewrite_at_k(
     base: &dyn Base,
     target_name: &str,
     is_binary: bool,
-    catalan: &[u64],
+    shape_counts: &[u64],
 ) -> Result<Vec<(String, u32)>, String> {
     let target_id = target_name_to_id(target_name)
         .ok_or_else(|| format!("Target '{target_name}' not supported by rewrite kernel"))?;
 
-    let num_leaves = (k + 1) / 2;
+    let arity = base.arity();
+    let (num_internal, num_leaves) = k_to_internal_and_leaves(k, arity)?;
+    if num_leaves > kernel_config::MAX_LEAVES {
+        return Err(format!(
+            "K={k} has {num_leaves} leaves for base '{}', exceeding the rewrite kernel's \
+             MAX_LEAVES={}. Increase MAX_LEAVES in rewrite_kernel_config.cuh and rebuild.",
+            base.name(),
+            kernel_config::MAX_LEAVES
+        ));
+    }
     let n = num_leaves as usize;
-    let num_shapes_u64 = catalan[n - 1];
+    let num_shapes_u64 = *shape_counts.get(num_internal).ok_or_else(|| {
+        format!(
+            "shape-count table too short for base '{}' at K={k}: \
+             need index {num_internal}",
+            base.name()
+        )
+    })?;
     if num_shapes_u64 > u32::MAX as u64 {
         return Err(format!(
             "Number of shapes ({num_shapes_u64}) exceeds u32::MAX at K={k}. \
-             Catalan number too large for GPU kernel parameter."
+             Fuss-Catalan number too large for GPU kernel parameter."
         ));
     }
     let num_shapes = num_shapes_u64 as u32;
@@ -69,20 +163,19 @@ pub fn gpu_search_rewrite_at_k(
         base.unary_leaves()
     };
     let num_types = leaves.len() as u64;
-    let kernel_name = if is_binary {
-        crate::kernels::SEARCH_BINARY
-    } else {
-        crate::kernels::SEARCH_UNARY
-    };
-    let assignments_per_shape = num_types.pow(num_leaves);
+    let (module_spec, kernel_name) = search_kernel_for(base, is_binary)?;
+    let assignments_per_shape = num_types
+        .checked_pow(num_leaves)
+        .ok_or_else(|| format!("assignments_per_shape overflows u64 at K={k}"))?;
 
     eprintln!(
-        "  GPU-rewrite K={k}: {num_shapes} shapes x {assignments_per_shape} assignments = {} trees",
+        "  GPU-rewrite base={} K={k}: {num_shapes} shapes x {assignments_per_shape} assignments = {} trees",
+        base.name(),
         (num_shapes as u64).saturating_mul(assignments_per_shape)
     );
 
     // Compile all shapes to bytecode and pack contiguously
-    let all_bytecodes = bytecode::compile_all_shapes(base.arity(), num_leaves, catalan);
+    let all_bytecodes = bytecode::compile_all_shapes(arity, num_leaves, shape_counts);
     let num_instrs = all_bytecodes.first().map_or(0, |bc| bc.len()) as u32;
     let packed_bytecodes: Vec<u8> = all_bytecodes
         .iter()
@@ -107,7 +200,7 @@ pub fn gpu_search_rewrite_at_k(
 
     let stream = ctx.default_stream();
 
-    let module = load_kernel_module(&ctx, &SEARCH)?;
+    let module = load_kernel_module(&ctx, module_spec)?;
     let func = module
         .load_function(kernel_name)
         .map_err(|e| format!("Rewrite kernel function '{kernel_name}' not found: {e}"))?;
@@ -119,7 +212,7 @@ pub fn gpu_search_rewrite_at_k(
 
     // Allocate output buffers
     let mut d_hit_ids: CudaSlice<u64> = stream
-        .alloc_zeros(MAX_HITS)
+        .alloc_zeros(kernel_config::MAX_HITS)
         .map_err(|e| format!("Failed to allocate hit buffer: {e}"))?;
     let mut d_hit_count: CudaSlice<u32> = stream
         .alloc_zeros(1)
@@ -185,10 +278,11 @@ pub fn gpu_search_rewrite_at_k(
              rewrite search results would be incomplete"
         ));
     }
-    if count > MAX_HITS {
+    if count > kernel_config::MAX_HITS {
         return Err(format!(
             "hit buffer overflow at K={k}: kernel recorded {count} hits but host buffer holds \
-             only {MAX_HITS}; rewrite search results would be incomplete"
+             only {}; rewrite search results would be incomplete",
+            kernel_config::MAX_HITS
         ));
     }
 
@@ -203,27 +297,57 @@ pub fn gpu_search_rewrite_at_k(
             let shape_rank = (global_id / assignments_per_shape) as u64;
             let assign_id = global_id % assignments_per_shape;
 
-            let mut leaf_arr = [0u8; 16];
+            let mut leaf_arr = vec![0u8; n];
             let mut tmp = assign_id;
             for i in (0..n).rev() {
                 leaf_arr[i] = (tmp % num_types) as u8;
                 tmp /= num_types;
             }
-            let leaf_arr_vec: Vec<u8> = (0..n).map(|i| leaf_arr[i]).collect();
-            let mut off = 0;
-            let sexp = crate::format_tree_sexp_for_verify(
+            let sexp = format_tree_sexp_from_bytecode(
                 base,
                 &leaves,
-                num_leaves,
-                shape_rank,
-                &leaf_arr_vec,
-                &mut off,
-                catalan,
-            );
+                &all_bytecodes[shape_rank as usize],
+                &leaf_arr,
+            )?;
             eprintln!("  *** HIT (rewrite): K={k} {sexp}");
             all_hits.push((sexp, k));
         }
     }
 
     Ok(all_hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_target_ids_match_generated_manifest() {
+        let expected = [
+            ("exp", 0),
+            ("ln", 1),
+            ("neg", 2),
+            ("recip", 3),
+            ("sub", 4),
+            ("add", 5),
+            ("mul", 6),
+            ("div", 7),
+            ("sqr", 8),
+        ];
+        assert_eq!(kernel_config::SEARCH_TARGET_NAMES.len(), expected.len());
+        for (name, id) in expected {
+            assert_eq!(target_name_to_id(name), Some(id));
+        }
+        assert_eq!(target_name_to_id("sqrt"), None);
+    }
+
+    #[test]
+    fn k_to_internal_and_leaves_handles_ternary_tt_sizes() {
+        assert_eq!(k_to_internal_and_leaves(1, 3), Ok((0, 1)));
+        assert_eq!(k_to_internal_and_leaves(4, 3), Ok((1, 3)));
+        assert_eq!(k_to_internal_and_leaves(7, 3), Ok((2, 5)));
+        assert!(k_to_internal_and_leaves(2, 3).is_err());
+        assert!(k_to_internal_and_leaves(3, 3).is_err());
+        assert!(k_to_internal_and_leaves(5, 3).is_err());
+    }
 }

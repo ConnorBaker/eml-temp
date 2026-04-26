@@ -4,8 +4,8 @@
 //! within budget, expected kernel entry points present).
 //!
 //! Runs without a GPU — inspects the PTX files as text. Covers every
-//! default per-kernel PTX blob (search, pilot, frontier, scatter) since
-//! the file-split refactor. A vprintf leak in any of them fails the
+//! default per-kernel PTX blob (EML search, TT search, pilot, frontier,
+//! scatter) since the file-split refactor. A vprintf leak in any of them fails the
 //! corresponding test.
 
 use std::fs;
@@ -16,6 +16,9 @@ use std::fs;
 /// target hash can't leak in.
 fn search_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_SEARCH_PTX").to_string()
+}
+fn tt_search_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_SEARCH_PTX").to_string()
 }
 fn pilot_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_PILOT_PTX").to_string()
@@ -108,6 +111,17 @@ fn both_batched_kernels_present() {
         "binary batched kernel ({}) missing from PTX",
         kernels::SEARCH_BINARY
     );
+    let tt_ptx = ptx_text_at(&tt_search_ptx_path());
+    assert!(
+        tt_ptx.contains(kernels::TT_SEARCH_UNARY),
+        "TT unary batched kernel ({}) missing from PTX",
+        kernels::TT_SEARCH_UNARY
+    );
+    assert!(
+        tt_ptx.contains(kernels::TT_SEARCH_BINARY),
+        "TT binary batched kernel ({}) missing from PTX",
+        kernels::TT_SEARCH_BINARY
+    );
 }
 
 /// vprintf-free check extends to the non-search PTX blobs: none of the
@@ -118,6 +132,7 @@ fn both_batched_kernels_present() {
 #[test]
 fn non_search_ptx_have_no_vprintf() {
     for (name, path) in [
+        ("tt-search", tt_search_ptx_path()),
         ("pilot", pilot_ptx_path()),
         ("frontier", frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
@@ -137,6 +152,9 @@ fn non_search_ptx_have_no_vprintf() {
 #[test]
 fn per_kernel_entry_points_present() {
     use gpu_search::kernels;
+    let tt_search = ptx_text_at(&tt_search_ptx_path());
+    assert!(tt_search.contains(kernels::TT_SEARCH_UNARY));
+    assert!(tt_search.contains(kernels::TT_SEARCH_BINARY));
     let pilot = ptx_text_at(&pilot_ptx_path());
     assert!(pilot.contains(kernels::PILOT_UNARY));
     assert!(pilot.contains(kernels::PILOT_BINARY));

@@ -1,0 +1,191 @@
+#include "../../src/tt_search_basis.cuh"
+
+extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
+    using Basis = TtSearchBasis;
+    using Runtime = typename Basis::runtime;
+    using State = typename Runtime::state_type;
+    using Expr = typename Runtime::expr_type;
+    using Leaf = typename Basis::Leaf;
+
+    State s;
+    Expr children[3];
+    uint32_t i = 0;
+
+    Runtime::init(&s);
+    children[0] = theory::tt::EXPR_VAR0;
+    children[1] = theory::tt::EXPR_RAT_ZERO;
+    children[2] = theory::tt::EXPR_VAR0;
+    out[i++] = (Basis::combine(&s, children) == Runtime::exp(&s, theory::tt::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    children[0] = theory::tt::EXPR_VAR0;
+    children[1] = theory::tt::EXPR_VAR0;
+    children[2] = theory::tt::EXPR_VAR0;
+    out[i++] = (Basis::combine(&s, children) == theory::tt::EXPR_RAT_ONE)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    children[0] = theory::tt::EXPR_VAR0;
+    children[1] = theory::tt::EXPR_RAT_ZERO;
+    children[2] = theory::tt::EXPR_RAT_ONE;
+    out[i++] = (Basis::combine(&s, children) == theory::tt::EXPR_RAT_ZERO)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    children[0] = theory::tt::EXPR_RAT_ONE;
+    children[1] = theory::tt::EXPR_RAT_ZERO;
+    children[2] = theory::tt::EXPR_VAR0;
+    out[i++] = Runtime::is_undef(Basis::combine(&s, children))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 0) == Runtime::exp(&s, theory::tt::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 1) == Runtime::ln(&s, theory::tt::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 2)
+                == Runtime::sub(&s, theory::tt::EXPR_RAT_ZERO, theory::tt::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 3) == Runtime::recip(&s, theory::tt::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 4)
+                == Runtime::sub(&s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 5)
+                == Runtime::add(&s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 6)
+                == Runtime::mul(&s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 7)
+                == Runtime::mul(&s, theory::tt::EXPR_VAR0,
+                                Runtime::recip(&s, theory::tt::EXPR_VAR1)))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 8)
+                == Runtime::mul(&s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    out[i++] = (Basis::max_target_id() == 8);
+
+    constexpr const Leaf* unary = Basis::template leaf_map<SearchArity::UNARY>();
+    constexpr const Leaf* binary = Basis::template leaf_map<SearchArity::BINARY>();
+    out[i++] = (Basis::template num_leaf_types<SearchArity::UNARY>() == 3
+                && unary[0] == Leaf::ONE
+                && unary[1] == Leaf::VAR0
+                && unary[2] == Leaf::NEGINF);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::leaf_expr(&s, unary[0]) == theory::tt::EXPR_RAT_ONE
+                && Basis::leaf_expr(&s, unary[1]) == theory::tt::EXPR_VAR0
+                && Basis::leaf_expr(&s, unary[2]) == theory::tt::EXPR_NEGINF)
+               && !Runtime::overflowed(s);
+
+    out[i++] = (Basis::template num_leaf_types<SearchArity::BINARY>() == 4
+                && binary[0] == Leaf::ONE
+                && binary[1] == Leaf::VAR0
+                && binary[2] == Leaf::VAR1
+                && binary[3] == Leaf::NEGINF);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::leaf_expr(&s, binary[0]) == theory::tt::EXPR_RAT_ONE
+                && Basis::leaf_expr(&s, binary[1]) == theory::tt::EXPR_VAR0
+                && Basis::leaf_expr(&s, binary[2]) == theory::tt::EXPR_VAR1
+                && Basis::leaf_expr(&s, binary[3]) == theory::tt::EXPR_NEGINF)
+               && !Runtime::overflowed(s);
+
+    out[i++] = (backend::gpu::tt::witness_leaf_expr(0) == theory::tt::EXPR_RAT_ONE
+                && backend::gpu::tt::witness_leaf_expr(1) == theory::tt::EXPR_VAR0
+                && backend::gpu::tt::witness_leaf_expr(2) == theory::tt::EXPR_VAR1
+                && backend::gpu::tt::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
+                && backend::gpu::tt::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF
+                && backend::gpu::tt::witness_leaf_expr(5) == theory::tt::EXPR_UNDEF);
+
+    Runtime::init(&s);
+    Expr exp_x = Runtime::exp(&s, theory::tt::EXPR_VAR0);
+    out[i++] = (Runtime::mul(&s, exp_x, theory::tt::EXPR_RAT_ONE) == exp_x)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    exp_x = Runtime::exp(&s, theory::tt::EXPR_VAR0);
+    out[i++] = (Runtime::mul(&s, theory::tt::EXPR_RAT_ONE, exp_x) == exp_x)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    exp_x = Runtime::exp(&s, theory::tt::EXPR_VAR0);
+    out[i++] = (Runtime::mul(&s, theory::tt::EXPR_RAT_ZERO, exp_x)
+                == theory::tt::EXPR_RAT_ZERO)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    exp_x = Runtime::exp(&s, theory::tt::EXPR_VAR0);
+    out[i++] = (Runtime::mul(&s, exp_x, theory::tt::EXPR_RAT_ZERO)
+                == theory::tt::EXPR_RAT_ZERO)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Runtime::exp(&s, theory::tt::EXPR_RAT_ZERO)
+                == theory::tt::EXPR_RAT_ONE)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Runtime::ln(&s, theory::tt::EXPR_RAT_ONE)
+                == theory::tt::EXPR_RAT_ZERO)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    Expr ln_x = Runtime::ln(&s, theory::tt::EXPR_VAR0);
+    out[i++] = (Runtime::mul(&s, ln_x, Runtime::recip(&s, ln_x))
+                == theory::tt::EXPR_RAT_ONE)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    ln_x = Runtime::ln(&s, theory::tt::EXPR_VAR0);
+    out[i++] = (Runtime::mul(&s, Runtime::recip(&s, ln_x), ln_x)
+                == theory::tt::EXPR_RAT_ONE)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    Expr mul_20 = Runtime::mul(&s, theory::tt::EXPR_VAR2, theory::tt::EXPR_VAR0);
+    Expr mul_02 = Runtime::mul(&s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR2);
+    auto mul_children = backend::gpu::tt::binary_children<syntax::tt::Mul>(
+        s, mul_20.as<syntax::tt::Mul>());
+    out[i++] = (mul_20.holds<syntax::tt::Mul>()
+                && mul_20 == mul_02
+                && mul_children.lhs == theory::tt::EXPR_VAR0.idx()
+                && mul_children.rhs == theory::tt::EXPR_VAR2.idx())
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    Expr mul_n1 = Runtime::mul(&s, theory::tt::EXPR_NEGINF, theory::tt::EXPR_VAR1);
+    Expr mul_1n = Runtime::mul(&s, theory::tt::EXPR_VAR1, theory::tt::EXPR_NEGINF);
+    out[i++] = (mul_n1 == mul_1n && mul_n1 == theory::tt::EXPR_NEGINF)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    Expr add_20 = Runtime::add(&s, theory::tt::EXPR_VAR2, theory::tt::EXPR_VAR0);
+    Expr add_02 = Runtime::add(&s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR2);
+    auto add_children = backend::gpu::tt::binary_children<syntax::tt::Add>(
+        s, add_20.as<syntax::tt::Add>());
+    out[i++] = (add_20.holds<syntax::tt::Add>()
+                && add_20 == add_02
+                && add_children.lhs == theory::tt::EXPR_VAR0.idx()
+                && add_children.rhs == theory::tt::EXPR_VAR2.idx())
+               && !Runtime::overflowed(s);
+}

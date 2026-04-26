@@ -66,6 +66,12 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
         return backend::gpu::eml::witness_leaf_expr(kind);
     }
 
+    [[nodiscard]] __forceinline__ __host__ __device__
+    static constexpr bool commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
+                                                 uint8_t b_disc, uint8_t b_idx) {
+        return syntax::eml::commutative_needs_swap(a_disc, a_idx, b_disc, b_idx);
+    }
+
     template <class Op, class... Args>
     [[nodiscard]] __forceinline__ __device__
     static expr intern_for(state* s, Args... args) {

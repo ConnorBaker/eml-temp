@@ -27,7 +27,7 @@ binary to run 3-4 orders of magnitude slower (each rule firing
 stalls the kernel while the host drains stdout); force a rebuild
 by touching one of the kernel sources
 (`crates/gpu-search/src/kernel_search.cu`,
-`kernel_pilot.cu`, or `kernel_frontier_ep.cu`) and rebuilding
+`kernel_tt.cu`, `kernel_pilot.cu`, or `kernel_frontier_ep.cu`) and rebuilding
 without the feature.
 
 ## Tools
@@ -103,7 +103,7 @@ image, and a `KERNEL_PTX_*` env var for rapid source-level debugging:
 
 ```bash
 export KERNEL_CUBIN_SEARCH=/tmp/my_search.cubin
-# or KERNEL_CUBIN_PILOT, KERNEL_CUBIN_FRONTIER, KERNEL_CUBIN_SCATTER
+# or KERNEL_CUBIN_TT_SEARCH, KERNEL_CUBIN_PILOT, KERNEL_CUBIN_FRONTIER, KERNEL_CUBIN_SCATTER
 
 export KERNEL_PTX_SEARCH=/tmp/my_search.ptx  # debug-only: driver JITs PTX
 ```
@@ -120,7 +120,7 @@ ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
 ```
 
 Integration tests read PTX/CUBIN paths via build-script env vars
-(`GPU_SEARCH_KERNEL_{SEARCH,PILOT,FRONTIER,SCATTER}_{PTX,CUBIN}`);
+(`GPU_SEARCH_KERNEL_{SEARCH,TT_SEARCH,PILOT,FRONTIER,SCATTER}_{PTX,CUBIN}`);
 those point at the compiled artifacts for this build's feature set.
 
 ## Survey regeneration
@@ -208,14 +208,14 @@ target/release/tree-search bench mul --max-k 17 --runs 3 --baseline /tmp/baselin
 target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
 
 # Quick CUDA-only compile + assemble check (no cargo rebuild, ~11s)
-# Kernels are split across four source files — check each one as needed:
+# Kernels are split across five source files — check each one as needed:
 cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
     --expt-relaxed-constexpr --extra-device-vectorization \
     -Xptxas --allow-expensive-optimizations=true \
     -o /tmp/test_kernel_search.ptx src/kernel_search.cu
 ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
     -o /tmp/test_kernel_search.cubin /tmp/test_kernel_search.ptx
-# likewise src/kernel_pilot.cu, src/kernel_frontier_ep.cu,
+# likewise src/kernel_tt.cu, src/kernel_pilot.cu, src/kernel_frontier_ep.cu,
 # and src/kernel_scatter_ep.cu
 ```
 

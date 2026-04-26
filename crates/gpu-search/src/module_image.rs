@@ -19,6 +19,13 @@ pub(crate) static SEARCH: KernelModuleSpec = KernelModuleSpec {
     embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_SEARCH_CUBIN")),
 };
 
+pub(crate) static TT_SEARCH: KernelModuleSpec = KernelModuleSpec {
+    name: "tt-search",
+    cubin_env: "KERNEL_CUBIN_TT_SEARCH",
+    ptx_env: "KERNEL_PTX_TT_SEARCH",
+    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN")),
+};
+
 pub(crate) static PILOT: KernelModuleSpec = KernelModuleSpec {
     name: "pilot",
     cubin_env: "KERNEL_CUBIN_PILOT",

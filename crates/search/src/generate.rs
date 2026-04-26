@@ -147,6 +147,25 @@ pub fn cmd_search(
     use_gpu: bool,
 ) {
     let catalan = catalan_table(MAX_CATALAN_LEAVES);
+    if !use_gpu && base.arity() != 2 {
+        eprintln!(
+            "CPU search currently supports only binary bases; base '{}' has arity {}. \
+             Re-run with --gpu.",
+            base.name(),
+            base.arity()
+        );
+        std::process::exit(1);
+    }
+    #[cfg(feature = "gpu")]
+    let gpu_shape_counts = if use_gpu {
+        let max_internal = max_k.saturating_sub(1) as usize / base.arity();
+        Some(gpu_search::bytecode::fuss_catalan_table(
+            base.arity(),
+            max_internal,
+        ))
+    } else {
+        None
+    };
     eprintln!(
         "Search: base={}, target={}, max_k={}",
         base.name(),
@@ -156,7 +175,8 @@ pub fn cmd_search(
 
     let start = Instant::now();
     let mut hits = Vec::new();
-    for k in (1..=max_k).step_by(2) {
+    let mut k = 1u32;
+    while k <= max_k {
         if use_gpu {
             #[cfg(feature = "gpu")]
             {
@@ -165,13 +185,16 @@ pub fn cmd_search(
                     base,
                     target_name,
                     target.binary,
-                    &catalan,
+                    gpu_shape_counts
+                        .as_ref()
+                        .expect("gpu shape counts initialized"),
                 )
                 .unwrap_or_else(|e| {
                     eprintln!("GPU search failed: {e}");
                     std::process::exit(1);
                 });
                 hits.extend(gpu_hits);
+                k = k.saturating_add(base.arity() as u32);
                 continue;
             }
             #[cfg(not(feature = "gpu"))]
@@ -181,6 +204,7 @@ pub fn cmd_search(
             }
         }
         hits.extend(search_at_k(k, base, target, &catalan));
+        k = k.saturating_add(base.arity() as u32);
     }
     eprintln!("Time: {:.2?}, Hits: {}", start.elapsed(), hits.len());
 
@@ -277,6 +301,25 @@ pub fn cmd_generate(
 
     let mut cache = load_cache(reductions_path);
     let catalan = catalan_table(MAX_CATALAN_LEAVES);
+    if !use_gpu && base.arity() != 2 {
+        eprintln!(
+            "CPU generation search currently supports only binary bases; base '{}' has arity {}. \
+             Re-run with --gpu.",
+            base.name(),
+            base.arity()
+        );
+        std::process::exit(1);
+    }
+    #[cfg(feature = "gpu")]
+    let gpu_shape_counts = if use_gpu {
+        let max_internal = max_k.saturating_sub(1) as usize / base.arity();
+        Some(gpu_search::bytecode::fuss_catalan_table(
+            base.arity(),
+            max_internal,
+        ))
+    } else {
+        None
+    };
     fs::create_dir_all(bench_dir).ok();
 
     // Write the base's header file
@@ -298,22 +341,41 @@ pub fn cmd_generate(
             }
         };
 
+        #[cfg(feature = "gpu")]
+        if use_gpu && !gpu_search::gpu_search_rewrite_supports_target(name) {
+            eprintln!(
+                "  {name}: GPU rewrite kernel does not support this target yet; \
+                 supported targets are {}; skipping",
+                gpu_search::gpu_search_rewrite_supported_targets().join(", ")
+            );
+            continue;
+        }
+
         eprintln!("=== {name}: searching K<={max_k} ===");
         let mut hits = Vec::new();
-        for k in (1..=max_k).step_by(2) {
+        let mut k = 1u32;
+        while k <= max_k {
             if use_gpu {
                 #[cfg(feature = "gpu")]
                 {
-                    let gpu_hits =
-                        gpu_search::gpu_search_rewrite_at_k(k, base, name, target.binary, &catalan)
-                            .unwrap_or_else(|e| {
-                                eprintln!("GPU search failed: {e}");
-                                std::process::exit(1);
-                            });
+                    let gpu_hits = gpu_search::gpu_search_rewrite_at_k(
+                        k,
+                        base,
+                        name,
+                        target.binary,
+                        gpu_shape_counts
+                            .as_ref()
+                            .expect("gpu shape counts initialized"),
+                    )
+                    .unwrap_or_else(|e| {
+                        eprintln!("GPU search failed: {e}");
+                        std::process::exit(1);
+                    });
                     hits.extend(gpu_hits);
                     if !hits.is_empty() {
                         break;
                     }
+                    k = k.saturating_add(base.arity() as u32);
                     continue;
                 }
                 #[cfg(not(feature = "gpu"))]
@@ -326,6 +388,7 @@ pub fn cmd_generate(
             if !hits.is_empty() {
                 break;
             }
+            k = k.saturating_add(base.arity() as u32);
         }
 
         if hits.is_empty() {

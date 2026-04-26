@@ -16,6 +16,8 @@
 //   expr   undef_expr()
 //   void   init_state(state*)
 //   expr   witness_leaf_expr(uint8_t kind)
+//   bool   commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
+//                                 uint8_t b_disc, uint8_t b_idx)
 //   template <class Op, class... Args>
 //   expr   intern_for(state*, Args...)
 //   template <class Alg> static constexpr uint8_t alg_index_v
@@ -51,7 +53,7 @@ template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 // ---------- BasisTraitsComplete<Tag> concept + audit ----------
 //
 // Compile-time check that a BasisTraits<Tag> specialization exposes
-// every member the generic runtime expects. Seven load-bearing
+// every member the generic runtime expects. Eight load-bearing
 // clauses per the 2nd adversarial pass:
 //   (1) expr        — trivially copyable handle type
 //   (2) state       — per-thread pool struct, within the soft size cap
@@ -60,6 +62,7 @@ template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 //   (5) undef_expr() returns expr
 //   (6) init_state(state*) exists (checked via expression validity)
 //   (7) witness_leaf_expr(uint8_t) returns expr
+//   (8) commutative_needs_swap(...) returns bool
 //
 // Per-Op `intern_for<Op>` and per-Alg `alg_index_v<A>` are NOT checked
 // here; they are dependent templates exercised by the generic lowering
@@ -78,6 +81,9 @@ concept BasisTraitsComplete = requires {
     { BasisTraits<Tag>::undef_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
     { BasisTraits<Tag>::witness_leaf_expr(static_cast<uint8_t>(0)) }
         -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::commutative_needs_swap(
+        static_cast<uint8_t>(0), static_cast<uint8_t>(0),
+        static_cast<uint8_t>(0), static_cast<uint8_t>(0)) } -> std::same_as<bool>;
     { BasisTraits<Tag>::init_state(
         static_cast<typename BasisTraits<Tag>::state*>(nullptr)) };
 };

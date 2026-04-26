@@ -1,0 +1,171 @@
+#pragma once
+
+#include <concepts>
+
+#include "backend/gpu/tt/handlers.cuh"
+#include "theory/tt/theory.cuh"
+#include "theory/tt/audits.cuh"
+#include "rewrite_kernel_config.cuh"
+
+// Search-specific encoding for the TT basis:
+//
+//   T(x, y, z) = exp(x) * ln(z) * recip(ln(x)) * recip(exp(y))
+//
+// This mirrors EmlSearchBasis but uses TT's backend/runtime and an
+// arity-3 combine function. The initial landing supports the same
+// unary/binary target families as EML; three-variable target plumbing
+// can be added by extending SearchArity and the Rust target catalog.
+
+struct TtSearchBasis {
+    using runtime    = backend::gpu::tt::TtRuntime;
+    using state_type = typename runtime::state_type;
+    using expr_type  = typename runtime::expr_type;
+    using tag        = backend::gpu::tt::tt_tag;
+
+    static constexpr int ARITY = 3;
+
+    enum class Leaf : uint8_t {
+        ONE, VAR0, VAR1, VAR2, NEGINF, NUM_LEAVES_,
+    };
+
+    template <SearchArity ARITY>
+    [[nodiscard]] __forceinline__ static constexpr const Leaf* leaf_map();
+
+    template <SearchArity ARITY>
+    [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
+
+    struct TargetExp {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) { return runtime::exp(s, theory::tt::EXPR_VAR0); }
+    };
+    struct TargetLn {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) { return runtime::ln(s, theory::tt::EXPR_VAR0); }
+    };
+    struct TargetNeg {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) {
+            return runtime::sub(s, theory::tt::EXPR_RAT_ZERO, theory::tt::EXPR_VAR0);
+        }
+    };
+    struct TargetRecip {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) { return runtime::recip(s, theory::tt::EXPR_VAR0); }
+    };
+    struct TargetSub {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) {
+            return runtime::sub(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1);
+        }
+    };
+    struct TargetAdd {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) {
+            return runtime::add(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1);
+        }
+    };
+    struct TargetMul {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) {
+            return runtime::mul(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1);
+        }
+    };
+    struct TargetDiv {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) {
+            return runtime::mul(s, theory::tt::EXPR_VAR0,
+                                runtime::recip(s, theory::tt::EXPR_VAR1));
+        }
+    };
+    struct TargetSqr {
+        [[nodiscard]] __forceinline__ __device__
+        static expr_type build(state_type* s) {
+            return runtime::mul(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR0);
+        }
+    };
+
+    using Targets = std::tuple<TargetExp, TargetLn, TargetNeg, TargetRecip,
+                               TargetSub, TargetAdd, TargetMul, TargetDiv, TargetSqr>;
+
+    [[nodiscard]] __forceinline__ static constexpr uint32_t max_target_id() {
+        return static_cast<uint32_t>(std::tuple_size_v<Targets> - 1);
+    }
+
+    template <class Head, class... Tail>
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type build_target_impl(state_type* s, uint32_t id, std::tuple<Head, Tail...>) {
+        if (id == index_of_v<Head, Targets>) return Head::build(s);
+        if constexpr (sizeof...(Tail) > 0)
+            return build_target_impl(s, id, std::tuple<Tail...>{});
+        __builtin_unreachable();
+    }
+
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type build_target(state_type* s, uint32_t target_id) {
+        return build_target_impl(s, target_id, Targets{});
+    }
+
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type leaf_expr(state_type*, Leaf leaf) {
+        switch (leaf) {
+            case Leaf::ONE:    return theory::tt::EXPR_RAT_ONE;
+            case Leaf::VAR0:   return theory::tt::EXPR_VAR0;
+            case Leaf::VAR1:   return theory::tt::EXPR_VAR1;
+            case Leaf::VAR2:   return theory::tt::EXPR_VAR2;
+            case Leaf::NEGINF: return theory::tt::EXPR_NEGINF;
+            case Leaf::NUM_LEAVES_: break;
+        }
+        __builtin_unreachable();
+    }
+
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type combine(state_type* s, const expr_type* children) {
+        expr_type exp_x       = runtime::exp(s, children[0]);
+        expr_type ln_z        = runtime::ln(s, children[2]);
+        expr_type recip_ln_x  = runtime::recip(s, runtime::ln(s, children[0]));
+        expr_type recip_exp_y = runtime::recip(s, runtime::exp(s, children[1]));
+
+        expr_type exp_ratio = runtime::mul(s, exp_x, recip_exp_y);
+        expr_type log_ratio = runtime::mul(s, ln_z, recip_ln_x);
+        return runtime::mul(s, exp_ratio, log_ratio);
+    }
+};
+
+template <class T>
+concept TtTargetC = requires (TtSearchBasis::state_type* s) {
+    { T::build(s) } -> std::same_as<TtSearchBasis::expr_type>;
+};
+
+template <class... Ts>
+constexpr bool all_tt_targets_valid(std::tuple<Ts...>) { return (TtTargetC<Ts> && ...); }
+static_assert(all_tt_targets_valid(TtSearchBasis::Targets{}),
+              "every TT Target must implement build(State*) -> Expr");
+
+__device__ static constexpr TtSearchBasis::Leaf TT_UNARY_LEAVES[] = {
+    TtSearchBasis::Leaf::ONE,
+    TtSearchBasis::Leaf::VAR0,
+    TtSearchBasis::Leaf::NEGINF,
+};
+
+__device__ static constexpr TtSearchBasis::Leaf TT_BINARY_LEAVES[] = {
+    TtSearchBasis::Leaf::ONE,
+    TtSearchBasis::Leaf::VAR0,
+    TtSearchBasis::Leaf::VAR1,
+    TtSearchBasis::Leaf::NEGINF,
+};
+
+template <SearchArity ARITY>
+[[nodiscard]] __forceinline__ constexpr const TtSearchBasis::Leaf*
+TtSearchBasis::leaf_map() {
+    if constexpr (ARITY == SearchArity::UNARY)  return TT_UNARY_LEAVES;
+    if constexpr (ARITY == SearchArity::BINARY) return TT_BINARY_LEAVES;
+}
+
+template <SearchArity ARITY>
+[[nodiscard]] __forceinline__ constexpr uint32_t
+TtSearchBasis::num_leaf_types() {
+    if constexpr (ARITY == SearchArity::UNARY)
+        return static_cast<uint32_t>(sizeof(TT_UNARY_LEAVES) / sizeof(Leaf));
+    if constexpr (ARITY == SearchArity::BINARY)
+        return static_cast<uint32_t>(sizeof(TT_BINARY_LEAVES) / sizeof(Leaf));
+}

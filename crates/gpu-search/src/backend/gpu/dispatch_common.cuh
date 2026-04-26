@@ -203,6 +203,14 @@ private:
     template <class Op>
     [[nodiscard]] __forceinline__ __device__
     static Expr hylo_binary(State* s, Expr a, Expr b) {
+        if constexpr (Op::is_commutative) {
+            if (BasisTraits<Tag>::commutative_needs_swap(a.disc(), a.idx(),
+                                                         b.disc(), b.idx())) {
+                Expr t = a;
+                a = b;
+                b = t;
+            }
+        }
         return hylo_run<Tag, Decision, Frame, alg_disp_t, kont_disp_t>(
             s, BasisTraits<Tag>::template alg_index_v<Op>, a, b);
     }

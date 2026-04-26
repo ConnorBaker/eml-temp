@@ -108,6 +108,89 @@ fn library_primitive_count() -> usize {
     count
 }
 
+const SEARCH_TARGETS: &[(&str, &str)] = &[
+    ("exp", "TargetExp"),
+    ("ln", "TargetLn"),
+    ("neg", "TargetNeg"),
+    ("recip", "TargetRecip"),
+    ("sub", "TargetSub"),
+    ("add", "TargetAdd"),
+    ("mul", "TargetMul"),
+    ("div", "TargetDiv"),
+    ("sqr", "TargetSqr"),
+];
+
+fn check_search_basis_targets(path: &str) {
+    let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path} not found: {e}"));
+    let compact: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let needle = "usingTargets=std::tuple<";
+    let start = compact
+        .find(needle)
+        .unwrap_or_else(|| panic!("Targets tuple not found in {path}"))
+        + needle.len();
+    let mut depth = 1i32;
+    let mut end = start;
+    let bytes = compact.as_bytes();
+    while end < bytes.len() {
+        match bytes[end] {
+            b'<' => depth += 1,
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        end += 1;
+    }
+    assert!(
+        depth == 0 && end < bytes.len(),
+        "unclosed Targets std::tuple<...> in {path}"
+    );
+    let actual: Vec<&str> = compact[start..end].split(',').collect();
+    let expected: Vec<&str> = SEARCH_TARGETS.iter().map(|(_, ty)| *ty).collect();
+    assert_eq!(
+        actual, expected,
+        "search target tuple drift in {path}; host target-name ids and device Targets order must agree"
+    );
+    println!("cargo:rerun-if-changed={path}");
+}
+
+fn rewrite_kernel_max_leaves() -> u32 {
+    let src = std::fs::read_to_string("src/rewrite_kernel_config.cuh")
+        .expect("src/rewrite_kernel_config.cuh not found");
+    let needle = "inline constexpr uint32_t MAX_LEAVES =";
+    let start = src
+        .find(needle)
+        .expect("MAX_LEAVES declaration not found in rewrite_kernel_config.cuh")
+        + needle.len();
+    let after = &src[start..];
+    let end = after
+        .find(';')
+        .expect("MAX_LEAVES declaration missing trailing semicolon");
+    after[..end]
+        .trim()
+        .parse()
+        .expect("MAX_LEAVES is not a u32 literal")
+}
+
+fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32) {
+    let path = std::path::Path::new(out_dir).join("kernel_config.rs");
+    let target_names = SEARCH_TARGETS
+        .iter()
+        .map(|(name, _)| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let contents = format!(
+        "pub(crate) const MAX_HITS: usize = {max_hits};\n\
+         pub(crate) const MAX_LEAVES: u32 = {max_leaves};\n\
+         pub(crate) const SEARCH_TARGET_NAMES: &[&str] = &[{target_names}];\n"
+    );
+    std::fs::write(&path, contents)
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+}
+
 #[derive(Clone, Copy)]
 struct KernelBuildSpec {
     src: &'static str,
@@ -141,18 +224,31 @@ fn main() {
     // Cross-check form-class constants between kernel_frontier.cuh and
     // launch_frontier.rs. Fails the build if they drift.
     check_form_class_constants();
+    check_search_basis_targets("src/eml_search_basis.cuh");
+    check_search_basis_targets("src/tt_search_basis.cuh");
 
     // Opt-in device-side rule tracing. Each fired declarative rule
     // printf's its Meta::name. Slow; for debugging only.
     let rule_tracing = std::env::var("CARGO_FEATURE_RULE_TRACING").is_ok();
 
-    // Per-kernel hit-buffer cap. Overridable via KERNEL_MAX_HITS; the
-    // default matches the header's baked-in constant so unset envs
-    // reproduce prior behavior exactly.
+    // Per-kernel hit-buffer cap. Overridable via KERNEL_MAX_HITS. The
+    // parsed value is also generated into Rust so host allocation and
+    // kernel writes cannot drift when the env var is set.
     let max_hits = std::env::var("KERNEL_MAX_HITS").unwrap_or_else(|_| "1048576".to_string());
+    let max_hits_value: usize = max_hits
+        .parse()
+        .expect("KERNEL_MAX_HITS must be a usize decimal literal");
+    assert!(
+        max_hits_value <= u32::MAX as usize,
+        "KERNEL_MAX_HITS must fit in the kernel's u32 hit counter"
+    );
     let max_hits_flag = format!("-DKERNEL_MAX_HITS={max_hits}");
 
-    // Four separate kernel source files → four separate PTX artifacts
+    let max_leaves = rewrite_kernel_max_leaves();
+    write_generated_kernel_config(&out_dir, max_hits_value, max_leaves);
+    println!("cargo:rerun-if-changed=src/rewrite_kernel_config.cuh");
+
+    // Five separate kernel source files → five separate PTX artifacts
     // plus exact-arch CUBIN images. PTX stays available for text
     // invariants and source inspection; runtime launchers load CUBIN
     // by default to avoid first-use driver JIT.
@@ -162,7 +258,7 @@ fn main() {
     // Kept separate from the frontier TU so it can compile without
     // dragging in the frontier kernel's template instantiations.
     //
-    // `scheme-a` feature adds a conditional fifth: a 64-bit fingerprint
+    // `scheme-a` feature adds a conditional sixth: a 64-bit fingerprint
     // variant of the frontier kernel (see
     // `docs/research/smaller_fingerprints.md` §2A). Compiled with
     // `-DSCHEME_A` so `kernel_pilot_fingerprint.cuh` exposes its
@@ -173,6 +269,13 @@ fn main() {
             ptx_name: "kernel_search.ptx",
             cubin_name: "kernel_search.cubin",
             env_suffix: "SEARCH",
+            scheme_a: false,
+        },
+        KernelBuildSpec {
+            src: "src/kernel_tt.cu",
+            ptx_name: "kernel_tt.ptx",
+            cubin_name: "kernel_tt.cubin",
+            env_suffix: "TT_SEARCH",
             scheme_a: false,
         },
         KernelBuildSpec {

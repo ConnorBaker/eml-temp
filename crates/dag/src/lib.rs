@@ -168,6 +168,56 @@ impl Base for Eml {
     }
 }
 
+/// TT base: T(a, b, c) = exp(a) * ln(c) * recip(ln(a)) * recip(exp(b)).
+///
+/// The CPU `ExprDag` does not yet have native `Mul` / `Recip`
+/// canonical nodes, so TT is currently a GPU-search-only base. The
+/// metadata methods still let the CLI, codegen, and GPU launcher name
+/// and enumerate TT trees; `apply_n` is deliberately a clear panic if
+/// a caller tries to use the binary-era CPU evaluator.
+pub struct Tt;
+
+impl Base for Tt {
+    #[inline]
+    fn arity(&self) -> usize {
+        3
+    }
+
+    #[inline]
+    fn apply_n(&self, _dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
+        debug_assert_eq!(children.len(), 3, "TT base has arity 3");
+        panic!("TT CPU ExprDag evaluation is not implemented; use GPU search")
+    }
+
+    #[inline]
+    fn name(&self) -> &str {
+        "tt"
+    }
+
+    #[inline]
+    fn sexp_tag(&self) -> &str {
+        "T"
+    }
+
+    #[inline]
+    fn c_template(&self) -> &str {
+        "tt({0}, {1}, {2})"
+    }
+
+    fn c_header(&self) -> String {
+        "#pragma once\n\
+         #include <math.h>\n\n\
+         static inline double tt(double a, double b, double c) {\n\
+         \x20\x20return exp(a) * log(c) / (log(a) * exp(b));\n\
+         }\n"
+        .to_string()
+    }
+
+    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
+        vec![("T", " Expr Expr Expr")]
+    }
+}
+
 /// A node ID in the expression DAG.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NodeId(u32);
@@ -495,6 +545,25 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tt_leaf_alphabets_match_search_contract() {
+        let tt = Tt;
+        let unary: Vec<_> = tt
+            .unary_leaves()
+            .into_iter()
+            .map(|leaf| leaf.sexp)
+            .collect();
+        let binary: Vec<_> = tt.leaves().into_iter().map(|leaf| leaf.sexp).collect();
+        let ternary: Vec<_> = tt.leaves_for(3).into_iter().map(|leaf| leaf.sexp).collect();
+
+        assert_eq!(unary, ["(One)", "(Var 0)", "(NegInf)"]);
+        assert_eq!(binary, ["(One)", "(Var 0)", "(Var 1)", "(NegInf)"]);
+        assert_eq!(
+            ternary,
+            ["(One)", "(Var 0)", "(Var 1)", "(Var 2)", "(NegInf)"]
+        );
+    }
 
     #[test]
     fn exp_ln_cancel() {

@@ -27,7 +27,7 @@ using CanonVar0    = CanonicalSeed<syntax::tt::Var0,   5>;
 using CanonVar1    = CanonicalSeed<syntax::tt::Var1,   6>;
 using CanonVar2    = CanonicalSeed<syntax::tt::Var2,   7>;
 
-static constexpr syntax::tt::Node CANONICAL_NODES[] = {
+static constexpr __device__ syntax::tt::Node CANONICAL_NODES[] = {
     CanonUndef::node(),
     CanonRatZero::node(),
     CanonRatOne::node(),
@@ -45,14 +45,14 @@ static_assert(CanonUndef::idx == 0);
 static_assert(CanonVar2::idx == 7);
 static_assert(CANONICAL_COUNT == 8);
 
-static constexpr syntax::tt::Expr EXPR_UNDEF    = CanonUndef::expr();
-static constexpr syntax::tt::Expr EXPR_RAT_ZERO = CanonRatZero::expr();
-static constexpr syntax::tt::Expr EXPR_RAT_ONE  = CanonRatOne::expr();
-static constexpr syntax::tt::Expr EXPR_NEGINF   = CanonNegInf::expr();
-static constexpr syntax::tt::Expr EXPR_POSINF   = CanonPosInf::expr();
-static constexpr syntax::tt::Expr EXPR_VAR0     = CanonVar0::expr();
-static constexpr syntax::tt::Expr EXPR_VAR1     = CanonVar1::expr();
-static constexpr syntax::tt::Expr EXPR_VAR2     = CanonVar2::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_UNDEF    = CanonUndef::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_RAT_ZERO = CanonRatZero::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_RAT_ONE  = CanonRatOne::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_NEGINF   = CanonNegInf::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_POSINF   = CanonPosInf::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_VAR0     = CanonVar0::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_VAR1     = CanonVar1::expr();
+static constexpr __device__ syntax::tt::Expr EXPR_VAR2     = CanonVar2::expr();
 
 static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonUndef>());
 static_assert(theory::common::canonical_seed_self_consistent<syntax::tt::Kinds, CanonRatZero>());

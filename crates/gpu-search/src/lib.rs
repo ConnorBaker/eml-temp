@@ -1,4 +1,4 @@
-//! GPU-accelerated search for K-minimal EML trees using CUDA.
+//! GPU-accelerated search for K-minimal basis trees using CUDA.
 //!
 //! All machinery is **exact symbolic** — no floating-point reasoning
 //! anywhere. The kernel interns canonical forms into a per-thread
@@ -11,14 +11,14 @@
 //!
 //! | Mode         | Question                                            | Launcher             | Kernel image      | Kernel entry points                                                    |
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
-//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search`   | `search_kernel_rewrite_{unary,binary}_batched`                         |
+//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search` / `kernel_tt` | `search_kernel_rewrite_{unary,binary}_batched`, `search_kernel_tt_{unary,binary}_batched` |
 //! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot`    | `pilot_fingerprint_kernel_{unary,binary}_batched`                      |
 //! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` | `frontier_join_kernel_binary`                                          |
 //! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
 //!
-//! Search and pilot both enumerate `C_n × |leaves|^n` trees from a
-//! Catalan-unranked bytecode (`bytecode.rs`); frontier enumerates
+//! Search and pilot both enumerate `shape_count × |leaves|^n` trees from
+//! Catalan/Fuss-Catalan-unranked bytecode (`bytecode.rs`); frontier enumerates
 //! pair-joins between already-discovered forms; scatter benchmarks
 //! radix partitioning for frontier output; audit post-processes frontier
 //! layers on the host.
@@ -30,10 +30,10 @@
 //! KiB-per-thread `Fp128 h[POOL_SIZE]` array in pilot/frontier doesn't
 //! inflate search's register pressure, (b) scatter experiments don't
 //! pull in the rewrite runtime, and (c) each runtime mode loads only
-//! the CUBIN image it needs. The default CUDA build emits search,
-//! pilot, frontier, and scatter PTX for inspection plus exact-arch
-//! CUBIN for runtime; `--features scheme-a` adds the 64-bit frontier
-//! variant. See `build.rs` for the compile mapping.
+//! the CUBIN image it needs. The default CUDA build emits EML search,
+//! TT search, pilot, frontier, and scatter PTX for inspection plus
+//! exact-arch CUBIN for runtime; `--features scheme-a` adds the 64-bit
+//! frontier variant. See `build.rs` for the compile mapping.
 //!
 //! # File layout
 //!
@@ -52,6 +52,7 @@
 //! ├── scheme_a/                      — 64-bit fingerprint frontier support (`scheme-a`)
 //! │
 //! ├── kernel_search.cu               — search entry points (nvcc translation unit)
+//! ├── kernel_tt.cu                   — TT search entry points (nvcc TU)
 //! ├── kernel_pilot.cu                — pilot entry points (nvcc TU)
 //! ├── kernel_frontier_ep.cu          — frontier entry point (nvcc TU)
 //! ├── kernel_scatter_ep.cu           — radix scatter entry points (nvcc TU)
@@ -62,6 +63,7 @@
 //! ├── rewrite_kernel_config.cuh      — POOL_SIZE / MAX_LEAVES / INTERN_CAP
 //! ├── flat_pool_machine.cuh          — per-thread State + intern helpers
 //! ├── eml_search_basis.cuh           — Leaf alphabet, combine, Target dispatch
+//! ├── tt_search_basis.cuh            — TT Leaf alphabet, ternary combine, Target dispatch
 //! │
 //! ├── rewrite/                       — interpret_runtime, computes, plans, audits
 //! ├── theory/eml/                    — rewrite rules, canonical seeds
@@ -125,6 +127,8 @@ pub mod scheme_a;
 pub mod kernels {
     pub const SEARCH_UNARY: &str = "search_kernel_rewrite_unary_batched";
     pub const SEARCH_BINARY: &str = "search_kernel_rewrite_binary_batched";
+    pub const TT_SEARCH_UNARY: &str = "search_kernel_tt_unary_batched";
+    pub const TT_SEARCH_BINARY: &str = "search_kernel_tt_binary_batched";
     pub const PILOT_UNARY: &str = "pilot_fingerprint_kernel_unary_batched";
     pub const PILOT_BINARY: &str = "pilot_fingerprint_kernel_binary_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
@@ -175,62 +179,16 @@ pub fn gpu_search_rewrite_at_k(
     base: &dyn Base,
     target_name: &str,
     is_binary: bool,
-    catalan: &[u64],
+    shape_counts: &[u64],
 ) -> Result<Vec<(String, u32)>, String> {
-    launch_rewrite::gpu_search_rewrite_at_k(k, base, target_name, is_binary, catalan)
+    launch_rewrite::gpu_search_rewrite_at_k(k, base, target_name, is_binary, shape_counts)
 }
+
+pub use launch_rewrite::{
+    gpu_search_rewrite_supported_targets, gpu_search_rewrite_supports_target,
+};
 
 /// Check if a CUDA device is available.
 pub fn gpu_available() -> bool {
     cudarc::driver::CudaContext::new(0).is_ok()
-}
-
-/// Format a tree as an S-expression.
-/// Used by launch_rewrite.rs for formatting GPU hits.
-fn format_tree_sexp_for_verify(
-    base: &dyn Base,
-    leaves: &[Leaf],
-    num_leaves: u32,
-    shape_rank: u64,
-    leaf_code: &[u8],
-    leaf_offset: &mut usize,
-    catalan: &[u64],
-) -> String {
-    if num_leaves == 1 {
-        let t = leaf_code[*leaf_offset] as usize;
-        *leaf_offset += 1;
-        return leaves[t].sexp.to_string();
-    }
-    let n = num_leaves as usize;
-    let mut remaining = shape_rank;
-    let mut left_leaves = 1usize;
-    let tag = base.sexp_tag();
-    loop {
-        let block = catalan[left_leaves - 1].saturating_mul(catalan[n - 1 - left_leaves]);
-        if remaining < block {
-            let left_rank = remaining / catalan[n - 1 - left_leaves];
-            let right_rank = remaining % catalan[n - 1 - left_leaves];
-            let left = format_tree_sexp_for_verify(
-                base,
-                leaves,
-                left_leaves as u32,
-                left_rank,
-                leaf_code,
-                leaf_offset,
-                catalan,
-            );
-            let right = format_tree_sexp_for_verify(
-                base,
-                leaves,
-                (n - left_leaves) as u32,
-                right_rank,
-                leaf_code,
-                leaf_offset,
-                catalan,
-            );
-            return format!("({tag} {left} {right})");
-        }
-        remaining -= block;
-        left_leaves += 1;
-    }
 }
