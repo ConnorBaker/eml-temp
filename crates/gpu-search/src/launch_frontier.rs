@@ -183,6 +183,13 @@ pub(crate) fn unpack_candidate_meta(meta: u64) -> (DecompIndex, PairIndex, u8) {
     (d_idx, pair_idx, form_class)
 }
 
+#[inline]
+fn candidate_input_order(meta: u64) -> u64 {
+    let pair_idx = meta & PACKED_CANDIDATE_PAIR_MASK;
+    let d_idx = (meta >> PACKED_CANDIDATE_PAIR_BITS) & PACKED_CANDIDATE_DECOMP_MASK;
+    (d_idx << PACKED_CANDIDATE_PAIR_BITS) | pair_idx
+}
+
 /// Host-side 128-bit frontier candidate. Keep this at 24 bytes:
 /// two u64 fingerprint channels plus one packed metadata word. A
 /// `(u128, u16, u64, u8)` tuple pads to 32 bytes on x86_64, which
@@ -1247,13 +1254,17 @@ pub fn run_frontier_search_with(
         // Option<(hi, lo)> so a real fingerprint equal to any sentinel
         // value is never silently dropped on the first iteration.
         //
-        // Stable sort so ties break by input order — the arena build
-        // and target-witness reconstruction thus pick a deterministic
-        // representative when multiple (d_idx, pair_idx) pairs share
-        // a fingerprint. Unstable would scramble ties across runs and
-        // make debugging spurious witness divergence painful.
+        // Unstable in-place sort avoids Rayon stable-sort's merge
+        // traffic. The explicit metadata tie-breaker preserves the
+        // old deterministic "first input order" representative when
+        // multiple pairs share a fingerprint.
         let dedup_start = std::time::Instant::now();
-        candidates.par_sort_by(|a, b| a.fp_hi.cmp(&b.fp_hi).then_with(|| a.fp_lo.cmp(&b.fp_lo)));
+        candidates.par_sort_unstable_by(|a, b| {
+            a.fp_hi
+                .cmp(&b.fp_hi)
+                .then_with(|| a.fp_lo.cmp(&b.fp_lo))
+                .then_with(|| candidate_input_order(a.meta).cmp(&candidate_input_order(b.meta)))
+        });
         let mut write = 0usize;
         let mut prev: Option<(u64, u64)> = None;
         let mut i_old = 0usize;
