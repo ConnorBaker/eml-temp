@@ -203,7 +203,7 @@ __device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
 // must stay in sync with the Rust launcher in launch_pilot.rs — in
 // particular, MAX_LEAVES leaves per bytecode and MAX_LEAVES
 // per-thread stack.
-template <class Basis, SearchArity ARITY>
+template <class Basis, TargetVars VARS>
 __device__ void pilot_fingerprint_kernel_impl(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
@@ -220,13 +220,13 @@ __device__ void pilot_fingerprint_kernel_impl(
     using Expr  = typename Runtime::expr_type;
     using Leaf  = typename Basis::Leaf;
 
-    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<ARITY>();
-    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<ARITY>();
+    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<VARS>();
+    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<VARS>();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 
     uint64_t shape_idx, assign_id;
-    if constexpr (ARITY == SearchArity::BINARY) {
+    if constexpr (NUM_TYPES == 4) {
         uint32_t shift = 2 * num_leaves;
         shape_idx = global_id >> shift;
         assign_id = global_id & ((uint64_t{1} << shift) - 1);

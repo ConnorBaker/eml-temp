@@ -15,10 +15,46 @@ use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 
 use crate::bytecode;
 use crate::launch_common::{
-    MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves, search_target_name_to_id,
+    MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves, search_target_expected_vars,
+    search_target_name_to_id,
 };
 use crate::module_image::{SEARCH, TT_SEARCH, load_kernel_module};
 use expr_dag::Base;
+
+#[derive(Clone, Copy)]
+struct SearchKernelSpec {
+    base_name: &'static str,
+    target_vars: usize,
+    module_spec: &'static crate::module_image::KernelModuleSpec,
+    kernel_name: &'static str,
+}
+
+const SEARCH_KERNEL_SPECS: &[SearchKernelSpec] = &[
+    SearchKernelSpec {
+        base_name: "eml",
+        target_vars: 1,
+        module_spec: &SEARCH,
+        kernel_name: crate::kernels::SEARCH_UNARY,
+    },
+    SearchKernelSpec {
+        base_name: "eml",
+        target_vars: 2,
+        module_spec: &SEARCH,
+        kernel_name: crate::kernels::SEARCH_BINARY,
+    },
+    SearchKernelSpec {
+        base_name: "tt",
+        target_vars: 1,
+        module_spec: &TT_SEARCH,
+        kernel_name: crate::kernels::TT_SEARCH_UNARY,
+    },
+    SearchKernelSpec {
+        base_name: "tt",
+        target_vars: 2,
+        module_spec: &TT_SEARCH,
+        kernel_name: crate::kernels::TT_SEARCH_BINARY,
+    },
+];
 
 /// Target IDs matching the search-basis target order in
 /// `src/{eml,tt}_search_basis.cuh`. `build.rs` checks those device-side
@@ -37,18 +73,32 @@ pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
 
 fn search_kernel_for(
     base: &dyn Base,
-    is_binary_target: bool,
+    target_vars: usize,
 ) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
-    match (base.name(), is_binary_target) {
-        ("eml", false) => Ok((&SEARCH, crate::kernels::SEARCH_UNARY)),
-        ("eml", true) => Ok((&SEARCH, crate::kernels::SEARCH_BINARY)),
-        ("tt", false) => Ok((&TT_SEARCH, crate::kernels::TT_SEARCH_UNARY)),
-        ("tt", true) => Ok((&TT_SEARCH, crate::kernels::TT_SEARCH_BINARY)),
-        (name, _) => Err(format!(
-            "GPU rewrite search has no kernel image for base '{name}'. \
-             Supported GPU bases: eml, tt."
-        )),
+    let base_name = base.name();
+    if let Some(spec) = SEARCH_KERNEL_SPECS
+        .iter()
+        .find(|spec| spec.base_name == base_name && spec.target_vars == target_vars)
+    {
+        return Ok((spec.module_spec, spec.kernel_name));
     }
+
+    let supported_for_base: Vec<_> = SEARCH_KERNEL_SPECS
+        .iter()
+        .filter(|spec| spec.base_name == base_name)
+        .map(|spec| spec.target_vars.to_string())
+        .collect();
+    if supported_for_base.is_empty() {
+        return Err(format!(
+            "GPU rewrite search has no kernel image for base '{base_name}'. \
+             Supported GPU bases: eml, tt."
+        ));
+    }
+
+    Err(format!(
+        "GPU rewrite search for base '{base_name}' supports target_vars={}; got {target_vars}",
+        supported_for_base.join(", ")
+    ))
 }
 
 fn format_tree_sexp_from_bytecode(
@@ -102,11 +152,18 @@ pub fn gpu_search_rewrite_at_k(
     k: u32,
     base: &dyn Base,
     target_name: &str,
-    is_binary: bool,
+    target_vars: usize,
     shape_counts: &[u64],
 ) -> Result<Vec<(String, u32)>, String> {
     let target_id = target_name_to_id(target_name)
         .ok_or_else(|| format!("Target '{target_name}' not supported by rewrite kernel"))?;
+    let expected_vars = search_target_expected_vars(target_name)
+        .ok_or_else(|| format!("Target '{target_name}' not supported by rewrite kernel"))?;
+    if target_vars != expected_vars {
+        return Err(format!(
+            "Target '{target_name}' expects target_vars={expected_vars}, got {target_vars}"
+        ));
+    }
 
     let arity = base.arity();
     let (num_internal, num_leaves) = k_to_internal_and_leaves(k, arity)?;
@@ -126,13 +183,9 @@ pub fn gpu_search_rewrite_at_k(
         ));
     }
     let num_shapes = num_shapes_u64 as u32;
-    let leaves = if is_binary {
-        base.leaves()
-    } else {
-        base.unary_leaves()
-    };
+    let (module_spec, kernel_name) = search_kernel_for(base, target_vars)?;
+    let leaves = base.leaves_for(target_vars);
     let num_types = leaves.len() as u64;
-    let (module_spec, kernel_name) = search_kernel_for(base, is_binary)?;
     let assignments_per_shape = num_types
         .checked_pow(num_leaves)
         .ok_or_else(|| format!("assignments_per_shape overflows u64 at K={k}"))?;
@@ -306,9 +359,15 @@ mod tests {
             crate::launch_common::SEARCH_TARGET_NAMES.len(),
             expected.len()
         );
+        assert_eq!(
+            crate::launch_common::SEARCH_TARGET_NAMES.len(),
+            crate::launch_common::SEARCH_TARGET_VARS.len()
+        );
         for (name, id) in expected {
             assert_eq!(target_name_to_id(name), Some(id));
         }
+        assert_eq!(search_target_expected_vars("exp"), Some(1));
+        assert_eq!(search_target_expected_vars("mul"), Some(2));
         assert_eq!(target_name_to_id("sqrt"), None);
     }
 }

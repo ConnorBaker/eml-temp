@@ -23,7 +23,7 @@ extern "C" __global__ void search_kernel_rewrite_unary_batched(
     uint32_t*      hit_count,
     uint32_t*      overflow_count
 ) {
-    search_kernel_batched_impl<EmlSearchBasis, SearchArity::UNARY>(
+    search_kernel_batched_impl<EmlSearchBasis, TargetVars::Vars1>(
         all_bytecodes, num_instrs, num_leaves, num_shapes,
         assignments_per_shape, target_id,
         hit_global_ids, hit_count, overflow_count);
@@ -40,7 +40,7 @@ extern "C" __global__ void search_kernel_rewrite_binary_batched(
     uint32_t*      hit_count,
     uint32_t*      overflow_count
 ) {
-    search_kernel_batched_impl<EmlSearchBasis, SearchArity::BINARY>(
+    search_kernel_batched_impl<EmlSearchBasis, TargetVars::Vars2>(
         all_bytecodes, num_instrs, num_leaves, num_shapes,
         assignments_per_shape, target_id,
         hit_global_ids, hit_count, overflow_count);

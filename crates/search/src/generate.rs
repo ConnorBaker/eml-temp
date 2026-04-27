@@ -7,7 +7,7 @@ use crate::enumerate::{
 use crate::targets::{self, TargetMatch};
 use expr_dag::cost::CostModel;
 use expr_dag::egglog_runner;
-use expr_dag::{Base, ExprDag};
+use expr_dag::{Base, ExprDag, LeafKind, NodeId};
 use rayon::prelude::*;
 use std::fs;
 use std::io::Write;
@@ -23,33 +23,18 @@ fn search_at_k(
     let num_leaves = (k + 1) / 2;
     let n = num_leaves as usize;
     let num_shapes = catalan[n - 1];
-    let leaves = if target.binary {
-        base.leaves()
-    } else {
-        base.unary_leaves()
-    };
+    let leaves = base.leaves_for(target.target_vars);
     let num_types = leaves.len() as u64;
     let num_assignments = num_types.pow(num_leaves);
     let total = num_shapes.saturating_mul(num_assignments);
 
     eprintln!("  K={k}: {num_shapes} shapes x {num_assignments} assignments = {total} trees");
 
-    // Estimated DAG capacity: 4 leaves + ~3 nodes per internal node
-    let dag_capacity = 4 + (num_leaves as usize) * 3;
+    // Estimated DAG capacity: target vars + leaves + ~3 nodes per internal node.
+    let dag_capacity = target.target_vars + leaves.len() + (num_leaves as usize) * 3;
 
     // Precompute leaf-to-value mapping for each eval point.
-    // leaf_kind[i] encodes what dag operation to perform:
-    //   0 = One (rat(1,1)), 1 = Var0 (rat(xn,xd)), 2 = Var1 (rat(yn,yd)), 3 = NegInf
-    let leaf_kinds: Vec<u8> = leaves
-        .iter()
-        .map(|l| match l.sexp {
-            "(One)" => 0,
-            "(Var 0)" => 1,
-            "(Var 1)" => 2,
-            "(NegInf)" => 3,
-            _ => 0,
-        })
-        .collect();
+    let leaf_kinds: Vec<LeafKind> = leaves.iter().map(|leaf| leaf.kind).collect();
 
     // Use Rayon's fold to get a thread-local DAG that persists across
     // all trees processed by the same worker. Each Rayon worker creates
@@ -71,18 +56,22 @@ fn search_at_k(
                 let (leaf_arr, _) = leaf_code_to_stack(num_leaves, code, num_types);
 
                 let mut matched = true;
-                for (pi, (xn, xd, yn, yd)) in target.eval_points.iter().enumerate() {
+                for (pi, eval_point) in target.eval_points.iter().enumerate() {
                     dag.clear();
-                    let mut leaf_values = [expr_dag::NodeId::ZERO; 4];
-                    for (i, &kind) in leaf_kinds.iter().enumerate() {
-                        leaf_values[i] = match kind {
-                            0 => dag.rat(1, 1),
-                            1 => dag.rat(*xn, *xd),
-                            2 => dag.rat(*yn, *yd),
-                            3 => dag.neginf(),
-                            _ => dag.rat(0, 1),
-                        };
-                    }
+                    let var_values: Vec<NodeId> = eval_point
+                        .iter()
+                        .map(|&(num, den)| dag.rat(num, den))
+                        .collect();
+                    let leaf_values: Vec<NodeId> = leaf_kinds
+                        .iter()
+                        .map(|&kind| match kind {
+                            LeafKind::One => dag.rat(1, 1),
+                            LeafKind::Zero => dag.rat(0, 1),
+                            LeafKind::NegInf => dag.neginf(),
+                            LeafKind::PosInf => dag.posinf(),
+                            LeafKind::Var(idx) => var_values[idx],
+                        })
+                        .collect();
 
                     let mut off = 0;
                     let result = evaluate_tree(
@@ -92,14 +81,12 @@ fn search_at_k(
                         shape,
                         &leaf_arr,
                         &mut off,
-                        &leaf_values[..leaf_kinds.len()],
+                        &leaf_values,
                         catalan,
                     );
                     let ok = match &target.targets[pi] {
                         TargetMatch::Rat(p, q) => dag.is_rat(result, *p, *q),
-                        TargetMatch::Dag(f) => {
-                            result == f(&mut dag, leaf_values[1], leaf_values[2])
-                        }
+                        TargetMatch::Dag(f) => result == f(&mut dag, &var_values),
                     };
                     if !ok {
                         matched = false;
@@ -184,7 +171,7 @@ pub fn cmd_search(
                     k,
                     base,
                     target_name,
-                    target.binary,
+                    target.target_vars,
                     gpu_shape_counts
                         .as_ref()
                         .expect("gpu shape counts initialized"),
@@ -216,12 +203,7 @@ pub fn cmd_search(
             }
         }
         "c" => {
-            let is_binary = target.eval_points[0].2 != 97;
-            let args = if is_binary {
-                "double x, double y"
-            } else {
-                "double x"
-            };
+            let args = target.c_args();
             println!("// {} via {} --- AUTO-GENERATED", target.desc, base.name());
             println!("// K-minimal: K={}", hits.first().map(|h| h.1).unwrap_or(0));
             println!("#include \"{}.h\"\n", base.name());
@@ -362,7 +344,7 @@ pub fn cmd_generate(
                         k,
                         base,
                         name,
-                        target.binary,
+                        target.target_vars,
                         gpu_shape_counts
                             .as_ref()
                             .expect("gpu shape counts initialized"),
@@ -462,12 +444,7 @@ pub fn cmd_generate(
             Err(_) => continue,
         };
 
-        let is_binary = target.eval_points[0].2 != 97;
-        let sig = if is_binary {
-            "double x, double y"
-        } else {
-            "double x"
-        };
+        let sig = target.c_args();
 
         let naive_c = sexp_to_c(&entry.sexp, base);
         let naive_path = format!("{bench_dir}/{bn}_{name}.c");

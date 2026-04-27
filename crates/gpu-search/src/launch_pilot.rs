@@ -23,6 +23,47 @@ use crate::launch_common::{ensure_num_leaves_supported, k_to_internal_and_leaves
 use crate::module_image::{PILOT, TT_PILOT, load_kernel_module};
 use expr_dag::Base;
 
+#[derive(Clone, Copy)]
+struct PilotKernelSpec {
+    base_name: &'static str,
+    target_vars: usize,
+    module_spec: &'static crate::module_image::KernelModuleSpec,
+    kernel_name: &'static str,
+}
+
+const PILOT_KERNEL_SPECS: &[PilotKernelSpec] = &[
+    PilotKernelSpec {
+        base_name: "eml",
+        target_vars: 1,
+        module_spec: &PILOT,
+        kernel_name: crate::kernels::PILOT_UNARY,
+    },
+    PilotKernelSpec {
+        base_name: "eml",
+        target_vars: 2,
+        module_spec: &PILOT,
+        kernel_name: crate::kernels::PILOT_BINARY,
+    },
+    PilotKernelSpec {
+        base_name: "tt",
+        target_vars: 1,
+        module_spec: &TT_PILOT,
+        kernel_name: crate::kernels::TT_PILOT_UNARY,
+    },
+    PilotKernelSpec {
+        base_name: "tt",
+        target_vars: 2,
+        module_spec: &TT_PILOT,
+        kernel_name: crate::kernels::TT_PILOT_BINARY,
+    },
+    PilotKernelSpec {
+        base_name: "tt",
+        target_vars: 3,
+        module_spec: &TT_PILOT,
+        kernel_name: crate::kernels::TT_PILOT_VARS3,
+    },
+];
+
 /// Result of a single pilot run.
 pub struct PilotResult {
     /// Total tree node count. For arity `m`, valid values satisfy
@@ -71,23 +112,37 @@ struct PilotLaunchPlan {
 
 fn pilot_kernel_for(
     base: &dyn Base,
-    is_binary: bool,
+    target_vars: usize,
 ) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
-    match (base.name(), is_binary) {
-        ("eml", false) => Ok((&PILOT, crate::kernels::PILOT_UNARY)),
-        ("eml", true) => Ok((&PILOT, crate::kernels::PILOT_BINARY)),
-        ("tt", false) => Ok((&TT_PILOT, crate::kernels::TT_PILOT_UNARY)),
-        ("tt", true) => Ok((&TT_PILOT, crate::kernels::TT_PILOT_BINARY)),
-        (name, _) => Err(format!(
-            "pilot kernel has no image for base '{name}'. Supported GPU bases: eml, tt."
-        )),
+    let base_name = base.name();
+    if let Some(spec) = PILOT_KERNEL_SPECS
+        .iter()
+        .find(|spec| spec.base_name == base_name && spec.target_vars == target_vars)
+    {
+        return Ok((spec.module_spec, spec.kernel_name));
     }
+
+    let supported_for_base: Vec<_> = PILOT_KERNEL_SPECS
+        .iter()
+        .filter(|spec| spec.base_name == base_name)
+        .map(|spec| spec.target_vars.to_string())
+        .collect();
+    if supported_for_base.is_empty() {
+        return Err(format!(
+            "pilot kernel has no image for base '{base_name}'. Supported GPU bases: eml, tt."
+        ));
+    }
+
+    Err(format!(
+        "pilot for base '{base_name}' supports target_vars={}; got {target_vars}",
+        supported_for_base.join(", ")
+    ))
 }
 
 fn plan_pilot_launch(
     k: u32,
     base: &dyn Base,
-    is_binary: bool,
+    target_vars: usize,
     shape_counts: &[u64],
 ) -> Result<PilotLaunchPlan, String> {
     let arity = base.arity();
@@ -107,11 +162,8 @@ fn plan_pilot_launch(
     }
     let num_shapes = num_shapes_u64 as u32;
 
-    let leaves = if is_binary {
-        base.leaves()
-    } else {
-        base.unary_leaves()
-    };
+    let (module_spec, kernel_name) = pilot_kernel_for(base, target_vars)?;
+    let leaves = base.leaves_for(target_vars);
     let num_types = leaves.len() as u64;
     let assignments_per_shape = num_types
         .checked_pow(num_leaves)
@@ -119,7 +171,6 @@ fn plan_pilot_launch(
     let total_trees = (num_shapes as u64)
         .checked_mul(assignments_per_shape)
         .ok_or_else(|| format!("total thread count overflows u64 at K={k}"))?;
-    let (module_spec, kernel_name) = pilot_kernel_for(base, is_binary)?;
 
     Ok(PilotLaunchPlan {
         arity,
@@ -140,10 +191,10 @@ fn packed_shape_bytecodes(plan: &PilotLaunchPlan, shape_counts: &[u64]) -> (u32,
 pub fn gpu_pilot_at_k(
     k: u32,
     base: &dyn Base,
-    is_binary: bool,
+    target_vars: usize,
     shape_counts: &[u64],
 ) -> Result<PilotResult, String> {
-    let plan = plan_pilot_launch(k, base, is_binary, shape_counts)?;
+    let plan = plan_pilot_launch(k, base, target_vars, shape_counts)?;
 
     // Guard against a silly run that would OOM the host. At u64 per
     // thread, 2e9 threads = 16 GB — stop before that; the user can
@@ -289,10 +340,10 @@ pub fn gpu_pilot_at_k(
 pub fn gpu_pilot_raw(
     k: u32,
     base: &dyn Base,
-    is_binary: bool,
+    target_vars: usize,
     shape_counts: &[u64],
 ) -> Result<RawPilotResult, String> {
-    let plan = plan_pilot_launch(k, base, is_binary, shape_counts)?;
+    let plan = plan_pilot_launch(k, base, target_vars, shape_counts)?;
 
     // Size guard — raw mode is for tests only; don't accept large K.
     if plan.total_trees > 1_000_000 {
@@ -386,7 +437,7 @@ mod tests {
     #[test]
     fn pilot_plan_uses_arity_aware_tt_shape_counts() {
         let shapes = bytecode::fuss_catalan_table(3, 4);
-        let plan = plan_pilot_launch(7, &expr_dag::Tt, true, &shapes).unwrap();
+        let plan = plan_pilot_launch(7, &expr_dag::Tt, 2, &shapes).unwrap();
         assert_eq!(plan.arity, 3);
         assert_eq!(plan.num_leaves, 5);
         assert_eq!(plan.num_shapes, 3);
@@ -397,8 +448,17 @@ mod tests {
     #[test]
     fn pilot_plan_rejects_invalid_tt_k_values() {
         let shapes = bytecode::fuss_catalan_table(3, 4);
-        assert!(plan_pilot_launch(2, &expr_dag::Tt, true, &shapes).is_err());
-        assert!(plan_pilot_launch(3, &expr_dag::Tt, true, &shapes).is_err());
-        assert!(plan_pilot_launch(5, &expr_dag::Tt, true, &shapes).is_err());
+        assert!(plan_pilot_launch(2, &expr_dag::Tt, 2, &shapes).is_err());
+        assert!(plan_pilot_launch(3, &expr_dag::Tt, 2, &shapes).is_err());
+        assert!(plan_pilot_launch(5, &expr_dag::Tt, 2, &shapes).is_err());
+    }
+
+    #[test]
+    fn pilot_plan_supports_tt_three_variable_leaf_alphabet() {
+        let shapes = bytecode::fuss_catalan_table(3, 1);
+        let plan = plan_pilot_launch(4, &expr_dag::Tt, 3, &shapes).unwrap();
+        assert_eq!(plan.num_leaves, 3);
+        assert_eq!(plan.assignments_per_shape, 5u64.pow(3));
+        assert_eq!(plan.kernel_name, crate::kernels::TT_PILOT_VARS3);
     }
 }

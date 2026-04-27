@@ -111,8 +111,8 @@ fn kernel_matches_cpu_fingerprint_at_k3() {
     }
 
     let catalan = catalan_table(16);
-    let raw = gpu_search::gpu_pilot_raw(3, &expr_dag::Eml, /* binary */ true, &catalan)
-        .expect("gpu_pilot_raw at K=3");
+    let raw =
+        gpu_search::gpu_pilot_raw(3, &expr_dag::Eml, 2, &catalan).expect("gpu_pilot_raw at K=3");
 
     // K=3 has 1 shape (single eml) and 16 leaf assignments. The
     // pilot kernel decodes assign_id as base-4 digits, high-order
@@ -203,8 +203,8 @@ fn tt_pilot_hashes_ternary_basis_at_k4() {
     }
 
     let shapes = gpu_search::bytecode::fuss_catalan_table(3, 4);
-    let raw = gpu_search::gpu_pilot_raw(4, &expr_dag::Tt, /* binary */ true, &shapes)
-        .expect("TT gpu_pilot_raw at K=4");
+    let raw =
+        gpu_search::gpu_pilot_raw(4, &expr_dag::Tt, 2, &shapes).expect("TT gpu_pilot_raw at K=4");
 
     assert_eq!(raw.total_trees, 64);
     assert_eq!(raw.fingerprints.len(), 64);

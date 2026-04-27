@@ -19,7 +19,7 @@ extern "C" __global__ void search_kernel_tt_unary_batched(
     uint32_t*      hit_count,
     uint32_t*      overflow_count
 ) {
-    search_kernel_batched_impl<TtSearchBasis, SearchArity::UNARY>(
+    search_kernel_batched_impl<TtSearchBasis, TargetVars::Vars1>(
         all_bytecodes, num_instrs, num_leaves, num_shapes,
         assignments_per_shape, target_id,
         hit_global_ids, hit_count, overflow_count);
@@ -36,7 +36,7 @@ extern "C" __global__ void search_kernel_tt_binary_batched(
     uint32_t*      hit_count,
     uint32_t*      overflow_count
 ) {
-    search_kernel_batched_impl<TtSearchBasis, SearchArity::BINARY>(
+    search_kernel_batched_impl<TtSearchBasis, TargetVars::Vars2>(
         all_bytecodes, num_instrs, num_leaves, num_shapes,
         assignments_per_shape, target_id,
         hit_global_ids, hit_count, overflow_count);

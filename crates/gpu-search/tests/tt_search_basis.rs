@@ -128,7 +128,7 @@ fn tt_search_basis_runtime_identities_hold() {
     let func = module
         .load_function("tt_search_basis_correctness")
         .expect("load tt_search_basis_correctness");
-    const CHECK_COUNT: usize = 32;
+    const CHECK_COUNT: usize = 33;
     let mut out = stream
         .alloc_zeros::<u32>(CHECK_COUNT)
         .expect("alloc output");

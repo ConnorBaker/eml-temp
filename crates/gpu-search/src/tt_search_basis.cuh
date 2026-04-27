@@ -12,9 +12,9 @@
 //   T(x, y, z) = exp(x) * ln(z) * recip(ln(x)) * recip(exp(y))
 //
 // This mirrors EmlSearchBasis but uses TT's backend/runtime and an
-// arity-3 combine function. The initial landing supports the same
-// unary/binary target families as EML; three-variable target plumbing
-// can be added by extending SearchArity and the Rust target catalog.
+// arity-3 combine function. Target-variable count is independent of
+// TT's operator arity; launchers decide which finite AOT
+// specializations are shipped for each workload.
 
 struct TtSearchBasis {
     using runtime    = backend::gpu::tt::TtRuntime;
@@ -28,10 +28,10 @@ struct TtSearchBasis {
         ONE, VAR0, VAR1, VAR2, NEGINF, NUM_LEAVES_,
     };
 
-    template <SearchArity ARITY>
+    template <TargetVars VARS>
     [[nodiscard]] __forceinline__ static constexpr const Leaf* leaf_map();
 
-    template <SearchArity ARITY>
+    template <TargetVars VARS>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
 
     struct TargetExp {
@@ -141,31 +141,48 @@ constexpr bool all_tt_targets_valid(std::tuple<Ts...>) { return (TtTargetC<Ts> &
 static_assert(all_tt_targets_valid(TtSearchBasis::Targets{}),
               "every TT Target must implement build(State*) -> Expr");
 
-__device__ static constexpr TtSearchBasis::Leaf TT_UNARY_LEAVES[] = {
+__device__ static constexpr TtSearchBasis::Leaf TT_VARS1_LEAVES[] = {
     TtSearchBasis::Leaf::ONE,
     TtSearchBasis::Leaf::VAR0,
     TtSearchBasis::Leaf::NEGINF,
 };
 
-__device__ static constexpr TtSearchBasis::Leaf TT_BINARY_LEAVES[] = {
+__device__ static constexpr TtSearchBasis::Leaf TT_VARS2_LEAVES[] = {
     TtSearchBasis::Leaf::ONE,
     TtSearchBasis::Leaf::VAR0,
     TtSearchBasis::Leaf::VAR1,
     TtSearchBasis::Leaf::NEGINF,
 };
 
-template <SearchArity ARITY>
+__device__ static constexpr TtSearchBasis::Leaf TT_VARS3_LEAVES[] = {
+    TtSearchBasis::Leaf::ONE,
+    TtSearchBasis::Leaf::VAR0,
+    TtSearchBasis::Leaf::VAR1,
+    TtSearchBasis::Leaf::VAR2,
+    TtSearchBasis::Leaf::NEGINF,
+};
+
+template <TargetVars VARS>
 [[nodiscard]] __forceinline__ constexpr const TtSearchBasis::Leaf*
 TtSearchBasis::leaf_map() {
-    if constexpr (ARITY == SearchArity::UNARY)  return TT_UNARY_LEAVES;
-    if constexpr (ARITY == SearchArity::BINARY) return TT_BINARY_LEAVES;
+    static_assert(
+        VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2 || VARS == TargetVars::Vars3,
+                  "TT search basis supports target_vars in [1, 3]");
+    if constexpr (VARS == TargetVars::Vars1) return TT_VARS1_LEAVES;
+    if constexpr (VARS == TargetVars::Vars2) return TT_VARS2_LEAVES;
+    if constexpr (VARS == TargetVars::Vars3) return TT_VARS3_LEAVES;
 }
 
-template <SearchArity ARITY>
+template <TargetVars VARS>
 [[nodiscard]] __forceinline__ constexpr uint32_t
 TtSearchBasis::num_leaf_types() {
-    if constexpr (ARITY == SearchArity::UNARY)
-        return static_cast<uint32_t>(sizeof(TT_UNARY_LEAVES) / sizeof(Leaf));
-    if constexpr (ARITY == SearchArity::BINARY)
-        return static_cast<uint32_t>(sizeof(TT_BINARY_LEAVES) / sizeof(Leaf));
+    static_assert(
+        VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2 || VARS == TargetVars::Vars3,
+                  "TT search basis supports target_vars in [1, 3]");
+    if constexpr (VARS == TargetVars::Vars1)
+        return static_cast<uint32_t>(sizeof(TT_VARS1_LEAVES) / sizeof(Leaf));
+    if constexpr (VARS == TargetVars::Vars2)
+        return static_cast<uint32_t>(sizeof(TT_VARS2_LEAVES) / sizeof(Leaf));
+    if constexpr (VARS == TargetVars::Vars3)
+        return static_cast<uint32_t>(sizeof(TT_VARS3_LEAVES) / sizeof(Leaf));
 }

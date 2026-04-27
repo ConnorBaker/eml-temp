@@ -76,16 +76,18 @@ fn default_build_has_no_vprintf() {
 /// non-line-info body separately from total lines.
 #[test]
 fn kernel_ptx_line_count_within_budget() {
-    const MAX_TOTAL_LINES: usize = 800_000;
-    const MAX_BODY_LINES: usize = 650_000;
-    for (name, path) in [
-        ("search", search_ptx_path()),
-        ("tt-search", tt_search_ptx_path()),
-        ("pilot", pilot_ptx_path()),
-        ("tt-pilot", tt_pilot_ptx_path()),
-        ("frontier", frontier_ptx_path()),
-        ("tt-frontier", tt_frontier_ptx_path()),
-        ("scatter", scatter_ptx_path()),
+    for (name, path, max_total_lines, max_body_lines) in [
+        ("search", search_ptx_path(), 800_000, 650_000),
+        // Line info is deliberately always present for NCU source
+        // attribution. TT TUs include the larger ternary basis and
+        // target-var leaf maps, so keep TT-specific code-size budgets
+        // instead of weakening the EML/scatter budgets.
+        ("tt-search", tt_search_ptx_path(), 850_000, 690_000),
+        ("pilot", pilot_ptx_path(), 800_000, 650_000),
+        ("tt-pilot", tt_pilot_ptx_path(), 850_000, 690_000),
+        ("frontier", frontier_ptx_path(), 800_000, 650_000),
+        ("tt-frontier", tt_frontier_ptx_path(), 850_000, 690_000),
+        ("scatter", scatter_ptx_path(), 800_000, 650_000),
     ] {
         let ptx = ptx_text_at(&path);
         let mut total_lines = 0usize;
@@ -98,13 +100,13 @@ fn kernel_ptx_line_count_within_budget() {
             }
         }
         assert!(
-            total_lines < MAX_TOTAL_LINES,
-            "{name} PTX has {total_lines} total lines, exceeds budget of {MAX_TOTAL_LINES}. \
+            total_lines < max_total_lines,
+            "{name} PTX has {total_lines} total lines, exceeds budget of {max_total_lines}. \
              Template expansion may have regressed; investigate."
         );
         assert!(
-            body_lines < MAX_BODY_LINES,
-            "{name} PTX has {body_lines} non-line-info lines, exceeds budget of {MAX_BODY_LINES}. \
+            body_lines < max_body_lines,
+            "{name} PTX has {body_lines} non-line-info lines, exceeds budget of {max_body_lines}. \
              Template expansion may have regressed; investigate."
         );
     }
@@ -178,6 +180,7 @@ fn per_kernel_entry_points_present() {
     let tt_pilot = ptx_text_at(&tt_pilot_ptx_path());
     assert!(tt_pilot.contains(kernels::TT_PILOT_UNARY));
     assert!(tt_pilot.contains(kernels::TT_PILOT_BINARY));
+    assert!(tt_pilot.contains(kernels::TT_PILOT_VARS3));
     let frontier = ptx_text_at(&frontier_ptx_path());
     assert!(frontier.contains(kernels::FRONTIER_BINARY));
     let tt_frontier = ptx_text_at(&tt_frontier_ptx_path());

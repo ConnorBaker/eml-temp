@@ -7,8 +7,8 @@
 //   - using runtime
 //   - using Leaf
 //   - static constexpr int ARITY  (operator arity: 2 for EML, 3 for TT, …)
-//   - template <SearchArity> leaf_map()
-//   - template <SearchArity> num_leaf_types()
+//   - template <TargetVars> leaf_map()
+//   - template <TargetVars> num_leaf_types()
 //   - max_target_id()
 //   - build_target(state*, target_id)
 //   - leaf_expr(state*, leaf)
@@ -22,7 +22,7 @@
 //   - overflowed(state)
 //   - undef_expr()
 
-template <class Basis, SearchArity ARITY>
+template <class Basis, TargetVars VARS>
 __device__ void search_kernel_batched_impl(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
@@ -39,13 +39,13 @@ __device__ void search_kernel_batched_impl(
     using Expr  = typename Runtime::expr_type;
     using Leaf  = typename Basis::Leaf;
 
-    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<ARITY>();
-    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<ARITY>();
+    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<VARS>();
+    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<VARS>();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 
     uint64_t shape_idx, assign_id;
-    if constexpr (ARITY == SearchArity::BINARY) {
+    if constexpr (NUM_TYPES == 4) {
         uint32_t shift = 2 * num_leaves;
         shape_idx = global_id >> shift;
         assign_id = global_id & ((uint64_t{1} << shift) - 1);

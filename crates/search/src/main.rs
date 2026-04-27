@@ -172,8 +172,15 @@ enum Commands {
         #[arg(long, default_value = "3,5,7,9,11,13,15")]
         k_list: String,
         /// Treat leaves as the unary alphabet (3 leaves) instead of binary (4 leaves).
+        ///
+        /// Deprecated alias for `--target-vars 1`.
         #[arg(long)]
         unary_leaves: bool,
+        /// Number of target variables in the leaf alphabet.
+        ///
+        /// Defaults to 2 for historical pilot runs; TT also supports 3.
+        #[arg(long)]
+        target_vars: Option<usize>,
     },
     /// Generate reductions.csv and bench_c files for a base.
     Generate {
@@ -858,10 +865,11 @@ fn main() {
             base,
             k_list,
             unary_leaves,
+            target_vars,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (base, k_list, unary_leaves);
+                let _ = (base, k_list, unary_leaves, target_vars);
                 eprintln!("pilot requires --features gpu");
                 std::process::exit(1);
             }
@@ -891,6 +899,22 @@ fn main() {
                     std::process::exit(1);
                 }
                 let base_obj = resolve_base(&base);
+                let target_vars = match (target_vars, unary_leaves) {
+                    (Some(vars), true) if vars != 1 => {
+                        eprintln!(
+                            "pilot: --unary-leaves is an alias for --target-vars 1; \
+                             got conflicting --target-vars {vars}"
+                        );
+                        std::process::exit(1);
+                    }
+                    (Some(vars), _) => vars,
+                    (None, true) => 1,
+                    (None, false) => 2,
+                };
+                if target_vars == 0 {
+                    eprintln!("pilot: --target-vars must be at least 1");
+                    std::process::exit(1);
+                }
                 let arity = base_obj.arity();
                 let arity_u32 = arity as u32;
                 let max_internal = ks
@@ -919,7 +943,7 @@ fn main() {
                     match gpu_search::gpu_pilot_at_k(
                         k,
                         base_obj.as_ref(),
-                        !unary_leaves,
+                        target_vars,
                         &shape_counts,
                     ) {
                         Ok(r) => {

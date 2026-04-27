@@ -9,13 +9,20 @@ mod kernel_config {
     include!(concat!(env!("OUT_DIR"), "/kernel_config.rs"));
 }
 
-pub(crate) use kernel_config::{MAX_HITS, MAX_LEAVES, SEARCH_TARGET_NAMES};
+pub(crate) use kernel_config::{MAX_HITS, MAX_LEAVES, SEARCH_TARGET_NAMES, SEARCH_TARGET_VARS};
 
 pub(crate) fn search_target_name_to_id(name: &str) -> Option<u32> {
     SEARCH_TARGET_NAMES
         .iter()
         .position(|candidate| *candidate == name)
         .map(|id| id as u32)
+}
+
+pub(crate) fn search_target_expected_vars(name: &str) -> Option<usize> {
+    SEARCH_TARGET_NAMES
+        .iter()
+        .position(|candidate| *candidate == name)
+        .map(|id| SEARCH_TARGET_VARS[id])
 }
 
 pub(crate) fn k_to_internal_and_leaves(k: u32, arity: usize) -> Result<(usize, u32), String> {

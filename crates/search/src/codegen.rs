@@ -30,7 +30,7 @@ pub fn sexp_to_c(sexp: &str, base: &dyn Base) -> String {
     let s = sexp.trim();
 
     // Leaves
-    for leaf in base.leaves() {
+    for leaf in base.leaves_for(4) {
         if s == leaf.sexp {
             return leaf.c_expr.to_string();
         }

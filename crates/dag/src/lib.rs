@@ -70,37 +70,47 @@ pub trait Base: Send + Sync {
         true
     }
 
-    /// Leaf alphabet for a target with `num_vars` free variables.
-    /// Returns `[One, Var0, …, Var(num_vars-1), NegInf]`. Bases may
-    /// override to extend or reorder; the default covers every search
-    /// target currently in use.
+    /// Leaf alphabet for a target with `num_vars` free variables under
+    /// the current minimal search policy.
+    ///
+    /// Equivalent to `self.leaves_for_policy(num_vars, LeafPolicy::Minimal)`.
     fn leaves_for(&self, num_vars: usize) -> Vec<Leaf> {
-        let mut out: Vec<Leaf> = Vec::with_capacity(num_vars + 2);
-        out.push(Leaf {
-            sexp: "(One)",
-            c_expr: "1.0",
-        });
-        for i in 0..num_vars {
-            // Rust static-lifetime `&str` requires a const table per
-            // variable index. The common binary/ternary cases are
-            // pre-computed; widening beyond ternary requires an entry
-            // added below.
-            let (sexp, c_expr) = match i {
-                0 => ("(Var 0)", "x"),
-                1 => ("(Var 1)", "y"),
-                2 => ("(Var 2)", "z"),
-                3 => ("(Var 3)", "w"),
-                _ => panic!(
-                    "Base::leaves_for: var index {i} beyond precomputed table (up to 3). Add an entry."
-                ),
-            };
-            out.push(Leaf { sexp, c_expr });
+        self.leaves_for_policy(num_vars, LeafPolicy::Minimal)
+    }
+
+    /// Leaf alphabet for a target with `num_vars` free variables and
+    /// an explicit constant policy.
+    ///
+    /// `Minimal` preserves the historical fast search space:
+    /// `[One, Var0, …, Var(num_vars-1), NegInf]`.
+    ///
+    /// `FullExtendedReal` exposes the general basis shape the theory
+    /// can reason about: `[NegInf, Zero, One, PosInf, Vars...]`. It is
+    /// deliberately opt-in because it changes K-minimality and expands
+    /// `|leaves|^n`.
+    fn leaves_for_policy(&self, num_vars: usize, policy: LeafPolicy) -> Vec<Leaf> {
+        match policy {
+            LeafPolicy::Minimal => {
+                let mut out: Vec<Leaf> = Vec::with_capacity(num_vars + 2);
+                out.push(Leaf::one());
+                for i in 0..num_vars {
+                    out.push(Leaf::var(i));
+                }
+                out.push(Leaf::neginf());
+                out
+            }
+            LeafPolicy::FullExtendedReal => {
+                let mut out: Vec<Leaf> = Vec::with_capacity(num_vars + 4);
+                out.push(Leaf::neginf());
+                out.push(Leaf::zero());
+                out.push(Leaf::one());
+                out.push(Leaf::posinf());
+                for i in 0..num_vars {
+                    out.push(Leaf::var(i));
+                }
+                out
+            }
         }
-        out.push(Leaf {
-            sexp: "(NegInf)",
-            c_expr: "(-INFINITY)",
-        });
-        out
     }
 
     /// Leaf alphabet for binary targets (Var0 + Var1). Equivalent to
@@ -118,10 +128,82 @@ pub trait Base: Send + Sync {
     }
 }
 
+/// Semantic leaf category for tree enumeration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeafKind {
+    NegInf,
+    Zero,
+    One,
+    PosInf,
+    Var(usize),
+}
+
+/// Which constant leaves are available during tree enumeration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeafPolicy {
+    /// Historical search alphabet: One, target variables, NegInf.
+    Minimal,
+    /// General extended-real alphabet: NegInf, Zero, One, PosInf, variables.
+    FullExtendedReal,
+}
+
 /// A leaf type for tree enumeration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Leaf {
+    pub kind: LeafKind,
     pub sexp: &'static str,
     pub c_expr: &'static str,
+}
+
+impl Leaf {
+    pub fn neginf() -> Self {
+        Self {
+            kind: LeafKind::NegInf,
+            sexp: "(NegInf)",
+            c_expr: "(-INFINITY)",
+        }
+    }
+
+    pub fn zero() -> Self {
+        Self {
+            kind: LeafKind::Zero,
+            sexp: "(Num 0)",
+            c_expr: "0.0",
+        }
+    }
+
+    pub fn one() -> Self {
+        Self {
+            kind: LeafKind::One,
+            sexp: "(One)",
+            c_expr: "1.0",
+        }
+    }
+
+    pub fn posinf() -> Self {
+        Self {
+            kind: LeafKind::PosInf,
+            sexp: "(PosInf)",
+            c_expr: "(INFINITY)",
+        }
+    }
+
+    pub fn var(i: usize) -> Self {
+        let (sexp, c_expr) = match i {
+            0 => ("(Var 0)", "x"),
+            1 => ("(Var 1)", "y"),
+            2 => ("(Var 2)", "z"),
+            3 => ("(Var 3)", "w"),
+            _ => {
+                panic!("Leaf::var: var index {i} beyond precomputed table (up to 3). Add an entry.")
+            }
+        };
+        Self {
+            kind: LeafKind::Var(i),
+            sexp,
+            c_expr,
+        }
+    }
 }
 
 /// EML base: eml(a, b) = exp(a) - ln(b)
@@ -598,12 +680,23 @@ mod tests {
             .collect();
         let binary: Vec<_> = tt.leaves().into_iter().map(|leaf| leaf.sexp).collect();
         let ternary: Vec<_> = tt.leaves_for(3).into_iter().map(|leaf| leaf.sexp).collect();
+        let full: Vec<_> = tt
+            .leaves_for_policy(3, LeafPolicy::FullExtendedReal)
+            .into_iter()
+            .map(|leaf| leaf.sexp)
+            .collect();
 
         assert_eq!(unary, ["(One)", "(Var 0)", "(NegInf)"]);
         assert_eq!(binary, ["(One)", "(Var 0)", "(Var 1)", "(NegInf)"]);
         assert_eq!(
             ternary,
             ["(One)", "(Var 0)", "(Var 1)", "(Var 2)", "(NegInf)"]
+        );
+        assert_eq!(
+            full,
+            [
+                "(NegInf)", "(Num 0)", "(One)", "(PosInf)", "(Var 0)", "(Var 1)", "(Var 2)"
+            ]
         );
     }
 

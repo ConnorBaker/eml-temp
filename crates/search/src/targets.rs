@@ -5,144 +5,245 @@
 
 use expr_dag::{ExprDag, NodeId};
 
+#[derive(Clone, Copy)]
 pub enum TargetMatch {
     Rat(i64, u64),
-    Dag(Box<dyn Fn(&mut ExprDag, NodeId, NodeId) -> NodeId + Send + Sync>),
+    Dag(fn(&mut ExprDag, &[NodeId]) -> NodeId),
 }
 
 pub struct TargetDef {
     pub desc: &'static str,
     pub c_expr: &'static str,
-    pub eval_points: Vec<(i64, u64, i64, u64)>,
+    pub target_vars: usize,
+    pub eval_points: Vec<Vec<(i64, u64)>>,
     pub targets: Vec<TargetMatch>,
-    /// True for binary targets (x+y, x*y, etc.) that use both Var0 and Var1.
-    /// False for unary targets (exp, neg, sqrt, etc.) — search uses 3 leaf types.
-    pub binary: bool,
+}
+
+impl TargetDef {
+    pub fn c_args(&self) -> String {
+        c_args_for_vars(self.target_vars)
+    }
+}
+
+pub fn c_var_name(idx: usize) -> &'static str {
+    match idx {
+        0 => "x",
+        1 => "y",
+        2 => "z",
+        3 => "w",
+        _ => panic!("target variable index {idx} is not supported by C codegen"),
+    }
+}
+
+pub fn c_args_for_vars(target_vars: usize) -> String {
+    assert!(target_vars > 0, "targets must expose at least one variable");
+    (0..target_vars)
+        .map(|idx| format!("double {}", c_var_name(idx)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn points1(points: &[(i64, u64)]) -> Vec<Vec<(i64, u64)>> {
+    points.iter().map(|&x| vec![x]).collect()
+}
+
+fn points2(points: &[((i64, u64), (i64, u64))]) -> Vec<Vec<(i64, u64)>> {
+    points.iter().map(|&(x, y)| vec![x, y]).collect()
+}
+
+fn rats(values: &[(i64, u64)]) -> Vec<TargetMatch> {
+    values
+        .iter()
+        .map(|&(p, q)| TargetMatch::Rat(p, q))
+        .collect()
+}
+
+fn dag_targets(count: usize, f: fn(&mut ExprDag, &[NodeId]) -> NodeId) -> Vec<TargetMatch> {
+    (0..count).map(|_| TargetMatch::Dag(f)).collect()
+}
+
+fn target(
+    desc: &'static str,
+    c_expr: &'static str,
+    target_vars: usize,
+    eval_points: Vec<Vec<(i64, u64)>>,
+    targets: Vec<TargetMatch>,
+) -> TargetDef {
+    assert!(
+        target_vars > 0,
+        "target '{desc}' must have at least one variable"
+    );
+    assert_eq!(
+        eval_points.len(),
+        targets.len(),
+        "target '{desc}' must provide one expected value per eval point"
+    );
+    assert!(
+        eval_points.iter().all(|point| point.len() == target_vars),
+        "target '{desc}' eval-point arity must match target_vars={target_vars}"
+    );
+    TargetDef {
+        desc,
+        c_expr,
+        target_vars,
+        eval_points,
+        targets,
+    }
+}
+
+fn target_exp(dag: &mut ExprDag, vars: &[NodeId]) -> NodeId {
+    dag.exp(vars[0])
+}
+
+fn target_ln(dag: &mut ExprDag, vars: &[NodeId]) -> NodeId {
+    dag.ln(vars[0])
 }
 
 pub fn get_target(name: &str) -> Result<TargetDef, String> {
     match name {
-        "add" => Ok(TargetDef {
-            desc: "x + y",
-            c_expr: "x + y",
-            eval_points: vec![(2, 1, 3, 1), (3, 1, 5, 1), (5, 1, 7, 1)],
-            targets: vec![
-                TargetMatch::Rat(5, 1),
-                TargetMatch::Rat(8, 1),
-                TargetMatch::Rat(12, 1),
-            ],
-            binary: true,
-        }),
-        "sub" => Ok(TargetDef {
-            desc: "x - y",
-            c_expr: "x - y",
-            eval_points: vec![(5, 1, 3, 1), (7, 1, 2, 1), (11, 1, 4, 1)],
-            targets: vec![
-                TargetMatch::Rat(2, 1),
-                TargetMatch::Rat(5, 1),
-                TargetMatch::Rat(7, 1),
-            ],
-            binary: true,
-        }),
-        "mul" => Ok(TargetDef {
-            desc: "x * y",
-            c_expr: "x * y",
-            eval_points: vec![(2, 1, 3, 1), (3, 1, 5, 1), (5, 1, 7, 1)],
-            targets: vec![
-                TargetMatch::Rat(6, 1),
-                TargetMatch::Rat(15, 1),
-                TargetMatch::Rat(35, 1),
-            ],
-            binary: true,
-        }),
-        "div" => Ok(TargetDef {
-            desc: "x / y",
-            c_expr: "x / y",
-            eval_points: vec![(6, 1, 3, 1), (15, 1, 5, 1), (35, 1, 7, 1)],
-            targets: vec![
-                TargetMatch::Rat(2, 1),
-                TargetMatch::Rat(3, 1),
-                TargetMatch::Rat(5, 1),
-            ],
-            binary: true,
-        }),
-        "neg" => Ok(TargetDef {
-            desc: "-x",
-            c_expr: "(-x)",
-            eval_points: vec![(2, 1, 97, 1), (3, 1, 97, 1), (5, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Rat(-2, 1),
-                TargetMatch::Rat(-3, 1),
-                TargetMatch::Rat(-5, 1),
-            ],
-            binary: false,
-        }),
-        "recip" => Ok(TargetDef {
-            desc: "1/x",
-            c_expr: "(1.0 / x)",
-            eval_points: vec![(2, 1, 97, 1), (3, 1, 97, 1), (5, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Rat(1, 2),
-                TargetMatch::Rat(1, 3),
-                TargetMatch::Rat(1, 5),
-            ],
-            binary: false,
-        }),
-        "sqr" => Ok(TargetDef {
-            desc: "x^2",
-            c_expr: "(x * x)",
-            eval_points: vec![(2, 1, 97, 1), (3, 1, 97, 1), (5, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Rat(4, 1),
-                TargetMatch::Rat(9, 1),
-                TargetMatch::Rat(25, 1),
-            ],
-            binary: false,
-        }),
-        "half" => Ok(TargetDef {
-            desc: "x/2",
-            c_expr: "(x / 2.0)",
-            eval_points: vec![(4, 1, 97, 1), (6, 1, 97, 1), (10, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Rat(2, 1),
-                TargetMatch::Rat(3, 1),
-                TargetMatch::Rat(5, 1),
-            ],
-            binary: false,
-        }),
-        "sqrt" => Ok(TargetDef {
-            desc: "sqrt(x)",
-            c_expr: "sqrt(x)",
-            eval_points: vec![(4, 1, 97, 1), (9, 1, 97, 1), (25, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Rat(2, 1),
-                TargetMatch::Rat(3, 1),
-                TargetMatch::Rat(5, 1),
-            ],
-            binary: false,
-        }),
-        "exp" => Ok(TargetDef {
-            desc: "exp(x)",
-            c_expr: "exp(x)",
-            eval_points: vec![(2, 1, 97, 1), (3, 1, 97, 1), (5, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
-                TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
-                TargetMatch::Dag(Box::new(|d, x, _| d.exp(x))),
-            ],
-            binary: false,
-        }),
-        "ln" => Ok(TargetDef {
-            desc: "ln(x)",
-            c_expr: "log(x)",
-            eval_points: vec![(2, 1, 97, 1), (3, 1, 97, 1), (5, 1, 97, 1)],
-            targets: vec![
-                TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
-                TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
-                TargetMatch::Dag(Box::new(|d, x, _| d.ln(x))),
-            ],
-            binary: false,
-        }),
+        "add" => Ok(target(
+            "x + y",
+            "x + y",
+            2,
+            points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
+            rats(&[(5, 1), (8, 1), (12, 1)]),
+        )),
+        "sub" => Ok(target(
+            "x - y",
+            "x - y",
+            2,
+            points2(&[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))]),
+            rats(&[(2, 1), (5, 1), (7, 1)]),
+        )),
+        "mul" => Ok(target(
+            "x * y",
+            "x * y",
+            2,
+            points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
+            rats(&[(6, 1), (15, 1), (35, 1)]),
+        )),
+        "div" => Ok(target(
+            "x / y",
+            "x / y",
+            2,
+            points2(&[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))]),
+            rats(&[(2, 1), (3, 1), (5, 1)]),
+        )),
+        "neg" => Ok(target(
+            "-x",
+            "(-x)",
+            1,
+            points1(&[(2, 1), (3, 1), (5, 1)]),
+            rats(&[(-2, 1), (-3, 1), (-5, 1)]),
+        )),
+        "recip" => Ok(target(
+            "1/x",
+            "(1.0 / x)",
+            1,
+            points1(&[(2, 1), (3, 1), (5, 1)]),
+            rats(&[(1, 2), (1, 3), (1, 5)]),
+        )),
+        "sqr" => Ok(target(
+            "x^2",
+            "(x * x)",
+            1,
+            points1(&[(2, 1), (3, 1), (5, 1)]),
+            rats(&[(4, 1), (9, 1), (25, 1)]),
+        )),
+        "half" => Ok(target(
+            "x/2",
+            "(x / 2.0)",
+            1,
+            points1(&[(4, 1), (6, 1), (10, 1)]),
+            rats(&[(2, 1), (3, 1), (5, 1)]),
+        )),
+        "sqrt" => Ok(target(
+            "sqrt(x)",
+            "sqrt(x)",
+            1,
+            points1(&[(4, 1), (9, 1), (25, 1)]),
+            rats(&[(2, 1), (3, 1), (5, 1)]),
+        )),
+        "exp" => {
+            let eval_points = points1(&[(2, 1), (3, 1), (5, 1)]);
+            Ok(target(
+                "exp(x)",
+                "exp(x)",
+                1,
+                eval_points.clone(),
+                dag_targets(eval_points.len(), target_exp),
+            ))
+        }
+        "ln" => {
+            let eval_points = points1(&[(2, 1), (3, 1), (5, 1)]);
+            Ok(target(
+                "ln(x)",
+                "log(x)",
+                1,
+                eval_points.clone(),
+                dag_targets(eval_points.len(), target_ln),
+            ))
+        }
         _ => Err(format!("Unknown target: {name}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TARGETS: &[(&str, usize)] = &[
+        ("exp", 1),
+        ("ln", 1),
+        ("neg", 1),
+        ("recip", 1),
+        ("sub", 2),
+        ("add", 2),
+        ("mul", 2),
+        ("div", 2),
+        ("sqr", 1),
+        ("half", 1),
+        ("sqrt", 1),
+    ];
+
+    #[test]
+    fn target_metadata_matches_eval_points() {
+        for &(name, target_vars) in TARGETS {
+            let target = get_target(name).unwrap();
+            assert_eq!(target.target_vars, target_vars, "{name}");
+            assert_eq!(target.eval_points.len(), target.targets.len(), "{name}");
+            for point in &target.eval_points {
+                assert_eq!(point.len(), target_vars, "{name}");
+                assert!(
+                    point.iter().all(|&(_, den)| den != 97),
+                    "{name} still uses a sentinel eval-point denominator"
+                );
+                assert!(
+                    point.iter().all(|&(num, _)| num != 97),
+                    "{name} still uses a sentinel eval-point numerator"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dag_targets_use_variable_slices() {
+        let target = get_target("exp").unwrap();
+        let mut dag = ExprDag::new();
+        let x = dag.rat(2, 1);
+        match target.targets[0] {
+            TargetMatch::Dag(f) => {
+                let expected = dag.exp(x);
+                assert_eq!(f(&mut dag, &[x]), expected);
+            }
+            TargetMatch::Rat(_, _) => panic!("exp must be represented as a DAG target"),
+        }
+    }
+
+    #[test]
+    fn c_arg_lists_are_variable_count_driven() {
+        assert_eq!(c_args_for_vars(1), "double x");
+        assert_eq!(c_args_for_vars(2), "double x, double y");
+        assert_eq!(c_args_for_vars(3), "double x, double y, double z");
     }
 }

@@ -31,10 +31,10 @@ struct EmlSearchBasis {
         ONE, VAR0, VAR1, NEGINF, NUM_LEAVES_,
     };
 
-    template <SearchArity ARITY>
+    template <TargetVars VARS>
     [[nodiscard]] __forceinline__ static constexpr const Leaf* leaf_map();
 
-    template <SearchArity ARITY>
+    template <TargetVars VARS>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
 
     // --- Target type list ---
@@ -132,31 +132,35 @@ constexpr bool all_targets_valid(std::tuple<Ts...>) { return (EmlTargetC<Ts> && 
 static_assert(all_targets_valid(EmlSearchBasis::Targets{}),
               "every Target must implement build(State*) -> Expr");
 
-__device__ static constexpr EmlSearchBasis::Leaf EML_UNARY_LEAVES[] = {
+__device__ static constexpr EmlSearchBasis::Leaf EML_VARS1_LEAVES[] = {
     EmlSearchBasis::Leaf::ONE,
     EmlSearchBasis::Leaf::VAR0,
     EmlSearchBasis::Leaf::NEGINF,
 };
 
-__device__ static constexpr EmlSearchBasis::Leaf EML_BINARY_LEAVES[] = {
+__device__ static constexpr EmlSearchBasis::Leaf EML_VARS2_LEAVES[] = {
     EmlSearchBasis::Leaf::ONE,
     EmlSearchBasis::Leaf::VAR0,
     EmlSearchBasis::Leaf::VAR1,
     EmlSearchBasis::Leaf::NEGINF,
 };
 
-template <SearchArity ARITY>
+template <TargetVars VARS>
 [[nodiscard]] __forceinline__ constexpr const EmlSearchBasis::Leaf*
 EmlSearchBasis::leaf_map() {
-    if constexpr (ARITY == SearchArity::UNARY)  return EML_UNARY_LEAVES;
-    if constexpr (ARITY == SearchArity::BINARY) return EML_BINARY_LEAVES;
+    static_assert(VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2,
+                  "EML search basis supports target_vars in [1, 2]");
+    if constexpr (VARS == TargetVars::Vars1) return EML_VARS1_LEAVES;
+    if constexpr (VARS == TargetVars::Vars2) return EML_VARS2_LEAVES;
 }
 
-template <SearchArity ARITY>
+template <TargetVars VARS>
 [[nodiscard]] __forceinline__ constexpr uint32_t
 EmlSearchBasis::num_leaf_types() {
-    if constexpr (ARITY == SearchArity::UNARY)
-        return static_cast<uint32_t>(sizeof(EML_UNARY_LEAVES) / sizeof(Leaf));
-    if constexpr (ARITY == SearchArity::BINARY)
-        return static_cast<uint32_t>(sizeof(EML_BINARY_LEAVES) / sizeof(Leaf));
+    static_assert(VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2,
+                  "EML search basis supports target_vars in [1, 2]");
+    if constexpr (VARS == TargetVars::Vars1)
+        return static_cast<uint32_t>(sizeof(EML_VARS1_LEAVES) / sizeof(Leaf));
+    if constexpr (VARS == TargetVars::Vars2)
+        return static_cast<uint32_t>(sizeof(EML_VARS2_LEAVES) / sizeof(Leaf));
 }

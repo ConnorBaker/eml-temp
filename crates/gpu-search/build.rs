@@ -86,16 +86,16 @@ fn library_primitive_count() -> usize {
     split_top_level_comma_list(body).len()
 }
 
-const SEARCH_TARGETS: &[(&str, &str)] = &[
-    ("exp", "TargetExp"),
-    ("ln", "TargetLn"),
-    ("neg", "TargetNeg"),
-    ("recip", "TargetRecip"),
-    ("sub", "TargetSub"),
-    ("add", "TargetAdd"),
-    ("mul", "TargetMul"),
-    ("div", "TargetDiv"),
-    ("sqr", "TargetSqr"),
+const SEARCH_TARGETS: &[(&str, &str, usize)] = &[
+    ("exp", "TargetExp", 1),
+    ("ln", "TargetLn", 1),
+    ("neg", "TargetNeg", 1),
+    ("recip", "TargetRecip", 1),
+    ("sub", "TargetSub", 2),
+    ("add", "TargetAdd", 2),
+    ("mul", "TargetMul", 2),
+    ("div", "TargetDiv", 2),
+    ("sqr", "TargetSqr", 1),
 ];
 
 fn check_search_basis_targets(path: &str) {
@@ -127,7 +127,7 @@ fn check_search_basis_targets(path: &str) {
         "unclosed Targets std::tuple<...> in {path}"
     );
     let actual = split_top_level_comma_list(&compact[start..end]);
-    let expected: Vec<&str> = SEARCH_TARGETS.iter().map(|(_, ty)| *ty).collect();
+    let expected: Vec<&str> = SEARCH_TARGETS.iter().map(|(_, ty, _)| *ty).collect();
     assert_eq!(
         actual, expected,
         "search target tuple drift in {path}; host target-name ids and device Targets order must agree"
@@ -182,13 +182,19 @@ fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32
     let path = std::path::Path::new(out_dir).join("kernel_config.rs");
     let target_names = SEARCH_TARGETS
         .iter()
-        .map(|(name, _)| format!("{name:?}"))
+        .map(|(name, _, _)| format!("{name:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let target_vars = SEARCH_TARGETS
+        .iter()
+        .map(|(_, _, vars)| vars.to_string())
         .collect::<Vec<_>>()
         .join(", ");
     let contents = format!(
         "pub(crate) const MAX_HITS: usize = {max_hits};\n\
          pub(crate) const MAX_LEAVES: u32 = {max_leaves};\n\
-         pub(crate) const SEARCH_TARGET_NAMES: &[&str] = &[{target_names}];\n"
+         pub(crate) const SEARCH_TARGET_NAMES: &[&str] = &[{target_names}];\n\
+         pub(crate) const SEARCH_TARGET_VARS: &[usize] = &[{target_vars}];\n"
     );
     std::fs::write(&path, contents)
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));

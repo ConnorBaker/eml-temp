@@ -136,6 +136,7 @@ pub mod kernels {
     pub const PILOT_BINARY: &str = "pilot_fingerprint_kernel_binary_batched";
     pub const TT_PILOT_UNARY: &str = "pilot_fingerprint_kernel_tt_unary_batched";
     pub const TT_PILOT_BINARY: &str = "pilot_fingerprint_kernel_tt_binary_batched";
+    pub const TT_PILOT_VARS3: &str = "pilot_fingerprint_kernel_tt_vars3_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
     pub const TT_FRONTIER_TERNARY: &str = "frontier_join_kernel_tt_ternary";
     pub const SCATTER_NAIVE: &str = "scatter_kernel_naive";
@@ -158,7 +159,7 @@ pub use equiv_audit::{
     sexp_to_witness, sexp_to_witness_for_syntax, tt_sexp_to_witness, tt_witness_to_kernel_sexp,
     tt_witness_to_sexp, witness_to_sexp, witness_to_sexp_for_syntax,
 };
-pub use expr_dag::{Base, ExprDag, Leaf, NodeId};
+pub use expr_dag::{Base, ExprDag, Leaf, LeafKind, LeafPolicy, NodeId};
 pub use launch_frontier::{
     FrontierSearchResult, FrontierWorkspace, JoinOutputs, default_binary_seeds,
     default_binary_seeds_tt, run_frontier_search, run_frontier_search_tt,
@@ -189,10 +190,10 @@ pub fn gpu_search_rewrite_at_k(
     k: u32,
     base: &dyn Base,
     target_name: &str,
-    is_binary: bool,
+    target_vars: usize,
     shape_counts: &[u64],
 ) -> Result<Vec<(String, u32)>, String> {
-    launch_rewrite::gpu_search_rewrite_at_k(k, base, target_name, is_binary, shape_counts)
+    launch_rewrite::gpu_search_rewrite_at_k(k, base, target_name, target_vars, shape_counts)
 }
 
 pub use launch_rewrite::{

@@ -84,9 +84,10 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
 
     out[i++] = (Basis::max_target_id() == 8);
 
-    constexpr const Leaf* unary = Basis::template leaf_map<SearchArity::UNARY>();
-    constexpr const Leaf* binary = Basis::template leaf_map<SearchArity::BINARY>();
-    out[i++] = (Basis::template num_leaf_types<SearchArity::UNARY>() == 3
+    constexpr const Leaf* unary = Basis::template leaf_map<TargetVars::Vars1>();
+    constexpr const Leaf* binary = Basis::template leaf_map<TargetVars::Vars2>();
+    constexpr const Leaf* ternary = Basis::template leaf_map<TargetVars::Vars3>();
+    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1>() == 3
                 && unary[0] == Leaf::ONE
                 && unary[1] == Leaf::VAR0
                 && unary[2] == Leaf::NEGINF);
@@ -97,7 +98,7 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                 && Basis::leaf_expr(&s, unary[2]) == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
-    out[i++] = (Basis::template num_leaf_types<SearchArity::BINARY>() == 4
+    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2>() == 4
                 && binary[0] == Leaf::ONE
                 && binary[1] == Leaf::VAR0
                 && binary[2] == Leaf::VAR1
@@ -115,6 +116,13 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                 && backend::gpu::tt::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
                 && backend::gpu::tt::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
+
+    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars3>() == 5
+                && ternary[0] == Leaf::ONE
+                && ternary[1] == Leaf::VAR0
+                && ternary[2] == Leaf::VAR1
+                && ternary[3] == Leaf::VAR2
+                && ternary[4] == Leaf::NEGINF);
 
     out[i++] = (backend::gpu::tt::witness_leaf_expr(0) == theory::tt::EXPR_RAT_ONE
                 && backend::gpu::tt::witness_leaf_expr(1) == theory::tt::EXPR_VAR0

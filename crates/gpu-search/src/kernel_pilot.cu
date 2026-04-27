@@ -23,7 +23,7 @@ extern "C" __global__ void pilot_fingerprint_kernel_unary_batched(
     uint8_t*       valid_out,
     uint32_t*      overflow_count
 ) {
-    pilot_fingerprint_kernel_impl<EmlSearchBasis, SearchArity::UNARY>(
+    pilot_fingerprint_kernel_impl<EmlSearchBasis, TargetVars::Vars1>(
         all_bytecodes, num_instrs, num_leaves, num_shapes,
         assignments_per_shape,
         fingerprints_lo_out, fingerprints_hi_out, valid_out, overflow_count);
@@ -40,7 +40,7 @@ extern "C" __global__ void pilot_fingerprint_kernel_binary_batched(
     uint8_t*       valid_out,
     uint32_t*      overflow_count
 ) {
-    pilot_fingerprint_kernel_impl<EmlSearchBasis, SearchArity::BINARY>(
+    pilot_fingerprint_kernel_impl<EmlSearchBasis, TargetVars::Vars2>(
         all_bytecodes, num_instrs, num_leaves, num_shapes,
         assignments_per_shape,
         fingerprints_lo_out, fingerprints_hi_out, valid_out, overflow_count);
