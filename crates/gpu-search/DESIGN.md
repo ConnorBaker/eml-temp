@@ -2135,8 +2135,12 @@ The abstraction-first pieces for TT search have landed:
 - **Shared `theory::common::standard_rules::` layer** (landed).
   EML and TT import the same rule templates parameterized over
   `TheoryTraits` (which each theory's `EmlTheory`/`TtTheory`
-  struct exposes). Basis-specific rules (sign-propagation,
-  nested-Sub rearrangements, CallTree homomorphisms) stay inline.
+  struct exposes). The shared layer now includes the algebraic core:
+  special-value propagation, signed-infinity multiplication,
+  negation-encoding bridges, nested-Sub simplifications, log
+  homomorphisms, and reciprocal distribution. Basis-specific code stays
+  focused on declaring syntax, seeds, domains, and backend shape
+  support.
   `rewrite::computes::theory_properties_of<Prim, Theory>` takes
   a Theory parameter so EML and TT specializations coexist in a
   single TU.
@@ -2185,7 +2189,8 @@ Several concerns previously tracked here are now enforced
 structurally and need no separate follow-up:
 
 - TT CallTree-shape rules (`sub_ln_ln`, `add_ln_ln`, and
-  `recip_mul` as `Distribution<Recip, Mul>`) are covered by
+  `recip_mul` as `Distribution<Recip, Mul>`, plus `sub_zero_ln`
+  and `sub_sub_zero_y_c`) are covered by
   `backend/gpu/tt/supported_shapes.cuh` and audited through
   `BackendCoversTheory`.
 
@@ -2378,7 +2383,7 @@ three-variable target plumbing is a later extension.
 | --- | --- |
 | `seeds.cuh` | Parallel to `theory/eml/seeds.cuh`, plus `CanonVar2` (T is 3-variable) |
 | `domains.cuh` | Same `HasUndef` / `FiniteDomain` / `HasOneInfinite` family, on `syntax::tt::*` kinds |
-| `theory.cuh` | `TtTheory` + `ProgramFor<Op>` for each canonical-form op, including TT's CallTree-shape `sub_ln_ln`, `add_ln_ln`, and `recip_mul` rules |
+| `theory.cuh` | `TtTheory` + `ProgramFor<Op>` for each canonical-form op, importing the shared EML-shaped algebraic rules and TT's syntax/seeds/domains |
 | `compute_properties.cuh` | `theory_properties_of<Prim>` on TT seeds plus `OverflowPolicy`, `BackendRatIntern`, and `BackendInternFor` bridges for TT State |
 | `plan_properties.cuh` | `has_unwrap_rule<syntax::tt::Recip>` |
 | `audits.cuh` | TT audit block: theory-level audits plus backend shape/plan audits (`BackendCoversTheory`, `NoDuplicateShapes`, `PlanInvariants`, `PlanInternBoundByOpArity`, `PlanSavedCanonicalFreeness`, `UnwrapRulePlanSafety`) against `backend::gpu::tt::SupportedShapes` |

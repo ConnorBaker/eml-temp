@@ -556,6 +556,27 @@ pub fn audit_layer_with(
     )
 }
 
+/// Audit an EML layer with only rules classified `kernel-faithful`.
+///
+/// This is a diagnostic tier for `tree-search equiv-audit --tiers`; the
+/// normal audit path uses [`audit_layer_with`], which includes
+/// `kernel-approximate` rules as well.
+pub fn audit_layer_with_faithful(
+    k: u32,
+    level: &FrontierLevel,
+    preamble: &str,
+    config: &AuditConfig,
+) -> Result<LayerAudit, String> {
+    audit_layer_with_mapper(
+        k,
+        level,
+        preamble,
+        config,
+        eml_witness_to_kernel_sexp,
+        |preamble, sexp| reduce_kernel(preamble, sexp, false),
+    )
+}
+
 /// Audit a TT layer using the generated kernel egglog rule file.
 pub fn audit_layer_with_tt(
     k: u32,
@@ -570,6 +591,23 @@ pub fn audit_layer_with_tt(
         config,
         tt_witness_to_kernel_sexp,
         |preamble, sexp| reduce_kernel(preamble, sexp, true),
+    )
+}
+
+/// Audit a TT layer with only rules classified `kernel-faithful`.
+pub fn audit_layer_with_tt_faithful(
+    k: u32,
+    level: &FrontierLevel,
+    preamble: &str,
+    config: &AuditConfig,
+) -> Result<LayerAudit, String> {
+    audit_layer_with_mapper(
+        k,
+        level,
+        preamble,
+        config,
+        tt_witness_to_kernel_sexp,
+        |preamble, sexp| reduce_kernel(preamble, sexp, false),
     )
 }
 

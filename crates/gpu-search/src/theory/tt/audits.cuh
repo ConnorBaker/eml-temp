@@ -112,7 +112,12 @@ namespace met = rewrite::meta;
 
 // Same rationale as EML's list in theory/eml/audits.cuh.
 using TtRearrangementAllowList = std::tuple<
-    met::Tag<"sub_zero_sub_zero_x">>;
+    met::Tag<"sub_zero_sub_zero_x">,
+    met::Tag<"sub_zero_ln">,
+    met::Tag<"sub_x_sub_x_y">,
+    met::Tag<"sub_sub_xy_sub_xz">,
+    met::Tag<"sub_sub_x_y_x">,
+    met::Tag<"sub_sub_zero_y_c">>;
 
 }  // namespace detail_tt_rearrangement_allow
 

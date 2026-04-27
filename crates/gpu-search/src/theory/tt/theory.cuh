@@ -86,8 +86,7 @@ namespace exp = rewrite::expr;
 namespace met = rewrite::meta;
 
 // ---------- Mul ----------
-// Subset of EML's Mul program — no sign-propagation rules for
-// Inf × signed-rat, no `mul_neg_one_bridge`.
+// Mirrors EML's Mul program through shared theory-neutral templates.
 template <>
 struct TtTheory::ProgramFor<Mul> {
     using type = rewrite::Seq<
@@ -97,21 +96,23 @@ struct TtTheory::ProgramFor<Mul> {
         sr::MulPosInfPosInf<TtTheory>,
         sr::MulNegInfZero<TtTheory>,
         sr::MulPosInfZero<TtTheory>,
+        sr::MulNegInfRatNegative<TtTheory>,
+        sr::MulNegInfRatPositive<TtTheory>,
+        sr::MulPosInfRatNegative<TtTheory>,
+        sr::MulPosInfRatPositive<TtTheory>,
         sr::MulNegInfX<TtTheory>,
         sr::MulPosInfX<TtTheory>,
         sr::MulRatRat<TtTheory>,
         sr::MulIdentity<TtTheory>,
         sr::MulAbsorber<TtTheory>,
+        sr::MulNegOneBridge<TtTheory>,
         sr::MulInverseCancel<TtTheory>,
         rewrite::Terminal<Mul>
     >;
 };
 
 // ---------- Sub ----------
-// Subset of EML's Sub program — no sub_zero_ln or nested-Sub
-// rearrangements yet. Retains flat identities, the double-negation
-// (sub_zero_sub_zero_x) required by NegationEncodingConsistent, and the
-// CallTree-shape sub_ln_ln homomorphism.
+// Mirrors EML's Sub program through shared theory-neutral templates.
 template <>
 struct TtTheory::ProgramFor<Sub> {
     using type = rewrite::Seq<
@@ -126,20 +127,19 @@ struct TtTheory::ProgramFor<Sub> {
         sr::SubXPosInf<TtTheory>,
         sr::SubPosInfX<TtTheory>,
         sr::SubNegInfX<TtTheory>,
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Shape<Ln, mat::Var<0>>,
-                                 mat::Shape<Ln, mat::Var<1>>>,
-                      act::Normalize<exp::Build<Ln,
-                          exp::Build<Mul, act::Ref<0>,
-                              exp::Build<Recip, act::Ref<1>>>>>,
-                      met::Tag<"sub_ln_ln">>,
+        sr::SubZeroLn<TtTheory>,
+        sr::SubXSubZeroY<TtTheory>,
+        sr::SubXSubXY<TtTheory>,
+        sr::SubSubXYSubXZ<TtTheory>,
+        sr::SubSubXYX<TtTheory>,
+        sr::SubSubZeroYC<TtTheory>,
+        sr::SubLnLn<TtTheory>,
         rewrite::Terminal<Sub>
     >;
 };
 
 // ---------- Add ----------
-// Subset of EML's Add program — no add_neg_left/right yet. Includes
-// the CallTree-shape add_ln_ln homomorphism.
+// Mirrors EML's Add program through shared theory-neutral templates.
 template <>
 struct TtTheory::ProgramFor<Add> {
     using type = rewrite::Seq<
@@ -150,12 +150,9 @@ struct TtTheory::ProgramFor<Add> {
         sr::AddNegInfX<TtTheory>,
         sr::AddIdentity<TtTheory>,
         sr::AddInverse<TtTheory>,
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Shape<Ln, mat::Var<0>>,
-                                 mat::Shape<Ln, mat::Var<1>>>,
-                      act::Normalize<exp::Build<Ln,
-                          exp::Build<Mul, act::Ref<0>, act::Ref<1>>>>,
-                      met::Tag<"add_ln_ln">>,
+        sr::AddNegLeft<TtTheory>,
+        sr::AddNegRight<TtTheory>,
+        sr::AddLnLn<TtTheory>,
         rewrite::Terminal<Add>
     >;
 };
@@ -189,8 +186,7 @@ struct TtTheory::ProgramFor<Exp> {
 };
 
 // ---------- Recip ----------
-// Subset of EML's Recip program plus the CallTree-shape recip_mul
-// Distribution<Recip, Mul> rule.
+// Mirrors EML's Recip program.
 template <>
 struct TtTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
@@ -201,11 +197,7 @@ struct TtTheory::ProgramFor<Recip> {
         sr::RecipZero<TtTheory>,
         sr::RecipOne<TtTheory>,
         sr::RecipNegOne<TtTheory>,
-        rewrite::Rule<mat::Shape<Recip, mat::Shape<Mul, mat::Var<0>, mat::Var<1>>>,
-                      act::Normalize<exp::Build<Mul,
-                          exp::Build<Recip, act::Ref<0>>,
-                          exp::Build<Recip, act::Ref<1>>>>,
-                      met::Tag<"recip_mul">>,
+        sr::RecipMul<TtTheory>,
         rewrite::Terminal<Recip>
     >;
 };

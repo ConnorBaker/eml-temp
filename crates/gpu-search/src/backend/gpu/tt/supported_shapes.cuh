@@ -44,6 +44,15 @@ using RawRecipMul =
         exp::Build<syntax::tt::Recip, exp::Ref<0>>,
         exp::Build<syntax::tt::Recip, exp::Ref<1>>>;
 
+using RawSubZeroLn =
+    exp::Build<syntax::tt::Ln,
+        exp::Build<syntax::tt::Recip, exp::Ref<0>>>;
+
+using RawSubSubZeroYC =
+    exp::Build<syntax::tt::Sub,
+        exp::Canonical<theory::tt::CanonRatZero>,
+        exp::Build<syntax::tt::Add, exp::Ref<0>, exp::Ref<1>>>;
+
 // ---------- Metaprogram verification ----------
 
 static_assert(std::is_same_v<
@@ -90,6 +99,29 @@ static_assert(std::is_same_v<
         pl::Tail<syntax::tt::Mul, pl::Result, std::tuple<>>>>,
     "rewrite::plan::derive::build_to_plan<TT RawRecipMul> regressed");
 
+static_assert(std::is_same_v<
+    typename rewrite::plan::derive::build_to_plan<RawSubZeroLn>::type,
+    pl::Seq<
+        pl::Stage<syntax::tt::Recip,
+                  pl::Slot<0>,
+                  std::tuple<>,
+                  syntax::tt::Ln,
+                  pl::BuildArgs<pl::Result>>,
+        pl::Tail<syntax::tt::Ln, pl::Result, std::tuple<>>>>,
+    "rewrite::plan::derive::build_to_plan<TT RawSubZeroLn> regressed");
+
+static_assert(std::is_same_v<
+    typename rewrite::plan::derive::build_to_plan<RawSubSubZeroYC>::type,
+    pl::Seq<
+        pl::Stage<syntax::tt::Add,
+                  exp::Build<syntax::tt::Add, pl::Slot<0>, pl::Slot<1>>,
+                  std::tuple<>,
+                  syntax::tt::Sub,
+                  pl::BuildArgs<exp::Canonical<theory::tt::CanonRatZero>,
+                                pl::Result>>,
+        pl::Tail<syntax::tt::Sub, pl::Result, std::tuple<>>>>,
+    "rewrite::plan::derive::build_to_plan<TT RawSubSubZeroYC> regressed");
+
 }  // namespace backend::gpu::tt
 
 namespace rewrite {
@@ -110,6 +142,18 @@ template <>
 struct canonical_plan<backend::gpu::tt::RawRecipMul> {
     using type = typename rewrite::plan::derive::build_to_plan<
         backend::gpu::tt::RawRecipMul>::type;
+};
+
+template <>
+struct canonical_plan<backend::gpu::tt::RawSubZeroLn> {
+    using type = typename rewrite::plan::derive::build_to_plan<
+        backend::gpu::tt::RawSubZeroLn>::type;
+};
+
+template <>
+struct canonical_plan<backend::gpu::tt::RawSubSubZeroYC> {
+    using type = typename rewrite::plan::derive::build_to_plan<
+        backend::gpu::tt::RawSubSubZeroYC>::type;
 };
 
 }  // namespace rewrite
@@ -136,7 +180,11 @@ using SupportedShapes = std::tuple<
     rewrite::shapes::CallTree<
         typename rewrite::plan::derive::build_to_plan<RawAddLnLn>::type>,
     rewrite::shapes::CallTree<
-        typename rewrite::plan::derive::build_to_plan<RawRecipMul>::type>
+        typename rewrite::plan::derive::build_to_plan<RawRecipMul>::type>,
+    rewrite::shapes::CallTree<
+        typename rewrite::plan::derive::build_to_plan<RawSubZeroLn>::type>,
+    rewrite::shapes::CallTree<
+        typename rewrite::plan::derive::build_to_plan<RawSubSubZeroYC>::type>
 >;
 
 using AllKonts =

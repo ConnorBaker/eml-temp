@@ -153,10 +153,10 @@ pub mod kernels {
 pub use equiv_audit::{
     AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, DEFAULT_AUDIT_THREADS, EquivalenceClass, FullAudit,
     LayerAudit, WitnessSyntax, audit_all_layers, audit_all_layers_tt, audit_layer, audit_layer_tt,
-    audit_layer_with, audit_layer_with_tt, build_eml_kernel_preamble, build_eml_preamble,
-    build_tt_preamble, eml_witness_to_kernel_sexp, sexp_to_witness, sexp_to_witness_for_syntax,
-    tt_sexp_to_witness, tt_witness_to_kernel_sexp, tt_witness_to_sexp, witness_to_sexp,
-    witness_to_sexp_for_syntax,
+    audit_layer_with, audit_layer_with_faithful, audit_layer_with_tt, audit_layer_with_tt_faithful,
+    build_eml_kernel_preamble, build_eml_preamble, build_tt_preamble, eml_witness_to_kernel_sexp,
+    sexp_to_witness, sexp_to_witness_for_syntax, tt_sexp_to_witness, tt_witness_to_kernel_sexp,
+    tt_witness_to_sexp, witness_to_sexp, witness_to_sexp_for_syntax,
 };
 pub use expr_dag::{Base, ExprDag, Leaf, NodeId};
 pub use launch_frontier::{

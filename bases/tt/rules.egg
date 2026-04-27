@@ -127,11 +127,16 @@
 (rule ((= e (Mul (PosInf) (PosInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_posinf")
 (rule ((= e (Mul (NegInf) (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (Undef))) :ruleset kernel-faithful :name "mul_neginf_zero")
 (rule ((= e (Mul (PosInf) (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (Undef))) :ruleset kernel-faithful :name "mul_posinf_zero")
+(rule ((= e (Mul (NegInf) ?v0)) (rat-negative ?v0)) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_neginf_ratneg")
+(rule ((= e (Mul (NegInf) ?v0)) (rat-positive ?v0)) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_neginf_ratpos")
+(rule ((= e (Mul (PosInf) ?v0)) (rat-negative ?v0)) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_posinf_ratneg")
+(rule ((= e (Mul (PosInf) ?v0)) (rat-positive ?v0)) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_ratpos")
 (rule ((= e (Mul (NegInf) ?v0))) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_neginf_x")
 (rule ((= e (Mul (PosInf) ?v0))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_x")
 (rule ((= e (Mul ?v0 ?v1)) (is-Rat ?v0) (is-Rat ?v1) (= ?v0 (Rat ?r0)) (= ?v1 (Rat ?r1))) ((union e (Rat (* ?r0 ?r1)))) :ruleset kernel-approximate :name "mul_rat_rat")
 (rule ((= e (Mul (Rat (bigrat (bigint 1) (bigint 1))) ?v0))) ((union e ?v0)) :ruleset kernel-faithful :name "mul_identity")
 (rule ((= e (Mul (Rat (bigrat (bigint 0) (bigint 1))) ?v0)) (finite-kind ?v0)) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-faithful :name "mul_absorber")
+(rule ((= e (Mul (Rat (bigrat (bigint -1) (bigint 1))) ?v0)) (finite-kind ?v0)) ((union e (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0))) :ruleset kernel-faithful :name "mul_neg_one_bridge")
 (rule ((= e (Mul ?v0 (Recip ?v0))) (finite-kind ?v0)) ((union e (Rat (bigrat (bigint 1) (bigint 1))))) :ruleset kernel-approximate :name "mul_inverse_cancel")
 ;;   terminal Mul
 
@@ -147,6 +152,12 @@
 (rule ((= e (Sub ?v0 (PosInf)))) ((union e (NegInf))) :ruleset kernel-faithful :name "sub_x_posinf")
 (rule ((= e (Sub (PosInf) ?v0))) ((union e (PosInf))) :ruleset kernel-faithful :name "sub_posinf_x")
 (rule ((= e (Sub (NegInf) ?v0))) ((union e (NegInf))) :ruleset kernel-faithful :name "sub_neginf_x")
+(rule ((= e (Sub (Rat (bigrat (bigint 0) (bigint 1))) (Ln ?v0)))) ((union e (Ln (Recip ?v0)))) :ruleset kernel-faithful :name "sub_zero_ln")
+(rule ((= e (Sub ?v0 (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v1)))) ((union e (Add ?v0 ?v1))) :ruleset kernel-faithful :name "sub_x_sub_zero_y")
+(rule ((= e (Sub ?v0 (Sub ?v0 ?v1)))) ((union e ?v1)) :ruleset kernel-approximate :name "sub_x_sub_x_y")
+(rule ((= e (Sub (Sub ?v0 ?v1) (Sub ?v0 ?v2)))) ((union e (Sub ?v2 ?v1))) :ruleset kernel-approximate :name "sub_sub_xy_sub_xz")
+(rule ((= e (Sub (Sub ?v0 ?v1) ?v0))) ((union e (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v1))) :ruleset kernel-approximate :name "sub_sub_x_y_x")
+(rule ((= e (Sub (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0) ?v1))) ((union e (Sub (Rat (bigrat (bigint 0) (bigint 1))) (Add ?v0 ?v1)))) :ruleset kernel-faithful :name "sub_sub_zero_y_c")
 (rule ((= e (Sub (Ln ?v0) (Ln ?v1)))) ((union e (Ln (Mul ?v0 (Recip ?v1))))) :ruleset kernel-faithful :name "sub_ln_ln")
 ;;   terminal Sub
 
@@ -158,6 +169,8 @@
 (rule ((= e (Add (NegInf) ?v0))) ((union e (NegInf))) :ruleset kernel-faithful :name "add_neginf_x")
 (rule ((= e (Add (Rat (bigrat (bigint 0) (bigint 1))) ?v0))) ((union e ?v0)) :ruleset kernel-faithful :name "add_identity")
 (rule ((= e (Add ?v0 (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0)))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-approximate :name "add_inverse")
+(rule ((= e (Add (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0) ?v1))) ((union e (Sub ?v1 ?v0))) :ruleset kernel-faithful :name "add_neg_left")
+(rule ((= e (Add ?v0 (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v1)))) ((union e (Sub ?v0 ?v1))) :ruleset kernel-faithful :name "add_neg_right")
 (rule ((= e (Add (Ln ?v0) (Ln ?v1)))) ((union e (Ln (Mul ?v0 ?v1)))) :ruleset kernel-faithful :name "add_ln_ln")
 ;;   terminal Add
 

@@ -126,6 +126,11 @@ enum Commands {
         /// of MB on a complex K=11+ tree.
         #[arg(long, default_value = "0")]
         audit_threads: usize,
+        /// Also run a faithful-only pass and report which additional
+        /// merges require `kernel-approximate` rules. This is exact but
+        /// roughly doubles host egglog work for audited layers.
+        #[arg(long)]
+        tiers: bool,
     },
     /// Frontier DP search: size-layered bottom-up enumeration over
     /// canonical forms. Computes R_k for k ∈ [1, max_k] and reports
@@ -268,17 +273,26 @@ fn main() {
             show_examples,
             max_audit_size,
             audit_threads,
+            tiers,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (base, max_k, show_examples, max_audit_size, audit_threads);
+                let _ = (
+                    base,
+                    max_k,
+                    show_examples,
+                    max_audit_size,
+                    audit_threads,
+                    tiers,
+                );
                 eprintln!("equiv-audit requires --features gpu");
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
             {
                 use gpu_search::{
-                    AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, audit_layer_with, audit_layer_with_tt,
+                    AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, audit_layer_with,
+                    audit_layer_with_faithful, audit_layer_with_tt, audit_layer_with_tt_faithful,
                     build_eml_kernel_preamble, build_tt_preamble, tt_witness_to_sexp,
                     witness_to_sexp,
                 };
@@ -310,6 +324,7 @@ fn main() {
                 ) -> Result<gpu_search::LayerAudit, String>;
                 let render_witness: fn(&[u8]) -> String;
                 let audit_one: AuditFn;
+                let audit_faithful: AuditFn;
                 let preamble: String;
 
                 // No target — the audit builds R_k for every k and
@@ -319,6 +334,7 @@ fn main() {
                     let seeds = gpu_search::default_binary_seeds_tt();
                     render_witness = tt_witness_to_sexp;
                     audit_one = audit_layer_with_tt;
+                    audit_faithful = audit_layer_with_tt_faithful;
                     preamble = match build_tt_preamble() {
                         Ok(p) => p,
                         Err(e) => {
@@ -337,6 +353,7 @@ fn main() {
                     let seeds = gpu_search::default_binary_seeds();
                     render_witness = witness_to_sexp;
                     audit_one = audit_layer_with;
+                    audit_faithful = audit_layer_with_faithful;
                     preamble = match build_eml_kernel_preamble() {
                         Ok(p) => p,
                         Err(e) => {
@@ -354,7 +371,14 @@ fn main() {
                 };
 
                 eprintln!("\n=== Equivalence audit via egglog (base={base}) ===");
-                println!("k,num_forms,egglog_classes,missed_merges,compression_ratio,failed");
+                if tiers {
+                    println!(
+                        "k,num_forms,faithful_classes,faithful_missed,kernel_classes,\
+                         kernel_missed,approx_extra_missed,kernel_ratio,faithful_failed,kernel_failed"
+                    );
+                } else {
+                    println!("k,num_forms,egglog_classes,missed_merges,compression_ratio,failed");
+                }
 
                 // Audit layers in order (smallest k first, since those
                 // are fastest). Layers that exceed `max_audit_size`
@@ -381,33 +405,79 @@ fn main() {
                     }
                     eprintln!("  auditing k={k} ({n} forms)...");
                     let start = std::time::Instant::now();
-                    let audit = match audit_one(k, level, &preamble, &cfg) {
-                        Ok(a) => a,
-                        Err(e) => {
-                            eprintln!("  audit k={k} failed: {e}");
-                            continue;
+                    let audit = if tiers {
+                        let faithful = match audit_faithful(k, level, &preamble, &cfg) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                eprintln!("  faithful audit k={k} failed: {e}");
+                                continue;
+                            }
+                        };
+                        let kernel = match audit_one(k, level, &preamble, &cfg) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                eprintln!("  kernel audit k={k} failed: {e}");
+                                continue;
+                            }
+                        };
+                        let approx_extra = kernel
+                            .missed_merge_count()
+                            .saturating_sub(faithful.missed_merge_count());
+                        println!(
+                            "{},{},{},{},{},{},{},{:.4},{},{}",
+                            k,
+                            kernel.num_forms,
+                            faithful.num_equivalence_classes,
+                            faithful.missed_merge_count(),
+                            kernel.num_equivalence_classes,
+                            kernel.missed_merge_count(),
+                            approx_extra,
+                            kernel.compression_ratio(),
+                            faithful.failed_reductions,
+                            kernel.failed_reductions,
+                        );
+                        eprintln!(
+                            "  k={k}: faithful {} classes ({} missed), kernel {} classes \
+                             ({} missed, +{} approximate-only) in {:.1}s",
+                            faithful.num_equivalence_classes,
+                            faithful.missed_merge_count(),
+                            kernel.num_equivalence_classes,
+                            kernel.missed_merge_count(),
+                            approx_extra,
+                            start.elapsed().as_secs_f64(),
+                        );
+                        kernel
+                    } else {
+                        match audit_one(k, level, &preamble, &cfg) {
+                            Ok(a) => a,
+                            Err(e) => {
+                                eprintln!("  audit k={k} failed: {e}");
+                                continue;
+                            }
                         }
                     };
                     let elapsed = start.elapsed();
-                    let ratio = audit.compression_ratio();
-                    println!(
-                        "{},{},{},{},{:.4},{}",
-                        audit.k,
-                        audit.num_forms,
-                        audit.num_equivalence_classes,
-                        audit.missed_merge_count(),
-                        ratio,
-                        audit.failed_reductions,
-                    );
-                    eprintln!(
-                        "  k={k}: {} forms → {} classes ({} missed merges, {} failed) \
-                         in {:.1}s",
-                        audit.num_forms,
-                        audit.num_equivalence_classes,
-                        audit.missed_merge_count(),
-                        audit.failed_reductions,
-                        elapsed.as_secs_f64()
-                    );
+                    if !tiers {
+                        let ratio = audit.compression_ratio();
+                        println!(
+                            "{},{},{},{},{:.4},{}",
+                            audit.k,
+                            audit.num_forms,
+                            audit.num_equivalence_classes,
+                            audit.missed_merge_count(),
+                            ratio,
+                            audit.failed_reductions,
+                        );
+                        eprintln!(
+                            "  k={k}: {} forms → {} classes ({} missed merges, {} failed) \
+                             in {:.1}s",
+                            audit.num_forms,
+                            audit.num_equivalence_classes,
+                            audit.missed_merge_count(),
+                            audit.failed_reductions,
+                            elapsed.as_secs_f64()
+                        );
+                    }
 
                     if audit.missed_classes.is_empty() {
                         continue;

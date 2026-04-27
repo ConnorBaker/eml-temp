@@ -137,6 +137,42 @@ using MulPosInfZero =
         met::Tag<"mul_posinf_zero">>;
 
 template <TheoryTraitsC T>
+using MulNegInfRatNegative =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Satisfies<1, pred::RatNegative>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"mul_neginf_ratneg">>;
+
+template <TheoryTraitsC T>
+using MulNegInfRatPositive =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonNegInf>,
+                   mat::Satisfies<1, pred::RatPositive>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"mul_neginf_ratpos">>;
+
+template <TheoryTraitsC T>
+using MulPosInfRatNegative =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonPosInf>,
+                   mat::Satisfies<1, pred::RatNegative>>,
+        act::Return<act::Canonical<typename T::CanonNegInf>>,
+        met::Tag<"mul_posinf_ratneg">>;
+
+template <TheoryTraitsC T>
+using MulPosInfRatPositive =
+    rewrite::Rule<
+        mat::Shape<typename T::Mul,
+                   mat::Exactly<typename T::CanonPosInf>,
+                   mat::Satisfies<1, pred::RatPositive>>,
+        act::Return<act::Canonical<typename T::CanonPosInf>>,
+        met::Tag<"mul_posinf_ratpos">>;
+
+template <TheoryTraitsC T>
 using MulNegInfX =
     rewrite::Rule<
         mat::Shape<typename T::Mul,
@@ -180,6 +216,16 @@ using MulAbsorber =
                        mat::Var<0>>,
             act::Return<act::Canonical<typename T::CanonRatZero>>,
             met::Tag<"mul_absorber">>>;
+
+template <TheoryTraitsC T>
+using MulNegOneBridge =
+    rewrite::Scoped<typename T::FiniteDomain,
+        rewrite::Rule<
+            mat::Shape<typename T::Mul, mat::RatLit<typename T::Rat, -1>, mat::Var<0>>,
+            act::Normalize<act::Build<typename T::Sub,
+                                      act::Canonical<typename T::CanonRatZero>,
+                                      act::Ref<0>>>,
+            met::Tag<"mul_neg_one_bridge">>>;
 
 template <TheoryTraitsC T>
 using MulInverseCancel =
@@ -290,6 +336,80 @@ using SubNegInfX =
         act::Return<act::Canonical<typename T::CanonNegInf>>,
         met::Tag<"sub_neginf_x">>;
 
+template <TheoryTraitsC T>
+using SubZeroLn =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Exactly<typename T::CanonRatZero>,
+                   mat::Shape<typename T::Ln, mat::Var<0>>>,
+        act::Normalize<exp::Build<typename T::Ln,
+            exp::Build<typename T::Recip, act::Ref<0>>>>,
+        met::Tag<"sub_zero_ln">>;
+
+template <TheoryTraitsC T>
+using SubXSubZeroY =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Var<0>,
+                   mat::Shape<typename T::Sub,
+                              mat::Exactly<typename T::CanonRatZero>,
+                              mat::Var<1>>>,
+        act::Normalize<exp::Build<typename T::Add, act::Ref<0>, act::Ref<1>>>,
+        met::Tag<"sub_x_sub_zero_y">>;
+
+template <TheoryTraitsC T>
+using SubXSubXY =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Var<0>,
+                   mat::Shape<typename T::Sub, mat::Var<0>, mat::Var<1>>>,
+        act::Return<act::Ref<1>>,
+        met::Tag<"sub_x_sub_x_y">>;
+
+template <TheoryTraitsC T>
+using SubSubXYSubXZ =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Shape<typename T::Sub, mat::Var<0>, mat::Var<1>>,
+                   mat::Shape<typename T::Sub, mat::Var<0>, mat::Var<2>>>,
+        act::Normalize<exp::Build<typename T::Sub, act::Ref<2>, act::Ref<1>>>,
+        met::Tag<"sub_sub_xy_sub_xz">>;
+
+template <TheoryTraitsC T>
+using SubSubXYX =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Shape<typename T::Sub, mat::Var<0>, mat::Var<1>>,
+                   mat::Var<0>>,
+        act::Normalize<exp::Build<typename T::Sub,
+            act::Canonical<typename T::CanonRatZero>,
+            act::Ref<1>>>,
+        met::Tag<"sub_sub_x_y_x">>;
+
+template <TheoryTraitsC T>
+using SubSubZeroYC =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Shape<typename T::Sub,
+                              mat::Exactly<typename T::CanonRatZero>,
+                              mat::Var<0>>,
+                   mat::Var<1>>,
+        act::Normalize<exp::Build<typename T::Sub,
+            act::Canonical<typename T::CanonRatZero>,
+            exp::Build<typename T::Add, act::Ref<0>, act::Ref<1>>>>,
+        met::Tag<"sub_sub_zero_y_c">>;
+
+template <TheoryTraitsC T>
+using SubLnLn =
+    rewrite::Rule<
+        mat::Shape<typename T::Sub,
+                   mat::Shape<typename T::Ln, mat::Var<0>>,
+                   mat::Shape<typename T::Ln, mat::Var<1>>>,
+        act::Normalize<exp::Build<typename T::Ln,
+            exp::Build<typename T::Mul, act::Ref<0>,
+                exp::Build<typename T::Recip, act::Ref<1>>>>>,
+        met::Tag<"sub_ln_ln">>;
+
 // =====================================================================
 // Add
 // =====================================================================
@@ -353,6 +473,38 @@ using AddInverse =
                               mat::Var<0>>>,
         act::Return<act::Canonical<typename T::CanonRatZero>>,
         met::Tag<"add_inverse">>;
+
+template <TheoryTraitsC T>
+using AddNegLeft =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Shape<typename T::Sub,
+                              mat::Exactly<typename T::CanonRatZero>,
+                              mat::Var<0>>,
+                   mat::Var<1>>,
+        act::Normalize<exp::Build<typename T::Sub, act::Ref<1>, act::Ref<0>>>,
+        met::Tag<"add_neg_left">>;
+
+template <TheoryTraitsC T>
+using AddNegRight =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Var<0>,
+                   mat::Shape<typename T::Sub,
+                              mat::Exactly<typename T::CanonRatZero>,
+                              mat::Var<1>>>,
+        act::Normalize<exp::Build<typename T::Sub, act::Ref<0>, act::Ref<1>>>,
+        met::Tag<"add_neg_right">>;
+
+template <TheoryTraitsC T>
+using AddLnLn =
+    rewrite::Rule<
+        mat::Shape<typename T::Add,
+                   mat::Shape<typename T::Ln, mat::Var<0>>,
+                   mat::Shape<typename T::Ln, mat::Var<1>>>,
+        act::Normalize<exp::Build<typename T::Ln,
+            exp::Build<typename T::Mul, act::Ref<0>, act::Ref<1>>>>,
+        met::Tag<"add_ln_ln">>;
 
 // =====================================================================
 // Ln
@@ -503,6 +655,16 @@ using RecipNegOne =
                    mat::Satisfies<0, pred::RatEqualsLit<-1>>>,
         act::Return<act::Ref<0>>,
         met::Tag<"recip_neg_one">>;
+
+template <TheoryTraitsC T>
+using RecipMul =
+    rewrite::Rule<
+        mat::Shape<typename T::Recip,
+                   mat::Shape<typename T::Mul, mat::Var<0>, mat::Var<1>>>,
+        act::Normalize<exp::Build<typename T::Mul,
+            exp::Build<typename T::Recip, act::Ref<0>>,
+            exp::Build<typename T::Recip, act::Ref<1>>>>,
+        met::Tag<"recip_mul">>;
 
 }  // namespace standard_rules
 }  // namespace theory::common

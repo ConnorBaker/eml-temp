@@ -109,40 +109,16 @@ struct EmlTheory::ProgramFor<Mul> {
         sr::MulPosInfPosInf<EmlTheory>,
         sr::MulNegInfZero<EmlTheory>,
         sr::MulPosInfZero<EmlTheory>,
-        // EML-only: sign propagation on Inf × signed-rat.
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Satisfies<1, pred::RatNegative>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"mul_neginf_ratneg">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonNegInf>,
-                                 mat::Satisfies<1, pred::RatPositive>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"mul_neginf_ratpos">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Satisfies<1, pred::RatNegative>>,
-                      act::Return<act::Canonical<CanonNegInf>>,
-                      met::Tag<"mul_posinf_ratneg">>,
-        rewrite::Rule<mat::Shape<Mul,
-                                 mat::Exactly<CanonPosInf>,
-                                 mat::Satisfies<1, pred::RatPositive>>,
-                      act::Return<act::Canonical<CanonPosInf>>,
-                      met::Tag<"mul_posinf_ratpos">>,
+        sr::MulNegInfRatNegative<EmlTheory>,
+        sr::MulNegInfRatPositive<EmlTheory>,
+        sr::MulPosInfRatNegative<EmlTheory>,
+        sr::MulPosInfRatPositive<EmlTheory>,
         sr::MulNegInfX<EmlTheory>,
         sr::MulPosInfX<EmlTheory>,
         sr::MulRatRat<EmlTheory>,
         sr::MulIdentity<EmlTheory>,
         sr::MulAbsorber<EmlTheory>,
-        // EML-only: bridge Mul(-1, x) → Sub(0, x) under FiniteDomain
-        // so the kernel sees it as a negation encoding.
-        rewrite::Scoped<theory::eml::domain::FiniteDomain,
-            rewrite::Rule<mat::Shape<Mul, mat::RatLit<Rat, -1>, mat::Var<0>>,
-                          act::Normalize<act::Build<Sub,
-                                                    act::Canonical<CanonRatZero>,
-                                                    act::Ref<0>>>,
-                          met::Tag<"mul_neg_one_bridge">>>,
+        sr::MulNegOneBridge<EmlTheory>,
         sr::MulInverseCancel<EmlTheory>,
         rewrite::Terminal<Mul>
     >;
@@ -168,65 +144,26 @@ struct EmlTheory::ProgramFor<Sub> {
         sr::SubXPosInf<EmlTheory>,
         sr::SubPosInfX<EmlTheory>,
         sr::SubNegInfX<EmlTheory>,
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Exactly<CanonRatZero>,
-                                 mat::Shape<Ln, mat::Var<0>>>,
-                      act::Normalize<exp::Build<Ln,
-                          exp::Build<Recip, act::Ref<0>>>>,
-                      met::Tag<"sub_zero_ln">>,
+        sr::SubZeroLn<EmlTheory>,
         // Sub(x, Sub(0, y)) -> Add(x, y). Fires BEFORE the non-linear
         // sub_cancel rule below so Sub(0, Sub(0, Var<0>)) matches this
         // (x = 0, y = Var<0>) and doesn't accidentally cancel.
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Var<0>,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<1>>>,
-                      act::Normalize<exp::Build<Add, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"sub_x_sub_zero_y">>,
+        sr::SubXSubZeroY<EmlTheory>,
         // Sub(x, Sub(x, y)) -> y (non-linear: both Var<0>s must match).
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Var<0>,
-                                 mat::Shape<Sub, mat::Var<0>, mat::Var<1>>>,
-                      act::Return<act::Ref<1>>,
-                      met::Tag<"sub_x_sub_x_y">>,
+        sr::SubXSubXY<EmlTheory>,
         // Sub(Sub(x, y), Sub(x, z)) -> Sub(z, y). Non-linear: both
         // inner Subs' first operand (Var<0>) must match. Must precede
         // sub_sub_x_y_x to disambiguate when outer-right is itself a
         // Sub with matching first-Var.
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
-                                 mat::Shape<Sub, mat::Var<0>, mat::Var<2>>>,
-                      act::Normalize<exp::Build<Sub, act::Ref<2>, act::Ref<1>>>,
-                      met::Tag<"sub_sub_xy_sub_xz">>,
+        sr::SubSubXYSubXZ<EmlTheory>,
         // Sub(Sub(x, y), x) -> Sub(0, y). Non-linear: outer-right
         // equals inner-first.  Mathematically (x - y) - x = -y.
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Shape<Sub, mat::Var<0>, mat::Var<1>>,
-                                 mat::Var<0>>,
-                      act::Normalize<exp::Build<Sub,
-                          act::Canonical<CanonRatZero>,
-                          act::Ref<1>>>,
-                      met::Tag<"sub_sub_x_y_x">>,
+        sr::SubSubXYX<EmlTheory>,
         // Sub(Sub(0, y), c) -> Sub(0, Add(y, c)). Two-stage: compute
         // Add(y, c), then negate. Matches the hand-coded
         // call<AlgAdd, KontNeg>(pa.rhs, be) branch of SubCase<Sub, _>.
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<0>>,
-                                 mat::Var<1>>,
-                      act::Normalize<exp::Build<Sub,
-                          act::Canonical<CanonRatZero>,
-                          exp::Build<Add, act::Ref<0>, act::Ref<1>>>>,
-                      met::Tag<"sub_sub_zero_y_c">>,
-        rewrite::Rule<mat::Shape<Sub,
-                                 mat::Shape<Ln, mat::Var<0>>,
-                                 mat::Shape<Ln, mat::Var<1>>>,
-                      act::Normalize<exp::Build<Ln,
-                          exp::Build<Mul, act::Ref<0>,
-                              exp::Build<Recip, act::Ref<1>>>>>,
-                      met::Tag<"sub_ln_ln">>,
+        sr::SubSubZeroYC<EmlTheory>,
+        sr::SubLnLn<EmlTheory>,
         rewrite::Terminal<Sub>
     >;
 };
@@ -234,8 +171,7 @@ struct EmlTheory::ProgramFor<Sub> {
 // ---------- Add ----------
 //
 // Shared: undef propagation, rat×rat, inf-interaction, identity,
-// inverse. EML-specific: compose rules (add_neg_left, add_neg_right)
-// and the CallTree-shape add_ln_ln homomorphism.
+// inverse, negation-compose rules, and the add_ln_ln homomorphism.
 template <>
 struct EmlTheory::ProgramFor<Add> {
     using type = rewrite::Seq<
@@ -250,25 +186,9 @@ struct EmlTheory::ProgramFor<Add> {
         // commutative canonicalizations of Add's children — whether
         // Sub(0,X) ends up at position 0 or position 1 depends on
         // its pool idx vs. the other operand's.
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<0>>,
-                                 mat::Var<1>>,
-                      act::Normalize<exp::Build<Sub, act::Ref<1>, act::Ref<0>>>,
-                      met::Tag<"add_neg_left">>,
-        rewrite::Rule<mat::Shape<Add, mat::Var<0>,
-                                 mat::Shape<Sub,
-                                            mat::Exactly<CanonRatZero>,
-                                            mat::Var<1>>>,
-                      act::Normalize<exp::Build<Sub, act::Ref<0>, act::Ref<1>>>,
-                      met::Tag<"add_neg_right">>,
-        rewrite::Rule<mat::Shape<Add,
-                                 mat::Shape<Ln, mat::Var<0>>,
-                                 mat::Shape<Ln, mat::Var<1>>>,
-                      act::Normalize<exp::Build<Ln,
-                          exp::Build<Mul, act::Ref<0>, act::Ref<1>>>>,
-                      met::Tag<"add_ln_ln">>,
+        sr::AddNegLeft<EmlTheory>,
+        sr::AddNegRight<EmlTheory>,
+        sr::AddLnLn<EmlTheory>,
         // add_self removed (#59) — see DESIGN.md Appendix C note.
         rewrite::Terminal<Add>
     >;
@@ -306,8 +226,8 @@ struct EmlTheory::ProgramFor<Exp> {
 
 // ---------- Recip ----------
 //
-// Shared: recip-of-recip, special-value folds, recip_neg_one.
-// EML-specific: recip_mul (Distribution<Recip, Mul> CallTree shape).
+// Shared: recip-of-recip, special-value folds, recip_neg_one, and
+// recip_mul (Distribution<Recip, Mul> CallTree shape).
 template <>
 struct EmlTheory::ProgramFor<Recip> {
     using type = rewrite::Seq<
@@ -318,11 +238,7 @@ struct EmlTheory::ProgramFor<Recip> {
         sr::RecipZero<EmlTheory>,
         sr::RecipOne<EmlTheory>,
         sr::RecipNegOne<EmlTheory>,
-        rewrite::Rule<mat::Shape<Recip, mat::Shape<Mul, mat::Var<0>, mat::Var<1>>>,
-                      act::Normalize<exp::Build<Mul,
-                          exp::Build<Recip, act::Ref<0>>,
-                          exp::Build<Recip, act::Ref<1>>>>,
-                      met::Tag<"recip_mul">>,
+        sr::RecipMul<EmlTheory>,
         rewrite::Terminal<Recip>
     >;
 };

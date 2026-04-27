@@ -97,6 +97,9 @@ visibility table, and a fingerprint-contract summary.
   rewrite theory. EML uses `bases/eml/kernel_rules.egg`; TT uses
   `bases/tt/rules.egg`. OOM-prone: layers
   exceeding `--max-audit-size` (default 10k) are skipped and reported.
+  Pass `--tiers` to run an additional faithful-only pass and report how
+  many extra merges require `kernel-approximate` rules; this roughly
+  doubles host egglog work for audited layers.
 
 ### Kernel image overrides
 
