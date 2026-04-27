@@ -24,16 +24,10 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-fn nvcc_available() -> bool {
-    Command::new("nvcc")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
+mod support;
 
 fn driver_dir() -> PathBuf {
-    let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let crate_dir = support::crate_dir();
     let candidate_a = crate_dir.join("tests/egglog_render");
     if candidate_a.exists() {
         return candidate_a;
@@ -43,7 +37,7 @@ fn driver_dir() -> PathBuf {
 
 #[test]
 fn egglog_renderer_emits_valid_structure() {
-    if !nvcc_available() {
+    if !support::nvcc_available() {
         eprintln!(
             "egglog_render: nvcc not in PATH, skipping. Run under \
              `nix develop .#cuda` to exercise."
@@ -59,31 +53,7 @@ fn egglog_renderer_emits_valid_structure() {
         driver_path.display()
     );
 
-    let pid = std::process::id();
-    let exe_path = std::env::temp_dir().join(format!("egglog_render_{pid}.exe"));
-
-    let compile = Command::new("nvcc")
-        .arg("-std=c++20")
-        .arg("-arch=sm_89")
-        .arg("--expt-relaxed-constexpr")
-        .arg("--ftemplate-backtrace-limit")
-        .arg("50")
-        .arg("--ftemplate-depth")
-        .arg("4096")
-        .arg("-o")
-        .arg(&exe_path)
-        .arg(&driver_path)
-        .output()
-        .expect("failed to invoke nvcc");
-
-    if !compile.status.success() {
-        let stderr = String::from_utf8_lossy(&compile.stderr);
-        let stdout = String::from_utf8_lossy(&compile.stdout);
-        panic!(
-            "nvcc failed to compile egglog renderer driver:\n--- stderr ---\n{stderr}\n\
-             --- stdout ---\n{stdout}"
-        );
-    }
+    let exe_path = support::compile_cuda_driver(&driver_path, "egglog_render");
 
     let run = Command::new(&exe_path)
         .output()

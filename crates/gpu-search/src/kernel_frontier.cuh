@@ -1,16 +1,17 @@
 #pragma once
 
-// Frontier-DP join kernel: given two arrays of witness bytecodes R_a
-// and R_b, with fixed per-witness stride, evaluate
-//   combine(R_a[i], R_b[j])
-// for every pair (i, j), and emit the structural fingerprint of the
+// Frontier-DP join kernels: given N arrays of witness bytecodes with
+// fixed per-witness stride, evaluate
+//   combine(R_0[i0], ..., R_{N-1}[iN])
+// for every ordered tuple and emit the structural fingerprint of the
 // resulting canonical form.
 //
 // The witness bytecode encoding differs from the Catalan-enumeration
 // search kernel: here a bytecode byte < 128 is a *leaf kind index*
-// (0=One, 1=Var0, 2=Var1, 3=NegInf) rather than a leaf *position* in
-// a position→kind assignment vector. This makes witnesses fully
-// self-contained: the bytecode alone reconstructs the tree.
+// a basis-local leaf kind index rather than a leaf *position* in a
+// position->kind assignment vector. This makes witnesses fully
+// self-contained: the bytecode alone reconstructs the tree. The leaf
+// byte alphabet is basis-specific and flows through BasisTraits.
 //
 // Output has three parallel buffers:
 //   * `fingerprints_out[tid]` — the structural hash.
@@ -26,13 +27,11 @@
 // the u64 fingerprint's 8N bytes — +12.5% output memory, zero
 // collision risk. The form_class byte adds another N bytes; it feeds
 // Implementation-0 histograms (GPU_SEARCH_HISTOGRAM_FILE) and the
-// Implementation-3 right-child Undef annotation used to pre-filter
-// pair-joins at future layers.
+// Implementation-3 child-position Undef annotation used to pre-filter
+// joins at future layers.
 
 #include "rewrite_kernel_config.cuh"
 #include "kernel_pilot_fingerprint.cuh"  // pool_subtree_hash
-#include "syntax/eml/expr.cuh"
-#include "eml_search_basis.cuh"
 #include "backend/gpu/basis_traits.cuh"
 
 // ---------- form-class byte ----------
@@ -44,7 +43,7 @@
 //   * the Implementation-0 histogram emitter (GPU_SEARCH_HISTOGRAM_FILE)
 //     which logs per-layer counts of each bucket,
 //   * the Implementation-3 `BasisFrontierHooks::is_undef_as_child_at`
-//     trait which pre-filters pair-joins where the right witness would
+//     trait which pre-filters join tuples where a child witness would
 //     produce Undef under the basis combine (e.g., `ln(NegInf)`).
 //
 // Keep these constants in lockstep with the Rust-side enum in
@@ -81,16 +80,94 @@ uint8_t classify_form(typename backend::gpu::BasisTraits<Tag>::state* s,
     return FORM_CLASS_COMPOUND;
 }
 
-// `backend::gpu::eml::witness_leaf_expr` is defined in
-// `flat_pool_machine.cuh` so it's available to `traits.cuh` without a
-// circular include through the kernel-entry headers.
-//
-// One thread = one (i, j) pair. Stride layout keeps memory access
-// coalesced within a warp when num_b is large and contiguous across
-// threads: tid → (i = tid / num_b, j = tid % num_b).
+template <class Basis>
+[[nodiscard]] __forceinline__ __device__
+bool frontier_eval_witness(
+    const uint8_t* __restrict__ bytes,
+    uint32_t       witness_len,
+    typename Basis::runtime::state_type* state,
+    typename Basis::runtime::expr_type*  stack,
+    int*           sp
+) {
+    using Runtime = typename Basis::runtime;
+    using Expr = typename Runtime::expr_type;
+    constexpr int K_ARITY = Basis::ARITY;
+
+    for (uint32_t p = 0; p < witness_len; p++) {
+        uint8_t op = __ldg(&bytes[p]);
+        if (op < 128) {
+            stack[(*sp)++] =
+                backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
+        } else {
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--(*sp)];
+            Expr result = Basis::combine(state, children);
+            stack[(*sp)++] = result;
+            if (Runtime::is_undef(result)) [[unlikely]] {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+__forceinline__ __device__
+void frontier_emit_invalid(
+    uint64_t       tid,
+    uint64_t*      fingerprints_lo_out,
+    uint64_t*      fingerprints_hi_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out
+) {
+    fingerprints_lo_out[tid] = 0;
+    fingerprints_hi_out[tid] = 0;
+    valid_out[tid] = 0;
+    if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
+}
 
 template <class Basis>
-__device__ void frontier_join_kernel_impl(
+__forceinline__ __device__
+void frontier_emit_result(
+    uint64_t       tid,
+    typename Basis::runtime::state_type& state,
+    typename Basis::runtime::expr_type   root,
+    uint64_t*      fingerprints_lo_out,
+    uint64_t*      fingerprints_hi_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out,
+    uint32_t*      overflow_count
+) {
+    using Runtime = typename Basis::runtime;
+    if (Runtime::overflowed(state)) [[unlikely]] {
+        atomicAdd(overflow_count, 1);
+        frontier_emit_invalid(tid, fingerprints_lo_out, fingerprints_hi_out,
+                              valid_out, form_class_out);
+        return;
+    }
+    if (Runtime::is_undef(root)) {
+        frontier_emit_invalid(tid, fingerprints_lo_out, fingerprints_hi_out,
+                              valid_out, form_class_out);
+        return;
+    }
+
+    backend::gpu::Fp128 fp =
+        backend::gpu::pool_subtree_hash<typename Basis::tag>(
+            state.pool, state.pool_size, root);
+    fingerprints_lo_out[tid] = fp.lo;
+    fingerprints_hi_out[tid] = fp.hi;
+    valid_out[tid] = 1;
+    if (form_class_out) {
+        form_class_out[tid] =
+            classify_form<typename Basis::tag>(&state, root);
+    }
+}
+
+// One thread = one (i, j) pair. Stride layout keeps memory access
+// coalesced within a warp when num_b is large and contiguous across
+// threads: tid -> (i = tid / num_b, j = tid % num_b).
+template <class Basis>
+__device__ void frontier_join_kernel_binary_impl(
     const uint8_t* __restrict__ witnesses_a,
     uint32_t       witness_len_a,
     uint32_t       num_a,
@@ -107,14 +184,8 @@ __device__ void frontier_join_kernel_impl(
     using State = typename Runtime::state_type;
     using Expr  = typename Runtime::expr_type;
 
-    // The frontier kernel is a pair-join: takes two witness arrays and
-    // combines one result from each. That is a binary-base-specific
-    // layout. Higher-arity bases need a separate frontier entry (e.g.,
-    // a triple-join kernel for ternary bases). The static_assert makes
-    // the binary assumption explicit.
     static_assert(Basis::ARITY == 2,
-        "frontier_join_kernel_impl is binary-pair-specific; use a "
-        "basis with ARITY == 2 or implement a separate N-join kernel.");
+        "frontier_join_kernel_binary_impl requires Basis::ARITY == 2");
 
     uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     uint64_t total = static_cast<uint64_t>(num_a) * num_b;
@@ -129,94 +200,115 @@ __device__ void frontier_join_kernel_impl(
     State state;
     Runtime::init(&state);
 
-    Expr stack[MAX_LEAVES + 1];
+    Expr stack[MAX_LEAVES + Basis::ARITY];
     int sp = 0;
 
-    // Arity is 2 here (enforced by static_assert above); the inner
-    // loops still use the generic pop-array form so the code stays
-    // uniform with the search/pilot kernels.
-    constexpr int K_ARITY = Basis::ARITY;
-    for (uint32_t p = 0; p < witness_len_a; p++) {
-        uint8_t op = __ldg(&a_bytes[p]);
-        if (op < 128) {
-            stack[sp++] = backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
-        } else {
-            Expr children[K_ARITY];
-            #pragma unroll
-            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
-            Expr result = Basis::combine(&state, children);
-            stack[sp++] = result;
-            if (Runtime::is_undef(result)) [[unlikely]] {
-                goto degenerate;
-            }
-        }
+    if (!frontier_eval_witness<Basis>(a_bytes, witness_len_a, &state, stack, &sp) ||
+        !frontier_eval_witness<Basis>(b_bytes, witness_len_b, &state, stack, &sp)) {
+        if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
+        frontier_emit_invalid(tid, fingerprints_lo_out, fingerprints_hi_out,
+                              valid_out, form_class_out);
+        return;
     }
-    for (uint32_t p = 0; p < witness_len_b; p++) {
-        uint8_t op = __ldg(&b_bytes[p]);
-        if (op < 128) {
-            stack[sp++] = backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
-        } else {
-            Expr children[K_ARITY];
-            #pragma unroll
-            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
-            Expr result = Basis::combine(&state, children);
-            stack[sp++] = result;
-            if (Runtime::is_undef(result)) [[unlikely]] {
-                goto degenerate;
-            }
-        }
-    }
-    // Final combine: stack now has (A_result, B_result), combine them.
+
     {
-        Expr children[K_ARITY];
+        Expr children[Basis::ARITY];
         #pragma unroll
-        for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+        for (int k = Basis::ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
         Expr result = Basis::combine(&state, children);
         stack[sp++] = result;
     }
 
-    if (Runtime::overflowed(state)) [[unlikely]] {
-        atomicAdd(overflow_count, 1);
-        fingerprints_lo_out[tid] = 0;
-        fingerprints_hi_out[tid] = 0;
-        valid_out[tid] = 0;
-        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
-        return;
-    }
-    if (Runtime::is_undef(stack[0])) {
-        fingerprints_lo_out[tid] = 0;
-        fingerprints_hi_out[tid] = 0;
-        valid_out[tid] = 0;
-        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
+    frontier_emit_result<Basis>(tid, state, stack[0], fingerprints_lo_out,
+                                fingerprints_hi_out, valid_out, form_class_out,
+                                overflow_count);
+}
+
+// Back-compat alias used by the EML entry TU and older tests.
+template <class Basis>
+__device__ void frontier_join_kernel_impl(
+    const uint8_t* __restrict__ witnesses_a,
+    uint32_t       witness_len_a,
+    uint32_t       num_a,
+    const uint8_t* __restrict__ witnesses_b,
+    uint32_t       witness_len_b,
+    uint32_t       num_b,
+    uint64_t*      fingerprints_lo_out,
+    uint64_t*      fingerprints_hi_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out,
+    uint32_t*      overflow_count
+) {
+    frontier_join_kernel_binary_impl<Basis>(
+        witnesses_a, witness_len_a, num_a,
+        witnesses_b, witness_len_b, num_b,
+        fingerprints_lo_out, fingerprints_hi_out,
+        valid_out, form_class_out, overflow_count);
+}
+
+// One thread = one ordered (i, j, k) triple for a ternary basis.
+template <class Basis>
+__device__ void frontier_join_kernel_ternary_impl(
+    const uint8_t* __restrict__ witnesses_a,
+    uint32_t       witness_len_a,
+    uint32_t       num_a,
+    const uint8_t* __restrict__ witnesses_b,
+    uint32_t       witness_len_b,
+    uint32_t       num_b,
+    const uint8_t* __restrict__ witnesses_c,
+    uint32_t       witness_len_c,
+    uint32_t       num_c,
+    uint64_t*      fingerprints_lo_out,
+    uint64_t*      fingerprints_hi_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out,
+    uint32_t*      overflow_count
+) {
+    using Runtime = typename Basis::runtime;
+    using State = typename Runtime::state_type;
+    using Expr  = typename Runtime::expr_type;
+
+    static_assert(Basis::ARITY == 3,
+        "frontier_join_kernel_ternary_impl requires Basis::ARITY == 3");
+
+    uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    const uint64_t plane = static_cast<uint64_t>(num_b) * num_c;
+    const uint64_t total = static_cast<uint64_t>(num_a) * plane;
+    if (tid >= total) return;
+
+    uint32_t i = static_cast<uint32_t>(tid / plane);
+    uint64_t rem = tid % plane;
+    uint32_t j = static_cast<uint32_t>(rem / num_c);
+    uint32_t k = static_cast<uint32_t>(rem % num_c);
+
+    const uint8_t* a_bytes = &witnesses_a[static_cast<size_t>(i) * witness_len_a];
+    const uint8_t* b_bytes = &witnesses_b[static_cast<size_t>(j) * witness_len_b];
+    const uint8_t* c_bytes = &witnesses_c[static_cast<size_t>(k) * witness_len_c];
+
+    State state;
+    Runtime::init(&state);
+
+    Expr stack[MAX_LEAVES + Basis::ARITY];
+    int sp = 0;
+
+    if (!frontier_eval_witness<Basis>(a_bytes, witness_len_a, &state, stack, &sp) ||
+        !frontier_eval_witness<Basis>(b_bytes, witness_len_b, &state, stack, &sp) ||
+        !frontier_eval_witness<Basis>(c_bytes, witness_len_c, &state, stack, &sp)) {
+        if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
+        frontier_emit_invalid(tid, fingerprints_lo_out, fingerprints_hi_out,
+                              valid_out, form_class_out);
         return;
     }
 
     {
-        backend::gpu::Fp128 fp =
-            backend::gpu::pool_subtree_hash<typename Basis::tag>(
-                state.pool, state.pool_size, stack[0]);
-        fingerprints_lo_out[tid] = fp.lo;
-        fingerprints_hi_out[tid] = fp.hi;
-        valid_out[tid] = 1;
-        // Route the classifier through `Basis::tag`, which every basis
-        // declares on its search-basis struct. This keeps the frontier
-        // kernel basis-neutral above the static_assert that pins
-        // Basis::ARITY == 2 — a ternary basis (TT) would supply its
-        // own search-basis + tag alias and reuse this classifier
-        // verbatim once its N-join kernel exists.
-        if (form_class_out) {
-            form_class_out[tid] =
-                classify_form<typename Basis::tag>(&state, stack[0]);
-        }
+        Expr children[Basis::ARITY];
+        #pragma unroll
+        for (int n = Basis::ARITY - 1; n >= 0; n--) children[n] = stack[--sp];
+        Expr result = Basis::combine(&state, children);
+        stack[sp++] = result;
     }
-    return;
 
-degenerate:
-    // A sub-evaluation reduced to Undef before the final combine; the
-    // pair contributes no valid fingerprint.
-    if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
-    fingerprints_lo_out[tid] = 0;
-    fingerprints_hi_out[tid] = 0;
-    valid_out[tid] = 0;
-    if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
+    frontier_emit_result<Basis>(tid, state, stack[0], fingerprints_lo_out,
+                                fingerprints_hi_out, valid_out, form_class_out,
+                                overflow_count);
 }

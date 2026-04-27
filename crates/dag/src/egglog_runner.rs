@@ -79,6 +79,40 @@ fn run_standard_schedule(egraph: &mut EGraph, sched_id: SchedulerId) -> Result<(
     Ok(())
 }
 
+/// Run a kernel-rendered rule schedule.
+///
+/// The C++ `EgglogRuleRenderer` emits two rulesets:
+/// `kernel-faithful` for rules whose egglog translation exactly matches
+/// the kernel rule semantics, and `kernel-approximate` for rules that are
+/// still mathematically useful but whose egglog execution model is not a
+/// perfect mirror of pool-handle matching or overflow. The TT audit uses
+/// both today so it behaves like the existing EML audit: an equivalence
+/// oracle that finds missed symbolic merges, not a proof that every merge
+/// is reachable by the runtime's ordered first-match pass.
+fn run_kernel_schedule(
+    egraph: &mut EGraph,
+    sched_id: SchedulerId,
+    include_approximate: bool,
+) -> Result<(), String> {
+    for _ in 0..30 {
+        let faithful = egraph
+            .step_rules_with_scheduler(sched_id, "kernel-faithful")
+            .map_err(|e| format!("kernel-faithful: {e}"))?;
+        let approximate = if include_approximate {
+            egraph
+                .step_rules_with_scheduler(sched_id, "kernel-approximate")
+                .map_err(|e| format!("kernel-approximate: {e}"))?
+                .updated
+        } else {
+            false
+        };
+        if !faithful.updated && !approximate {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Phase-separated schedule (eggcc-inspired).
 ///
 /// Prevents the cascade: arith creates Divs → lower converts Divs to
@@ -178,6 +212,10 @@ fn has_arith(preamble: &str) -> bool {
     preamble.contains("(ruleset arith)")
 }
 
+fn has_kernel_rulesets(preamble: &str) -> bool {
+    preamble.contains("(ruleset kernel-faithful)")
+}
+
 /// Print e-graph size stats (enabled by EGRAPH_STATS=1 env var).
 fn log_stats(egraph: &EGraph, label: &str) {
     if std::env::var("EGRAPH_STATS").is_ok() {
@@ -186,9 +224,16 @@ fn log_stats(egraph: &EGraph, label: &str) {
     }
 }
 
-/// Load rules, inject an S-expression, run the bounded schedule, extract.
-/// Returns the extracted S-expression as a string.
-pub fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
+enum ScheduleKind {
+    Auto,
+    Kernel { include_approximate: bool },
+}
+
+fn reduce_with_schedule(
+    preamble: &str,
+    sexp: &str,
+    schedule: ScheduleKind,
+) -> Result<String, String> {
     let mut egraph = EGraph::default();
     egraph.seminaive = true;
 
@@ -213,10 +258,21 @@ pub fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
         max_matches_per_rule: 100,
     }));
 
-    if has_arith(preamble) {
-        run_phased_schedule(&mut egraph, sched_id)?;
-    } else {
-        run_standard_schedule(&mut egraph, sched_id)?;
+    match schedule {
+        ScheduleKind::Auto if has_kernel_rulesets(preamble) => {
+            run_kernel_schedule(&mut egraph, sched_id, true)?;
+        }
+        ScheduleKind::Auto if has_arith(preamble) => {
+            run_phased_schedule(&mut egraph, sched_id)?;
+        }
+        ScheduleKind::Auto => {
+            run_standard_schedule(&mut egraph, sched_id)?;
+        }
+        ScheduleKind::Kernel {
+            include_approximate,
+        } => {
+            run_kernel_schedule(&mut egraph, sched_id, include_approximate)?;
+        }
     }
 
     // Extract
@@ -231,6 +287,27 @@ pub fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
         .last()
         .map(|o| o.to_string().trim().to_string())
         .ok_or_else(|| "no output from extract".to_string())
+}
+
+/// Load rules, inject an S-expression, run the appropriate bounded schedule,
+/// and extract. Returns the extracted S-expression as a string.
+pub fn reduce(preamble: &str, sexp: &str) -> Result<String, String> {
+    reduce_with_schedule(preamble, sexp, ScheduleKind::Auto)
+}
+
+/// Reduce with the kernel-rendered rulesets only.
+pub fn reduce_kernel(
+    preamble: &str,
+    sexp: &str,
+    include_approximate: bool,
+) -> Result<String, String> {
+    reduce_with_schedule(
+        preamble,
+        sexp,
+        ScheduleKind::Kernel {
+            include_approximate,
+        },
+    )
 }
 
 #[cfg(test)]

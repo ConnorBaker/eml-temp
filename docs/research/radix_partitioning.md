@@ -2,22 +2,24 @@
 
 Research-only design note. Target: enable the `launch_frontier`
 pipeline at **K=19 and beyond** on the 94 GB target host. The
-in-memory driver **already OOMs at K=19** (streaming_frontier.md
-§0 / §3.E) — partitioning is no longer a K=21-stretch concern,
-it is the immediate unblock for K=19 on this hardware. Every
-estimate below is an up-front design-time projection; nothing
+historical full-retention in-memory driver **OOMed at K=19**, but
+the bounded-retention rerun on 2026-04-27 completed successfully
+at **78.4 GB max RSS** with `|R_19| = 1,065,066,193`
+(`streaming_frontier.md` §0 / §3.E). Partitioning is therefore no
+longer the immediate unblock for the *first* K=19 measurement on
+this hardware, but it remains the primary K=21 path and the likely
+K=19 wall-clock winner. Every estimate below is an up-front design-time projection; nothing
 in the kernel or driver is modified by this document.
 
 The hot facts the design rests on:
 
 - `FrontierIndex::all_fps` is a sorted `Vec<u128>` whose length
   grows super-linearly across layers. K=17 is 1.46 GB (9.14×10⁷
-  entries × 16 B, measured 2026-04-22). At K=19 projections land
-  near ~16 GB for `all_fps` alone and ~40-60 GB combined peak
-  working set (UNMEASURED); the measured K=19 in-memory attempt
-  on a 94 GB host OOMed, so the real peak is higher than the
-  projection (see streaming_frontier.md §0/§3.E "K=19 in-memory
-  attempt — retracted").
+  entries × 16 B, measured 2026-04-22). K=19 is now **measured**
+  at **1,165,245,675 cumulative forms**, i.e. **18.64 GB** of
+  u128 `all_fps`; the bounded-retention K=19 run peaked at
+  **78.4 GB RSS** on the 94 GB host (see streaming_frontier.md
+  §0 / §3.E).
 - Per-kernel-launch output is **18 B/thread** (8 B fp_lo + 8 B fp_hi
   + 1 B valid + 1 B form_class — see the `launch_frontier.rs` module
   doc and the `JoinOutputs` struct). At K=19 with the measured
@@ -823,10 +825,13 @@ disk-I/O budget thus simplifies to:
   **48 s** raw, or ~29 s at zstd-3.
 - **Single-threaded merge is the real bottleneck**: 370 GB /
   2 GB/s ≈ **185 s**, which still swamps the raw disk figures.
-  A rayon-parallel k-way merge is projected to 10-15 GB/s
-  aggregate (5-10× over single-threaded) → **~25-40 s**, but
-  **UNMEASURED**. Until 6.D.1 lands, treat 2 GB/s as the
-  ceiling on merge-dominated phases.
+  The 2026-04-27 follow-up in `streaming_frontier.md` §6.D.1
+  measured the chunk-parallel rayon merge itself at
+  **32.13 GB/s** (14.81× over serial), so the CPU merge is no
+  longer the limiter. For single-drive planning, treat the
+  *end-to-end* spill/update cycle as disk-bound instead of
+  merge-bound; the older 10-15 GB/s merge projection below is
+  now conservative/stale.
 
 But we don't need to read the full layer every time: a join
 at layer k+2 (=23) with decomposition (k_a, k_b) reads
@@ -856,8 +861,12 @@ Per-layer total disk I/O for a single layer (K=21):
   (§6.D) — sort-merging the new ingress against the resident
   prior-layer partition moves 2× the data and clocks
   `740 GB / 2 GB/s ≈ 370 s` in the naive serial path. Under
-  rayon-parallel merge (projected 10-15 GB/s, UNMEASURED),
-  the same work is 50-75 s.
+  the 2026-04-27 rayon follow-up (`streaming_frontier.md`
+  §6.D.1), the **CPU merge** is no longer the limiter
+  (32.13 GB/s measured). The old 50-75 s parallel-merge band
+  here should therefore be read as a conservative historical
+  placeholder until this section is recomputed from the new
+  disk-bound full-cycle model.
 - **Re-partitioning** (if adaptive R changes across layers):
   one radix pass per k' < k = one full read + one full write
   of each prior layer's files. At layer 21 re-partitioned once
@@ -866,18 +875,14 @@ Per-layer total disk I/O for a single layer (K=21):
   R is fixed; O(layers) passes if R adapts.
 
 **Disk+merge budget for K=21 (single NVMe, cold-disk
-`O_DIRECT`):** on the rayon-parallel-merge projection
-(UNMEASURED, §6.D.1 follow-up), the per-layer total lands at
-**~85-120 s**: 30 s compressed write + 29 s compressed
-prior-layer read + 50-75 s rayon merge + ~2.5 s kernel-input
-read. On the single-threaded-merge path that is currently
-measured, the merge step alone balloons to 370 s, dominating
-every other phase. RAID0 across 4 PCIe 4.0 drives does not
-help: the bottleneck is merge code, not aggregate drive
-bandwidth. The optimization ladder for K=21 wall-clock is
-therefore (a) rayon-parallel merge (§6.D.1 follow-up, highest
-payoff), (b) zstd-3 inline compression (measured 3.24× on
-the witness arena, ~45% disk footprint reduction), (c)
+`O_DIRECT`):** this subsection's old **~85-120 s** parallel-merge
+band predates the 2026-04-27 §6.D.1 follow-up. That follow-up
+measured the CPU merge at 32.13 GB/s and shifted the bottleneck
+back to the disk cycle, so for current planning use the updated
+K=21 storage discussion in `streaming_frontier.md` §3.E rather
+than the stale 10-15 GB/s merge-only projection here. The
+optimization ladder is still: (a) preserve the chunk-parallel
+merge path, (b) zstd-3 inline compression, (c)
 witness_arena_streaming.md §7's lazy-rehydrate schemes.
 
 ### Streaming discipline: strict one-partition-at-a-time
@@ -992,36 +997,30 @@ pair count, so per-decomposition cost is linear in pair count
   benefit, some cost. Full K=17 build completes in 7.73 s
   in-memory (streaming_frontier.md §3.A MEASURED).
 
-### K=19 (MEASURED OOM on 94 GB host — partitioning is now mandatory)
+### K=19 (MEASURED on 94 GB host under bounded retention)
 
-- |R_19| ≈ 10⁹ forms (UNMEASURED projection; 10× per 2-layer
-  step from K=17's 9.14×10⁷).
-- all_fps projection: 10⁹ × 16 B = 16 GB. Witnesses at stride
-  19 add another 19 GB. Kernel-output buffer for the largest
-  decomp is 21.1 GB (1.17×10⁹ pairs × 18 B). The projected
-  combined working set is 40-60 GB on paper, which would have
-  been survivable on a 128 GB host.
-- **Reality**: `dump_k19_frontier` on the target
-  94 GB host **OOMed** (streaming_frontier.md §0 / §3.E
-  MEASURED, 2026-04-22). The real peak exceeded the
-  projection — allocator fragmentation on the layer-
-  accumulating path, sort scratch during the par_sort_unstable
-  step, and the full kernel-output buffer appear to coexist
-  briefly. **The in-memory driver is infeasible at K=19 on
-  this host, period.**
+- **|R_19| = 1,065,066,193** forms (MEASURED 2026-04-27).
+- Cumulative `all_fps`: **1,165,245,675** forms = **18.64 GB**
+  of u128 fingerprints. Witnesses at stride 19 occupy
+  **20.24 GB**. Kernel-output buffer for the largest decomp is
+  still 21.1 GB (1.17×10⁹ pairs × 18 B).
+- **Historical note**: the original full-retention
+  `dump_k19_frontier` attempt on the same 94 GB host **OOMed**
+  on 2026-04-22. The bounded-retention rerun on 2026-04-27
+  succeeded with **78.4 GB max RSS** and **66.96 s** whole-build
+  wall-clock (`streaming_frontier.md` §0 / §3.E).
 - With P=256 partitioning: each partition holds ~6×10⁶
   forms × 16 B = 62 MB. 256 partitions × 62 MB = 16 GB
   (total unchanged — partitioning is a reshape, not a
   reduction). But peak host working set drops: only the active
   partition's sort-unique working memory (~3-4 GB including
-  merge scratch) is live at a time. **This is what makes
-  K=19 achievable at all on 94 GB.**
-- Partitioning is therefore **the unblock for K=19**, not just
-  an optimization for K=21+. The earlier framing ("K=17 is the
-  largest in-memory-feasible layer, K=21 is where partitioning
-  becomes mandatory") is superseded by the measured K=19 OOM:
-  partitioning crosses from "overhead at K=17" to "mandatory
-  at K=19".
+  merge scratch) is live at a time. This is still attractive
+  for K=19 wall-clock and is the clean path toward K=21, but it
+  is no longer what makes the *first* K=19 measurement
+  achievable on this host.
+- Partitioning is therefore **no longer the unblock for K=19
+  feasibility**, but it is still the likely win for K=19
+  performance and the feasibility path for K=21.
 
 ### K=21 (next milestone)
 
@@ -1376,11 +1375,12 @@ Disk I/O at K=21 (see §5): the measurement picture on the
 target ZFS+NVMe host is **cold-disk `O_DIRECT` sustains
 7.5–8 GB/s; single-threaded merge at ~2 GB/s is the real
 bottleneck**. Under rayon-parallel merge
-(projected 10-15 GB/s, UNMEASURED — see §5 and
-streaming_frontier.md §6.D.1 follow-up), the per-layer disk
-+ merge budget lands at **~85-120 s**. Under single-threaded
-merge (MEASURED baseline) the merge phase alone balloons to
-~370 s, dominating everything else.
+(see `streaming_frontier.md` §6.D.1 for the **32.13 GB/s**
+measured CPU merge and the updated disk-bound interpretation),
+the old **~85-120 s** disk+merge band here is now best read as
+a conservative historical placeholder. Under single-threaded
+merge (MEASURED baseline) the merge phase alone still balloons
+to ~370 s, dominating everything else.
 
 **Per-layer wall time at K=21 (projected, UNMEASURED
 aggregate)**:
@@ -1389,25 +1389,24 @@ aggregate)**:
 | --- | --- |
 | Frontier + scatter kernel | 5-17 s (range: pair-count uncertainty) |
 | Per-partition host sort (MEASURED 4.42 GB/s × 160 GB) | ~36 s |
-| Disk write + prior-layer merge read (cold-disk `O_DIRECT`, rayon-parallel merge projected) | **~85-120 s (UNMEASURED)** under rayon-parallel merge; ~370 s under single-threaded merge MEASURED baseline |
-| **Total under rayon-parallel merge projection (UNMEASURED)** | **~125-175 s per layer, K=21** (single NVMe cold-disk `O_DIRECT`; disk+merge dominant, host sort ~36 s, kernel 5-17 s — rayon-parallel k-way merge remediation is the load-bearing UNMEASURED item; if merge stays single-threaded at 2 GB/s, the layer pushes to ~430-450 s dominated by merge) |
+| Disk write + prior-layer merge read (cold-disk `O_DIRECT`) | **Historical conservative band: ~85-120 s** under the old merge-only projection; see `streaming_frontier.md` §3.E for the updated post-§6.D.1 interpretation |
+| **Total under rayon-parallel merge path** | **Historical conservative band: ~125-175 s per layer, K=21** on single NVMe; the §6.D.1 follow-up removed merge CPU as the main uncertainty, so this table should now be read together with `streaming_frontier.md` §3.E |
 
 The earlier "65 s kernel / 150 s total" figure used the wrong
 100× pair-count scaling; correcting to ~10× (asymmetric
 dominance) cuts kernel time by ~10× and shifts the layer
 budget off kernel compute. The current bottleneck is
-**single-threaded merge code**, not disk bandwidth: cold-disk
-`O_DIRECT` sustains 7.5–8 GB/s (§6.D MEASURED), so once
-rayon-parallel merge lands the layer budget drops to the
-~85-120 s band.
+**single-threaded merge code**, not disk bandwidth. After the
+§6.D.1 follow-up, the merge CPU itself is no longer the blocker;
+the remaining limiter is the disk-backed spill/update cycle.
 `streaming_frontier.md` §3.E/§4 commits to the same
-projected range under analogous remediation assumptions.
+updated interpretation under analogous remediation assumptions.
 
-**Cumulative frontier build up to K=21**: dominated by K=21
-at ~125-175 s on single NVMe under rayon-parallel-merge
-projection (~430-450 s under measured single-threaded merge
-baseline). All previous layers combine to <10 s (K=17 is
-7.73 s MEASURED).
+**Cumulative frontier build up to K=21** is still dominated by the
+K=21 layer itself. Use `streaming_frontier.md` §3.E for the
+current storage/merge interpretation after §6.D.1; the older
+~125-175 s band here is conservative and predates that follow-up.
+All previous layers combine to <10 s (K=17 is 7.73 s MEASURED).
 
 ### Per-layer wall time at K=23 (corrected)
 
@@ -1419,9 +1418,9 @@ asymmetric-dominance argument above; total K=23 pairs ~10¹¹):
 | Frontier + scatter kernel | 10¹¹ pairs × 0.547 ns/pair + 200 tiles × 25 ms | ~60 s |
 | Host sort + dedup (MEASURED 4.42 GB/s × 1.6 TB aggregate, serial-across-partitions) | 1.6 TB / 4.42 GB/s | ~360 s |
 | Disk write (1.6 TB fp registry + 2.3 TB witnesses raw, or 1.6 TB + ~710 GB = ~2.3 TB compressed at zstd-3) | ~2.3 TB / 7.6 GB/s (cold-disk `O_DIRECT`) | ~300 s write raw-bandwidth-bound |
-| Merge write dominated path (rayon-parallel merge projected 10-15 GB/s, UNMEASURED; single-thread MEASURED 2 GB/s) | ~4.6 TB read+write through merge code / 10-15 GB/s rayon-parallel | 300-460 s rayon-parallel projected; ~2300 s single-threaded measured |
+| Merge write dominated path | Historical conservative row based on the old 10-15 GB/s merge-only projection; recompute from the post-§6.D.1 disk-bound model before using K=23 wall-clock numbers for decisions | ~2300 s single-threaded measured |
 | Disk read (kernel-input `R_{k_a}`, `R_{k_b}` across all K=23 decomps — ~370 GB R_21 plus <20 GB of smaller R_k) | ~390 GB / 7.7 GB/s | ~51 s |
-| **Total per-layer at K=23** | | **~1070-1230 s ≈ 18-20 min under rayon-parallel merge projection (UNMEASURED); ~2770 s ≈ 46 min under single-threaded merge MEASURED baseline** |
+| **Total per-layer at K=23** | | **Historical conservative band: ~1070-1230 s ≈ 18-20 min under the old rayon-merge projection; ~2770 s ≈ 46 min under single-threaded merge MEASURED baseline** |
 
 Note: the table **does not include** the GPU-sort
 alternative path (6.4 s × 10 ≈ 64 s). Per §9 "Host sort:
@@ -1447,37 +1446,30 @@ The earlier draft had two compounding errors:
    raw-bandwidth-bound (but merge is the real binding
    constraint).
 
-Net effect: K=23 per-layer wall clock is ~18-20 min under
-the rayon-parallel-merge projection (UNMEASURED), **not
-~125 min**. The layer is **merge-bound**, not disk-bound:
-cold-disk `O_DIRECT` (§6.D MEASURED 7.5–8 GB/s read/write on
-625 MB buffers) is still faster than single-threaded merge
-code, so the bottleneck is merge code. Under measured
-single-threaded merge the layer is ~46 min; under projected
-rayon-parallel merge it drops to ~18-20 min. Follow-up
-optimization should target (a) rayon-parallel k-way merge
-(highest payoff, UNMEASURED follow-up in
-streaming_frontier.md §6.D.1), (b) witness compression
+Net effect: the old K=23 **~18-20 min** band should now be read
+as a conservative historical projection rather than a load-bearing
+merge estimate. The measured single-threaded merge upper bound
+remains ~46 min. Follow-up optimization should target (a) the
+storage/spill path that preserves the measured chunk-parallel
+merge, (b) witness compression
 (owned by `witness_arena_streaming.md` §7, MEASURED 3.24×
 at zstd-3 reduces K=23 disk from 3.9 TB to 2.3 TB), (c)
 fp-registry layout (this doc's E3 in Section 10 —
 Elias-Fano on sorted u64/u128 partitions) before investing
 in kernel throughput.
 
-**Cumulative frontier build up to K=23**: K=23 dominates at
-~16-18 min (rayon-parallel merge projection); K=21 adds
-~2-3 min; K≤19 adds <15 s. **Total projected K=23 frontier
-build: ~19-22 min under rayon-parallel merge, ~49 min under
-single-threaded merge baseline.**
+**Cumulative frontier build up to K=23** is still dominated by
+the K=23 layer itself. The old ~19-22 min aggregate band should
+be read as conservative historical planning data until the
+post-§6.D.1 disk-bound cycle is propagated through this section.
 
 Sensitivity is concentrated in |R_23| (Section 7
 "Sensitivity to |R_23| assumption" below), in the
 asymmetric-vs-balanced-dominance assumption itself (the K=21
 pilot checkpoint in Section 10 is the first measurement that
-pins the per-decomp pair breakdown at K=21+), and in
-whether rayon-parallel merge meets its 10-15 GB/s
-projection (§6.D.1 follow-up is the load-bearing UNMEASURED
-item).
+pins the per-decomp pair breakdown at K=21+), and in the
+single-drive spill/update cycle once the measured §6.D.1
+chunk-parallel merge is wired into the real path.
 
 ### Sensitivity to |R_23| assumption
 
@@ -2612,9 +2604,9 @@ step, orthogonal to Ext's host-side external sort.
 - **Candidate A full build** is pending (~2 000 LOC remaining for
   per-partition disk + registry). Until A is built, its LOC +
   wall-clock numbers are inferred, not measured.
-- **Rayon-parallel k-way merge** would close the Ext vs in-memory
-  merge gap (`streaming_frontier.md` §6.D.1 follow-up, listed as
-  a quick-win in STATUS.md §2.4).
+- **Rayon-parallel merge** is now measured (`streaming_frontier.md`
+  §6.D.1: 32.13 GB/s CPU merge, disk-bound full cycle). Candidate A
+  still needs to preserve that structure in the real spill/update path.
 - **`registry.read_all()` at the top of each layer** loads the
   full `all_fps_sorted.run` into RAM for binary-search. At K=17
   that's 1.6 GB; at K=21 ~160 GB (exceeds host). The disk-backed

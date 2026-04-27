@@ -47,6 +47,13 @@ pub(crate) static FRONTIER: KernelModuleSpec = KernelModuleSpec {
     embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_FRONTIER_CUBIN")),
 };
 
+pub(crate) static TT_FRONTIER: KernelModuleSpec = KernelModuleSpec {
+    name: "tt-frontier",
+    cubin_env: "KERNEL_CUBIN_TT_FRONTIER",
+    ptx_env: "KERNEL_PTX_TT_FRONTIER",
+    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN")),
+};
+
 pub(crate) static SCATTER: KernelModuleSpec = KernelModuleSpec {
     name: "scatter",
     cubin_env: "KERNEL_CUBIN_SCATTER",

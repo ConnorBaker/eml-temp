@@ -300,6 +300,13 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            src: "src/kernel_tt_frontier_ep.cu",
+            ptx_name: "kernel_tt_frontier.ptx",
+            cubin_name: "kernel_tt_frontier.cubin",
+            env_suffix: "TT_FRONTIER",
+            scheme_a: false,
+        },
+        KernelBuildSpec {
             src: "src/kernel_scatter_ep.cu",
             ptx_name: "kernel_scatter.ptx",
             cubin_name: "kernel_scatter.cubin",

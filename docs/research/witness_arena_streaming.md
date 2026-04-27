@@ -42,12 +42,13 @@ load-bearing for:
    ~2.7 per K=21 layer. Microsecond-scale aggregate cost.
 
 Measured arena sizes (K=17 measured on RTX 4090, 2026-04-22;
-K≥19 rows UNMEASURED projections at ~10× per 2-layer growth):
+K=19 measured on the bounded-retention rerun, 2026-04-27;
+K≥21 rows remain projections at ~10× per 2-layer growth):
 
 | K  | |R_k|           | stride (B) | arena size       | host fits? |
 |----|-----------------|------------|------------------|------------|
 | 17 | 9.14×10⁷ (measured) | 17     | **1.55 GB** (measured) | yes        |
-| 19 | ~9.1×10⁸ (UNMEASURED) | 19         | ~17 GB (UNMEASURED)   | borderline (K=19 in-memory OOMed on 94 GB host in a prior run; see §3.E) |
+| 19 | **1.065×10⁹ (measured)** | 19     | **20.24 GB** (measured) | yes, but only under bounded retention (78.4 GB max RSS at full build; see §3.E) |
 | 21 | ~9.1×10⁹ (UNMEASURED) | 21         | ~190 GB (UNMEASURED)  | **no (94 GB host)** |
 | 23 | ~9.1×10¹⁰ (UNMEASURED) | 23         | ~2.1 TB (UNMEASURED)  | disk-only  |
 
@@ -61,9 +62,10 @@ values.
 Hardware envelope: RTX 4090 (24 GB VRAM, 1 TB/s HBM, PCIe 4.0 x16
 ≈ 28 GB/s effective host↔device), **94 GB host RAM** (earlier drafts
 assumed 128 GB — the target host has less headroom than projected;
-a K=19 in-memory frontier build has already OOMed on this host,
-tightening the K=19 case beyond "yes, fits" into "borderline —
-partitioning or disk-backing recommended"),
+the original full-retention K=19 build OOMed, but the
+bounded-retention rerun now fits at 78.4 GB RSS on this host,
+which tightens the K=19 case from "easy in-memory" to
+"possible, but with little headroom"),
 single PCIe 4 NVMe at ~7 GB/s or 4-disk RAID0 at 20–28 GB/s,
 GPUDirect Storage available on matching driver stack.
 
@@ -602,27 +604,24 @@ The arena-representation choice is therefore **not** driven by
 recheck-access latency — the per-layer budget is microseconds.
 The driver remains (a'), (a), and (c) from §3 above.
 
-### (E) Observed K=19 in-memory OOM on 94 GB host
+### (E) K=19 host-memory envelope on 94 GB host
 
-An in-memory frontier build at K=19 has been observed to OOM
-on the 94 GB host target of this design. This is a concrete
-data point (not a projection): the pairing of the K=19 output
-arena (~17 GB) with a 128-bit `all_fps` (~15 GB at |R_19|
-projected = 9.1×10⁸) plus per-pass scratch (sort temp buffers
-can run 2× the input, ~30+ GB) and the existing K=17 residency
-(1.55 GB arena + 1.46 GB fps = 3 GB) collectively breach the
-94 GB limit under realistic rayon merge-sort work patterns.
-This shifts the K=19 row in §0's table from "yes, fits" to
-"borderline — partitioning or disk-backing recommended".
+The original full-retention K=19 in-memory build **OOMed** on
+the 94 GB host target of this design (2026-04-22), but the
+bounded-retention rerun on 2026-04-27 completed successfully:
+`|R_19| = 1,065,066,193`, whole-build wall = **66.96 s**, max
+RSS = **78.4 GB**. So the K=19 row in §0 is no longer "OOM by
+construction"; it is now "fits, but only with bounded
+retention and little headroom."
 
 Implications:
 
-- At K=19 the 128-bit `all_fps` alone consumes ~17% of host
-  RAM; under Scheme A (64-bit) it halves to ~8 GB and the
-  K=19 fit is comfortable in-memory.
-- The K=19 OOM frames Candidate A's "incremental write-path
-  emission" (see §4 Candidate A write path note) as a
-  *K=19 requirement*, not a K=21-only concern.
+- At K=19 the 128-bit `all_fps` is now measured at **18.64 GB**
+  cumulative on this host. Under Scheme A (64-bit) that portion
+  would halve to ~9.3 GB, which is still meaningful headroom.
+- Candidate A's "incremental write-path emission" is no longer a
+  *hard K=19 feasibility requirement* on this host, but it
+  remains highly relevant for K=19 wall-clock and for K=21.
 - K=19 benefits from partitioning (P=256) even without
   disk-backing, since per-partition arena ≈ 66 MB and
   per-partition all_fps ≈ 62 MB fit with hundreds of

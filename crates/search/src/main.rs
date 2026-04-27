@@ -95,6 +95,9 @@ enum Commands {
     /// current rewrite theory is incomplete. Reports per-layer
     /// compression potential and concrete structural examples.
     EquivAudit {
+        /// Base function. EML and TT use generated kernel-rule oracles.
+        #[arg(long, default_value = "eml")]
+        base: String,
         /// Maximum K to audit.
         #[arg(long, default_value = "11")]
         max_k: u32,
@@ -129,9 +132,13 @@ enum Commands {
     /// the first K at which the target fingerprint appears.
     Frontier {
         /// Target function. Must have a known CPU-computable fingerprint
-        /// (see `gpu_search::target_fingerprint`).
+        /// (see `gpu_search::target_fingerprint` /
+        /// `gpu_search::tt_target_fingerprint`).
         #[arg(default_value = "mul")]
         target: String,
+        /// Base function.
+        #[arg(long, default_value = "eml")]
+        base: String,
         /// Maximum K value.
         #[arg(long, default_value = "17")]
         max_k: u32,
@@ -256,6 +263,7 @@ fn main() {
             }
         }
         Commands::EquivAudit {
+            base,
             max_k,
             show_examples,
             max_audit_size,
@@ -263,14 +271,15 @@ fn main() {
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (max_k, show_examples, max_audit_size, audit_threads);
+                let _ = (base, max_k, show_examples, max_audit_size, audit_threads);
                 eprintln!("equiv-audit requires --features gpu");
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
             {
                 use gpu_search::{
-                    AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, audit_layer_with, build_eml_preamble,
+                    AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, audit_layer_with, audit_layer_with_tt,
+                    build_eml_kernel_preamble, build_tt_preamble, tt_witness_to_sexp,
                     witness_to_sexp,
                 };
                 // Sanity-check the hardcoded clap default tracks the
@@ -288,27 +297,63 @@ fn main() {
                     max_forms: max_audit_size,
                     threads: audit_threads,
                 };
-                let seeds = gpu_search::default_binary_seeds();
+                if base != "eml" && base != "tt" {
+                    eprintln!("Unknown base: {base}. Available: eml, tt");
+                    std::process::exit(1);
+                }
+
+                type AuditFn = fn(
+                    u32,
+                    &gpu_search::launch_frontier::FrontierLevel,
+                    &str,
+                    &AuditConfig,
+                ) -> Result<gpu_search::LayerAudit, String>;
+                let render_witness: fn(&[u8]) -> String;
+                let audit_one: AuditFn;
+                let preamble: String;
+
                 // No target — the audit builds R_k for every k and
                 // analyzes each layer, so early-termination isn't useful.
-                eprintln!("Running frontier up to K={max_k} to build R_k...");
-                let result = match gpu_search::run_frontier_search(&seeds, None, max_k) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        eprintln!("frontier failed: {e}");
-                        std::process::exit(1);
+                eprintln!("Running {base} frontier up to K={max_k} to build R_k...");
+                let result = if base == "tt" {
+                    let seeds = gpu_search::default_binary_seeds_tt();
+                    render_witness = tt_witness_to_sexp;
+                    audit_one = audit_layer_with_tt;
+                    preamble = match build_tt_preamble() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("preamble: {e}");
+                            std::process::exit(1);
+                        }
+                    };
+                    match gpu_search::run_frontier_search_tt(&seeds, None, max_k) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            eprintln!("TT frontier failed: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                } else {
+                    let seeds = gpu_search::default_binary_seeds();
+                    render_witness = witness_to_sexp;
+                    audit_one = audit_layer_with;
+                    preamble = match build_eml_kernel_preamble() {
+                        Ok(p) => p,
+                        Err(e) => {
+                            eprintln!("preamble: {e}");
+                            std::process::exit(1);
+                        }
+                    };
+                    match gpu_search::run_frontier_search(&seeds, None, max_k) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            eprintln!("frontier failed: {e}");
+                            std::process::exit(1);
+                        }
                     }
                 };
 
-                // Build the egglog preamble once and reuse across layers.
-                let preamble = match build_eml_preamble() {
-                    Ok(p) => p,
-                    Err(e) => {
-                        eprintln!("preamble: {e}");
-                        std::process::exit(1);
-                    }
-                };
-                eprintln!("\n=== Equivalence audit via egglog (130+ rules, exact symbolic) ===");
+                eprintln!("\n=== Equivalence audit via egglog (base={base}) ===");
                 println!("k,num_forms,egglog_classes,missed_merges,compression_ratio,failed");
 
                 // Audit layers in order (smallest k first, since those
@@ -336,7 +381,7 @@ fn main() {
                     }
                     eprintln!("  auditing k={k} ({n} forms)...");
                     let start = std::time::Instant::now();
-                    let audit = match audit_layer_with(k, level, &preamble, &cfg) {
+                    let audit = match audit_one(k, level, &preamble, &cfg) {
                         Ok(a) => a,
                         Err(e) => {
                             eprintln!("  audit k={k} failed: {e}");
@@ -376,7 +421,7 @@ fn main() {
                         for &idx in cls.member_indices.iter().take(4) {
                             let w =
                                 &level.arena[idx as usize * stride..(idx as usize + 1) * stride];
-                            eprintln!("      {}", witness_to_sexp(w));
+                            eprintln!("      {}", render_witness(w));
                         }
                         if n > 4 {
                             eprintln!("      ...and {} more", n - 4);
@@ -405,12 +450,13 @@ fn main() {
         }
         Commands::Frontier {
             target,
+            base,
             max_k,
             driver,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (target, max_k, driver);
+                let _ = (target, base, max_k, driver);
                 eprintln!("frontier requires --features gpu");
                 std::process::exit(1);
             }
@@ -421,6 +467,10 @@ fn main() {
             // silent fall-through to the in-memory driver.
             #[cfg(all(feature = "gpu", feature = "candidate-ext", not(feature = "scheme-a")))]
             if driver == "ext" {
+                if base != "eml" {
+                    eprintln!("--driver ext currently supports --base eml only");
+                    std::process::exit(1);
+                }
                 let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
                     eprintln!(
                         "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
@@ -529,6 +579,16 @@ fn main() {
                 eprintln!("--driver must be 'memory' or 'ext', got {driver:?}");
                 std::process::exit(1);
             }
+            #[cfg(feature = "gpu")]
+            if base != "eml" && base != "tt" {
+                eprintln!("Unknown base: {base}. Available: eml, tt");
+                std::process::exit(1);
+            }
+            #[cfg(feature = "gpu")]
+            if base == "tt" && driver != "memory" {
+                eprintln!("TT frontier currently supports --driver memory only");
+                std::process::exit(1);
+            }
             // When `--features scheme-a` is active, the frontier
             // subcommand dispatches to the 64-bit single-channel
             // path (`run_frontier_search_scheme_a`) instead of the
@@ -539,6 +599,49 @@ fn main() {
             // the measurement context.
             #[cfg(all(feature = "gpu", feature = "scheme-a"))]
             {
+                if base == "tt" {
+                    let target_fp = gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
+                        eprintln!(
+                            "unknown TT target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                        );
+                        std::process::exit(1);
+                    });
+                    let seeds = gpu_search::default_binary_seeds_tt();
+                    let start = std::time::Instant::now();
+                    match gpu_search::run_frontier_search_tt(&seeds, Some(target_fp), max_k) {
+                        Ok(r) => {
+                            eprintln!(
+                                "\n=== Frontier search summary (base=tt, target={target}, max_k={max_k}) ==="
+                            );
+                            println!("k,new_forms");
+                            let mut cum = 0u64;
+                            for (k, sz) in &r.per_level_sizes {
+                                cum += *sz as u64;
+                                println!("{k},{sz}");
+                                eprintln!("  R_{k} = {sz}   cumulative = {cum}");
+                            }
+                            eprintln!("Total pairs: {}", r.total_pairs);
+                            eprintln!("Total overflow: {}", r.total_overflow);
+                            match r.target_k {
+                                Some(k) => {
+                                    let witness_bytes =
+                                        r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
+                                    eprintln!(
+                                        "Target '{target}' first reached at K={k} \
+                                         ({witness_bytes}-byte witness)"
+                                    );
+                                }
+                                None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
+                            }
+                            eprintln!("Wall clock: {:?}", start.elapsed());
+                        }
+                        Err(e) => {
+                            eprintln!("TT frontier search failed: {e}");
+                            std::process::exit(1);
+                        }
+                    }
+                    return;
+                }
                 let target_fp = gpu_search::scheme_a::scheme_a_target_fingerprint(&target)
                     .unwrap_or_else(|| {
                         eprintln!(
@@ -589,18 +692,38 @@ fn main() {
             }
             #[cfg(all(feature = "gpu", not(feature = "scheme-a")))]
             {
-                let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
-                    eprintln!(
-                        "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
-                    );
-                    std::process::exit(1);
-                });
-                let seeds = gpu_search::default_binary_seeds();
+                let (target_fp, seeds, run_tt) = match base.as_str() {
+                    "eml" => {
+                        let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
+                            eprintln!(
+                                "unknown EML target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                            );
+                            std::process::exit(1);
+                        });
+                        (target_fp, gpu_search::default_binary_seeds(), false)
+                    }
+                    "tt" => {
+                        let target_fp =
+                            gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
+                                eprintln!(
+                                    "unknown TT target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                                );
+                                std::process::exit(1);
+                            });
+                        (target_fp, gpu_search::default_binary_seeds_tt(), true)
+                    }
+                    _ => unreachable!("base validated above"),
+                };
                 let start = std::time::Instant::now();
-                match gpu_search::run_frontier_search(&seeds, Some(target_fp), max_k) {
+                let result = if run_tt {
+                    gpu_search::run_frontier_search_tt(&seeds, Some(target_fp), max_k)
+                } else {
+                    gpu_search::run_frontier_search(&seeds, Some(target_fp), max_k)
+                };
+                match result {
                     Ok(r) => {
                         eprintln!(
-                            "\n=== Frontier search summary (target={target}, max_k={max_k}) ==="
+                            "\n=== Frontier search summary (base={base}, target={target}, max_k={max_k}) ==="
                         );
                         println!("k,new_forms");
                         let mut cum = 0u64;

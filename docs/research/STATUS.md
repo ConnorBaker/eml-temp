@@ -11,7 +11,7 @@ This file is the **source of truth for pending work**. The per-doc
 §Measurement sections contain the detailed acceptance criteria and
 MEASURED blocks; this page indexes across all four.
 
-Updated: 2026-04-23.
+Updated: 2026-04-27.
 
 ---
 
@@ -27,14 +27,14 @@ No open bugs. **Bug 5** (Scheme A serial cross-layer filter) was discovered duri
 
 | Measurement | Blocker | Workaround |
 |-------------|---------|------------|
-| **K=21 pilot** — pins \|R_19\| and \|R_21\| directly; unblocks every K≥19 projection across all four docs | 128 GB RAM (94 GB host OOMed on K=19 in-memory) | Implement "drop-after-last-use" for prior layers in the frontier driver (~100-200 LOC, listed in §3 below) |
-| **K=19 in-memory comparison** with 128-bit vs Scheme A | same | same |
+| **K=21 pilot** — pins \|R_21\| directly; unblocks every K≥21 projection across all four docs | K=21 still exceeds the current host envelope even after the bounded-retention K=19 fix (2026-04-27) | Candidate A streaming path or a larger-RAM host |
 
 ### 2.2 Blocked on implementation (requires new code)
 
 | Measurement | What needs building | Effort | Unlocks |
 |-------------|---------------------|--------|---------|
 | **Candidate A full build** (per-partition disk + per-partition registry merge + arena-build-from-partitions on top of the existing scatter-kernel surface) | Per-partition spill files, per-partition `all_fps_sorted.run` update, and the partitioned arena assembly that composes the scatter kernel output into a `FrontierLevel`. | ~2000 LOC | `radix_partitioning.md` §10 E6 side-by-side at K=17 (wall-clock + LOC) against Candidate-Ext, which is the decision rule for the partitioning design |
+| **K=19 in-memory comparison** with 128-bit vs Scheme A | Port the new bounded-retention path to the Scheme A frontier workspace and add a matching K=19 dump/bench harness. | ~100-200 LOC | Pins whether Scheme A buys meaningful extra headroom or wall-clock at the first billion-form layer |
 
 ### 2.3 Blocked on design decision (would produce a useful number but we haven't chosen the design)
 
@@ -45,12 +45,9 @@ No open bugs. **Bug 5** (Scheme A serial cross-layer filter) was discovered duri
 
 ### 2.4 Quick wins available now (under 1 hour each)
 
-The scatter-kernel full-ncu follow-up landed on 2026-04-23; only
-the rayon-merge micro-benchmark remains pending here.
-
-| Measurement | Effort | Value |
-|-------------|--------|-------|
-| rayon-parallel k-way merge micro-benchmark vs the single-threaded 2 GB/s measured baseline | ~200 LOC Rust | Validates the 10-15 GB/s projected rayon-parallel merge in `streaming_frontier.md` §6.D.1 |
+The scatter-kernel full-ncu follow-up landed on 2026-04-23, and the
+rayon merge micro-benchmark landed on 2026-04-27. No remaining quick
+wins are open right now.
 
 ---
 
@@ -64,10 +61,10 @@ the rayon-merge micro-benchmark remains pending here.
 | §6.B fp_hi top-bit uniformity | **MEASURED PASS** (max/min = 1.012 at K=17) |
 | §6.C u128 rayon sort throughput | **MEASURED** (4.42 GB/s, 3× above the 1.5 GB/s assumption) |
 | §6.D NVMe merge cycle | **MEASURED** (single-threaded merge at 2 GB/s is the bottleneck; disk I/O 9.5-14 GB/s) |
+| §6.D.1 rayon-parallel merge | **MEASURED PASS** (2026-04-27). Chunk-parallel 2×625 MB merge on the 32-thread rayon pool hit **32.13 GB/s median** vs **2.17 GB/s** serial (14.81× speedup). The CPU merge itself is no longer the bottleneck; the end-to-end per-partition cycle becomes disk-bound. |
 | §6.E K=17 Scheme A end-to-end | **MEASURED PASS** (2026-04-22). `scheme_a_set_identity_k17` passes: \|all_fps\|=100,179,482 matches 128-bit baseline exactly, all per-layer sizes match, `total_kept_collisions=0` out of 1,186,429 rechecks fired. |
 | §6.F fp distribution stationarity | **MEASURED PASS** (KL = 1.7×10⁻⁵ nats) |
 | §6.G fp_lo single-channel uniformity | **MEASURED PASS** (max/min = 1.011 at K=17) |
-| §6.D.1 (follow-up) rayon-parallel merge | PENDING — quick win (2.4 above) |
 
 ### `smaller_fingerprints.md`
 
@@ -110,7 +107,7 @@ the rayon-merge micro-benchmark remains pending here.
 The project reaches a major milestone when all of the following are simultaneously true:
 
 1. ~~**Bug 1 fixed** (Scheme A pool-mirror recheck).~~ **DONE 2026-04-22.** The canonical-pool recheck (`CanonPool` in `scheme_a::recheck`) mirrors the EML theory's Sub/Exp/Ln/Add/Mul/Recip rewrites including commutative child canonicalization and i8-range overflow parity, and the K=17 set-identity test passes with 0 kept collisions. The within-layer dedup (bug 2) and cross-layer WitnessLocator scan (bug 4) have been wired in the same landing so the Scheme A path is correct at K ≥ 21 when it becomes tractable. Unblocked §7 Exp 2, §7 Exp 3, and §6.E.
-2. **K=19 pinned** — either through 128 GB RAM upgrade or the drop-prior-layers streaming-driver path (§2.3 in this doc).
+2. ~~**K=19 pinned** — either through 128 GB RAM upgrade or the drop-prior-layers streaming-driver path (§2.3 in this doc).~~ **DONE 2026-04-27.** The bounded-retention 128-bit run on the 94 GB host completed successfully: \|R_19\| = **1,065,066,193**, K=19 layer wall = **62.4 s**, full build wall = **66.96 s**, max RSS = **78.4 GB**.
 3. **radix E6 decided** — either Candidate A (partitioned) or Candidate-Ext (Graefe) is chosen based on the side-by-side K=17 comparison.
 4. **K=21 pilot run** (once K=19 is tractable, K=21 becomes a matter of scaling the chosen design).
 

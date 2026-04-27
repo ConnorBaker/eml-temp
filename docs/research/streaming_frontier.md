@@ -21,9 +21,9 @@ two-layer growth rate, which is the projection this brief
 actually carries forward (ratios: K=15→K=17 = 11.4×; K=13→K=15
 = 11.1×; K=11→K=13 = 10.8×; K=9→K=11 = 10.3×).
 
-| K  | projected \|R_k\| | arena projection | all_fps u128 | all_fps u64 |
-|----|-------------------|------------------|--------------|-------------|
-| 19 | ~9×10⁸            | ~17 GB           | ~15 GB       | ~7.5 GB     |
+| K  | \|R_k\| | arena | all_fps u128 | all_fps u64 |
+|----|---------|-------|--------------|-------------|
+| 19 | **1.065×10⁹ (MEASURED 2026-04-27)** | **20.24 GB** | **18.64 GB** | **9.32 GB** |
 | 21 | ~9×10⁹            | ~190 GB          | ~146 GB      | ~73 GB      |
 | 23 | ~9×10¹⁰           | ~2.1 TB          | ~1.46 TB     | ~731 GB     |
 
@@ -34,7 +34,7 @@ K=19/21/23 are still within ~10% of the measured-plus-10×
 projection, so load-bearing wall-clock estimates shift by only
 a few percent. Specific K=17 storage claims (e.g., "2.7 GB arena"
 / "2.6 GB u128 registry") are retracted in favor of the measured
-1.55 GB / 1.46 GB. Layer sizes at K≥19 remain UNMEASURED.
+1.55 GB / 1.46 GB. K=19 is now measured; K≥21 remain UNMEASURED.
 
 **K=17 per-layer timing breakdown** (from the same dump run,
 mul target, RTX 4090, filter on):
@@ -74,22 +74,25 @@ mul target, RTX 4090, filter on):
    a bounded win, not a transformative one.
 4. **Full K=17 build in 7.73 s** on this host — the simple
    in-memory driver wins at K=17. Streaming is not needed at
-   this scale; it is triggered one layer later, at K=19.
+   this scale; the next real question is whether K=19 still fits
+   on the same host once the retention path is tightened.
 
 **Implications for §3.D K=19 budget.** Projecting 10× per 2-layer
 step from measured K=17 = 7.73 s suggests K=19 in-memory would
-take on the order of ~77 s if it fit. It does not — the in-memory
-K=19 path was attempted on this host and **OOMed** (see §0 "K=19
-in-memory" note below). So the streaming pipeline's §3.D budget
-is not competing against an ~77 s in-memory baseline at K=19; it
-is competing against *infeasibility*.
+take on the order of ~77 s if it fit. A historical full-retention
+attempt on this host **OOMed**; a bounded-retention rerun on
+2026-04-27 then completed in **66.96 s** wall-clock with
+**78.4 GB max RSS**. So the streaming pipeline's §3.D budget is
+now competing against a real in-memory K=19 baseline, not
+against infeasibility.
 
-### K=19 in-memory attempt — retracted (THIS IS THE PRIMARY STREAMING TRIGGER)
+### K=19 in-memory attempts — historical OOM, bounded-retention success
 
 A one-shot `dump_k19_frontier` test on the **94 GB target host**
-OOMed on 2026-04-22. Root cause: the driver's layer-accumulating
-design keeps every prior R_k in memory (to feed the asymmetric
-decomps), so K=19 reaches a peak working set of roughly:
+OOMed on 2026-04-22 under the original full-retention driver.
+That path kept every prior layer fully materialized (arena +
+per-layer `fps`) while also carrying the global `all_fps` merge
+buffers and sort scratch. The rough paper budget was:
 
 - All prior arenas K=1..17 cumulative: ~1.56 GB (measured)
 - K=19 arena projection: ~17 GB
@@ -108,27 +111,29 @@ but measured OOM shows the real peak is higher — likely from:
 - CUDA pinned-host allocations for the JoinOutputs buffers
   doubled during streamed DtoH
 
-**Implication — streaming is triggered at K=19, not K=21.**
-Earlier drafts of this brief framed partitioned streaming as
-"the K=21+ solution" because the naive peak footprint at K=21
-(arena + all_fps + per-launch output) exceeds any plausible host
-RAM. That framing was too conservative for this host: **K=19
-in-memory is already infeasible on 94 GB.** Candidate A must
-land **before** the first K=19 run, not before K=21. Every
-downstream section is re-anchored on this fact.
+On 2026-04-27, the same harness was rerun with a bounded-retention
+workspace: prior layers release their per-layer `fps` vectors once
+the global `all_fps` registry has absorbed them, and levels are
+dropped after their final consumer layer. That run completed
+successfully on the same 94 GB host:
 
-**Alternative host path.** A 128 GB RAM host might permit K=19
-in-memory on the existing driver (measured projected peak
-60-66 GB + the unmeasured allocator overhead), so the
-"upgrade host" option exists in principle, but is less
-attractive than shipping Candidate A because it buys only one
-more layer and still leaves K=21 infeasible. Candidate A is
-the dominant path for this machine class.
+- **|R_19| = 1,065,066,193**
+- **K=19 layer pairs = 1,168,995,736**
+- **K=19 layer wall = 62.41 s**
+- **Whole build wall = 66.96 s**
+- **Max RSS = 78.4 GB**
+- **Total overflow = 0**
 
-**Follow-up.** A bounded K=19 run (e.g. with a coarse downsample
-or by freeing prior layers after their last consumer) would pin
-|R_19| without exceeding the host budget. Not yet implemented —
-this is the appropriate next experiment to pin the K=19 |R_k|.
+**Implication.** Streaming is **not** the immediate unblock for the
+first K=19 measurement on this host anymore; bounded retention is
+enough to pin |R_19| in-memory. Candidate A remains important for
+two separate reasons:
+
+- **K=21 still does not fit** this host's envelope under the current
+  in-memory architecture.
+- **K=19 wall-clock is still expensive** in-memory (~67 s end to
+  end), so a good streaming implementation can still win on time,
+  not just on feasibility.
 
 Kernel output is 4 per-pair buffers emitted by the per-pair
 write in the frontier kernel (see `kernel_frontier_ep.cu`'s
@@ -162,10 +167,11 @@ or a PCIe 4.0 x16 RAID card can reach 20-28 GB/s sequential;
 cold-disk `O_DIRECT` reads on the target host measured at
 7.5–8 GB/s per §6.D).
 
-**Streaming triggers at K=19 on this host** (measured OOM — see
-§0 block above); at K=21 the aggregate peak (witness arena alone
-~190 GB raw, fingerprint registry ~146 GB u128 / 73 GB u64) is
-large by any envelope. Both the per-layer kernel output and the
+**Full-retention K=19 OOMed on this host; bounded-retention K=19
+fits at 78.4 GB max RSS** (see §0 block above). At K=21 the
+aggregate peak (witness arena alone ~190 GB raw, fingerprint
+registry ~146 GB u128 / 73 GB u64) is still large by any envelope.
+Both the per-layer kernel output and the
 fingerprint registry are currently single-allocation peak bursts
 (kernel output is four sibling per-pair buffers — `fp_lo: u64` +
 `fp_hi: u64` + `valid: u8` + `form_class: u8` = 18 B/pair — and
@@ -821,12 +827,13 @@ sustains 7.56 GB/s writes and 7.69 GB/s reads — disk I/O
 is *not* the merge bottleneck on this host. The binding
 bottleneck is **single-threaded merge code at 2.10 GB/s**.
 At 2 GB/s: 64 GB / 2 = **~32 s** serial merge. Under
-rayon-parallel k-way merge across the 32-thread pool the
-projected throughput is ~10-15 GB/s (see §6.D follow-up),
-giving **~4-6 s**.
+the measured rayon chunk-parallel merge path (§6.D.1), the CPU
+merge itself rises to **32.13 GB/s**, but the *full* write-read-
+merge-write cycle is then limited by disk I/O at about **5.0 GB/s
+derived**, giving **~12-13 s** for the 64 GB per-partition cycle.
 
 - Cold-disk `O_DIRECT` + single-threaded merge (as measured): ~32 s.
-- Cold-disk `O_DIRECT` + projected rayon-parallel merge: ~4-6 s.
+- Cold-disk `O_DIRECT` + measured rayon-parallel merge path: ~12-13 s.
 - Cold-cache single-drive NVMe bare metal (if ZFS-ARC cold):
   ~13 s.
 - 4-drive RAID0 bare metal: ~3-4 s.
@@ -836,33 +843,37 @@ storage. §6.D.1 pins the parallel number.
 
 ### 3.D. K=19 per-layer total (streaming pipeline is the comparison case)
 
-Note: single-host in-memory K=19 on the target 94 GB host is
-**infeasible** (OOM measured 2026-04-22 — see §0 retraction).
-The streaming-pipeline numbers below are not compared against
-an in-memory baseline; they describe what Candidate A buys
-on a host where the in-memory path fails outright.
+Note: bounded-retention in-memory K=19 on the target 94 GB host is
+now **measured feasible**: **66.96 s** full-build wall with
+**78.4 GB max RSS** (§0). The streaming-pipeline numbers below are
+therefore compared against a real in-memory baseline, not against
+infeasibility.
 
-| Phase | Single-threaded merge code (measured) | Rayon-parallel merge (projected §6.D.1) |
-|-------|---------------------------------------|------------------------------------------|
+| Phase | Single-threaded merge code (measured) | Rayon-parallel merge (measured §6.D.1 + derived cycle) |
+|-------|---------------------------------------|---------------------------------------------------------|
 | Kernel (frontier join, compute only; ~5×10⁹ pairs at 0.547 ns/pair) | ~3 s | ~3 s |
 | Scatter (VRAM→VRAM) | ~0.2 s | ~0.2 s |
 | D→H transfer (~90-100 GB at 25 GB/s) | ~4 s | ~4 s |
 | Per-partition host sort (u128, measured 4.42 GB/s, §6.C) | ~3.6 s | ~3.6 s |
-| Per-partition disk merge (64 GB I/O, P=256; §6.D / §3.C) | ~32 s | ~4-6 s |
+| Per-partition disk merge (64 GB I/O, P=256; §6.D / §3.C) | ~32 s | ~12-13 s |
 | Dedup-and-merge Rust code overhead | ~2 s | ~2 s |
-| **Total per K=19 layer** | **~44 s** | **~17-19 s** |
+| **Total per K=19 layer** | **~44 s** | **~25-26 s** |
 
 **Bottleneck identification.** Under the current single-threaded
 merge code the disk-merge step is the dominant cost (~72% of
-the layer wall-clock). Under the projected rayon-parallel merge,
-the layer is kernel + D→H + sort + merge balanced, with the
-kernel + D→H still the largest single phases. Sort dropped from
-the dominant ~11 s estimate of the previous draft to ~3.6 s
-(§6.C measurement), so disk merge is the remediation priority.
+the layer wall-clock). Under the measured rayon-parallel merge
+path, the CPU merge itself drops out and the cycle becomes
+single-drive disk-bound at ~12-13 s; kernel + D→H + sort are then
+of the same order. Sort dropped from the dominant ~11 s estimate
+of the previous draft to ~3.6 s (§6.C measurement), so the
+remaining remediation priority is storage / spill structure, not
+merge arithmetic.
 
 **Cumulative frontier up to K=19 (all layers 3..19)** is then
-K=1..17 at 7.73 s measured + K=19 at ~17-44 s depending on
-merge implementation = **~25-52 s total** on the target host.
+K=1..17 at 7.73 s measured + K=19 at ~25-44 s depending on
+merge implementation = **~33-52 s total** for Candidate A on the
+target host, versus **66.96 s measured** for the bounded-retention
+in-memory path.
 
 ### 3.E. K=21 extrapolation
 
@@ -949,34 +960,35 @@ Under **10¹⁰** pairs at K=21:
   **~58 GB zstd -3**, but the fingerprint merge traffic
   tallied here remains 480 GB regardless of compression.
   Merge wall: **single-threaded merge code at 2 GB/s**
-  (measured §6.D) → 240 s; **projected rayon-parallel merge
-  at 10-15 GB/s** → **32-48 s**; 4-drive RAID0 with parallel
-  merge bounded by DRAM-write bandwidth at ~15 GB/s →
-  **~32 s**. The §6.D measurement reframes the bottleneck
-  from "disk I/O" to "single-threaded merge code" — NVMe
-  bandwidth is not the constraint on this host.
+  (measured §6.D) → 240 s. After the 2026-04-27 rayon follow-up,
+  the **CPU merge itself** is known to run at **32.13 GB/s**, but
+  the **full write-read-merge-write cycle** is then disk-bound at
+  **~5.0 GB/s derived**. Applied to the K=21 480 GB fp-I/O budget,
+  that gives **~96 s** on the current single-drive host. A wider
+  storage stack (e.g. RAID0) still helps here because the merge code
+  is no longer the limiter.
 
 **K=21 layer wall-clock under 10¹⁰ pairs (all totals
 UNMEASURED; single-threaded vs rayon-parallel merge split
-comes from §6.D; sort comes from §6.C measurement):**
+comes from §6.D + §6.D.1; sort comes from §6.C measurement):**
 
-| Phase | Single-threaded merge (measured) | Rayon-parallel merge (projected §6.D.1) |
-|-------|----------------------------------|------------------------------------------|
+| Phase | Single-threaded merge (measured) | Rayon-parallel merge (measured §6.D.1 + derived cycle) |
+|-------|----------------------------------|---------------------------------------------------------|
 | Kernel compute (10¹⁰-pair range, 0.547 ns/pair) | 5-17 s | 5-17 s |
 | D→H transfer (180 GB at 25 GB/s) | ~7 s | ~7 s |
 | Per-partition host sort (u128, 160 GB at 4.42 GB/s §6.C) | ~36 s | ~36 s |
-| Per-partition disk merge (480 GB fp I/O, P=256; §6.D) | ~240 s | ~32-48 s |
+| Per-partition disk merge (480 GB fp I/O, P=256; §6.D) | ~240 s | ~96 s |
 | Dedup-and-merge overhead | ~2 s | ~2 s |
-| **Total per K=21 layer** | **~290-302 s** | **~82-110 s** |
+| **Total per K=21 layer** | **~290-302 s** | **~146-158 s** |
 
-**At 10¹⁰ pairs with rayon-parallel merge, K=21 is sort- and
-merge-balanced.** Disk-merge ceiling drops from the earlier
-24-96 s range to 32-48 s under parallel merge; sort lands at
-a measured ~36 s. Even under the 10¹¹-pair upper branch,
-kernel compute scales to ~55-170 s and disk I/O proportionally
-longer, but the target host's sustained 7.5–8 GB/s cold-disk
-`O_DIRECT` read throughput (§6.D) keeps the fp merge tractable
-under parallel merge code. The "1-2 day" and "~4.6 hr kernel"
+**At 10¹⁰ pairs with rayon-parallel merge, K=21 becomes
+disk- and sort-dominated on the current single-drive host.**
+The CPU merge is no longer the limiter, but the full-cycle spill /
+read / rewrite path still pays the single-drive ~5 GB/s derived
+ceiling. Even under the 10¹¹-pair upper branch, kernel compute
+scales to ~55-170 s and disk I/O proportionally longer; the merge
+microbench removes one uncertainty, but it does not erase the
+storage argument for a wider spill path. The "1-2 day" and "~4.6 hr kernel"
 figures in earlier drafts were off by three orders of
 magnitude; these numbers are bottom-up from §6.C / §6.D
 measurements plus the measured 0.547 ns/pair rate.
@@ -1170,9 +1182,11 @@ de-prioritized relative to merge parallelisation.
 
 - **Single-threaded merge code (measured §6.D, the dominant
   risk).** 480 GB K=21 fp merge at 2 GB/s serial = 240 s;
-  rayon-parallel projected 10-15 GB/s = 32-48 s. Remediation:
-  §6.D.1 benchmarks the parallel merge path before it is wired
-  into the Candidate-A pipeline.
+  the measured rayon-parallel merge removes the CPU bottleneck,
+  but the full spill/update cycle is still ~96 s at the derived
+  ~5.0 GB/s end-to-end rate. Remediation: keep the chunk-parallel
+  merge structure when wiring §6.D.1 into the Candidate-A pipeline,
+  and widen the storage path if K=21 becomes the immediate target.
 
 - **Partial-RAID0 / cold-cache degradation.** ZFS-ARC is warm
   only within a layer-build window. Cold-boot scenarios drop
@@ -1799,9 +1813,9 @@ this system:
   misleading for any pipeline that actually needs to *stream*
   through data larger than ARC can hold.
 - **Merge is single-threaded** in this benchmark at ~2 GB/s. A
-  production implementation would use rayon-parallel k-way merge
-  (expected 5-10× on 32 threads for streaming merge, bounded by
-  DRAM write bandwidth at ~8-15 GB/s effective).
+  production implementation should not stay in this mode; the
+  follow-up benchmark below measures a chunk-parallel rayon merge
+  at far higher throughput.
 
 **Verdict.** Single-threaded end-to-end does NOT meet the 3 GB/s
 acceptance target, but the bottleneck is merge code, not NVMe
@@ -1814,21 +1828,38 @@ capacity. Parallelizing the merge phase is the remediation
   cold-disk sustained throughput. The §3.D assumption of ~5 GB/s
   single-drive steady-state is mildly pessimistic; revise K=21
   disk-write budget to ~45–60 s on this hardware.
-- Merge at 2 GB/s single-threaded × 370 GB = 185 s; with
-  rayon-parallel merge at 8-15 GB/s aggregate: ~25-46 s. **Not
-  yet measured in parallel** — see Experiment 6.D.1 below.
+- Merge at 2 GB/s single-threaded × 370 GB = 185 s. The 2026-04-27
+  rayon follow-up below measured **32.13 GB/s** for the CPU merge
+  itself, which means the end-to-end cycle becomes disk-bound long
+  before merge code saturates.
 
-**Follow-up: 6.D.1 — rayon-parallel k-way merge.** A follow-up
-benchmark should split the input streams into chunks and use
-`rayon::par_iter` merge-and-concat to measure the actual parallel
-throughput. Not run yet; the single-threaded 2 GB/s figure is the
-load-bearing constraint for now.
+**Follow-up: 6.D.1 — rayon-parallel merge (MEASURED 2026-04-27).**
+Run via `cargo test --release -p gpu-search --test bench_nvme_merge
+-- --ignored --exact rayon_parallel_merge_throughput --nocapture`.
+This microbench keeps the same two sorted 625 MB `u128` streams as
+§6.D, but replaces the serial merge with a merge-path style
+chunk-partitioned rayon merge across the 32-thread pool.
+
+| Phase | Median throughput | Median wall |
+|-------|-------------------|-------------|
+| Serial merge (reference) | **2.17 GB/s** | 0.604 s |
+| Rayon chunk-parallel merge | **32.13 GB/s** | 0.041 s |
+| **Speedup** | **14.81×** | — |
+
+**Finding.** The CPU merge itself is no longer the bottleneck once
+the work is chunk-parallelized. Using the §6.D cold-disk I/O medians
+(write 7.56 GB/s, read 7.69 GB/s, merged write 8.09 GB/s) together
+with the new 32.13 GB/s merge phase gives a **derived full-cycle
+throughput of ~5.0 GB/s** for the same write-read-merge-write loop.
+That is a large improvement over the measured 2.05 GB/s serial
+cycle, but it means the end-to-end path becomes **disk-bound**, not
+merge-bound.
 
 **Implication for K=21 disk budget.** Raw disk I/O is ~7.5 GB/s
-cold-disk on this hardware. The bottleneck remains the
-single-threaded CPU-side merge at 2 GB/s — that's where
-engineering attention should go (rayon-parallel k-way merge is
-projected 10-15 GB/s, but UNMEASURED).
+cold-disk on this hardware. After the 2026-04-27 follow-up, the
+CPU-side merge is no longer the limiting leg; the remaining work is
+to preserve that chunk-parallel merge structure when it is wired into
+Candidate A's actual per-partition spill/update path.
 
 **Bench location.** `crates/gpu-search/tests/bench_nvme_merge.rs`.
 
@@ -1943,29 +1974,29 @@ See §6.B table above for the full per-K breakdown.
 
 ## 7. Summary table
 
-**In-memory K=19 is OOM on the 94 GB target host (measured, §0).**
-The streaming-pipeline row below is the comparison case, not an
-optimisation over an in-memory baseline. All K=19 and K=21
-wall-clocks below depend on UNMEASURED |R_k| projections
-(K=19 at ~5×10⁹ layer-total pairs, K=21 at ~10¹⁰); K=21
-kernel-compute band also carries pair-count uncertainty.
+**Bounded-retention in-memory K=19 is now measured on the 94 GB
+target host (§0).** The streaming-pipeline rows below are therefore
+compared against a real in-memory K=19 baseline. K=21 numbers still
+depend on UNMEASURED |R_k| projections (K=21 at ~10¹⁰ layer-total
+pairs), and K=21 kernel-compute bands still carry pair-count
+uncertainty.
 
 | Candidate | K=19 wall-clock | K=21 wall-clock (rayon-parallel merge, 10¹⁰-pair estimate) | VRAM peak | Host RAM peak | Disk peak (compressed arena + raw fp) | Collision safety |
 |-----------|-----------------|-----------------------------------------------------------------|-----------|---------------|----------------------------------------|------------------|
-| **In-memory driver (current)** | **OOM on 94 GB host** (§0 retraction) | OOM by construction | — | >94 GB | — | Exact |
-| **A — range-partitioned** | **~17-19 s/layer (rayon-parallel merge) / ~44 s (single-threaded merge, measured §6.D)** | **~82-110 s/layer (rayon-parallel merge, projected §6.D.1); ~290-302 s under single-threaded merge** (sort ~36 s @ 4.42 GB/s §6.C, merge 32-48 s @ projected parallel, kernel 5-17 s; see §3.E) | ~12 GB | ~16 GB (1 partition + pinned pool) | ~58 GB arena zstd-3 + ~160 GB fp u128 (~80 GB u64) | Exact |
+| **In-memory driver (bounded retention)** | **66.96 s measured full build** (`|R_19| = 1,065,066,193`, max RSS **78.4 GB**) | OOM by construction | ~21 GB output burst | **78.4 GB at K=19 measured** | — | Exact |
+| **A — range-partitioned** | **~25-26 s/layer (rayon-parallel merge) / ~44 s (single-threaded merge, measured §6.D)** | **~146-158 s/layer (rayon-parallel merge, derived from §6.D.1); ~290-302 s under single-threaded merge** (sort ~36 s @ 4.42 GB/s §6.C, merge ~96 s at derived 5.0 GB/s cycle, kernel 5-17 s; see §3.E) | ~12 GB | ~16 GB (1 partition + pinned pool) | ~58 GB arena zstd-3 + ~160 GB fp u128 (~80 GB u64) | Exact |
 | B — LSM + Bloom | ~2 min/layer | adds Bloom-FP random-I/O on top of A's disk-merge budget | ~12 GB | ~20 GB (Bloom) | ~58 GB arena + ~160 GB fp | Safe (recheck) |
 | C — cuckoo VRAM prefilter | Stack with A | Stack with A | +2 GB (prefilter) | — | — | Safe iff recheck wired |
 | D — UVM output buffer / K=19 alt. | A's numbers + ~1 s (20-30% overhead on D→H) **OR** K=19 in-memory alternative if §6.A measures UVM random-probe as fast enough (PENDING) | Not sufficient alone at K=21 | 24 GB virtual | 94 GB | ~0 | Exact |
 | E — external sort | ~50-60 s/layer | ~50-80 s RAID0 / ~130-180 s single NVMe (UNMEASURED; see Candidate E) | ~12 GB | ~32 GB | ~58 GB arena + ~200 GB fp | Exact |
 
-**Primary pressure at K=21** is now sort (measured 36 s at
-4.42 GB/s §6.C) balanced with merge (projected 32-48 s rayon-
-parallel per §6.D.1). Disk I/O is healthy at 7.5–8 GB/s cold-
-disk `O_DIRECT` (§6.D) — the 2 GB/s single-threaded merge code
-is the remediation target, not the NVMe. The GPU remains the smallest
-phase (5-17 s at K=21). Arena footprint at zstd -3 shrinks from
-the earlier 105 GB / 2× LZ4 projection to **~58 GB** at K=21
+**Primary pressure at K=21** is now storage plus sort on the
+current single-drive host. The rayon merge microbench removes the
+CPU merge as the bottleneck, but the derived full spill/update
+cycle still lands around **5.0 GB/s**, so the K=21 fp path stays
+disk-heavy even after merge parallelization. The GPU remains the
+smallest phase (5-17 s at K=21). Arena footprint at zstd -3 shrinks
+from the earlier 105 GB / 2× LZ4 projection to **~58 GB** at K=21
 (3.24× measured).
 
 ---
@@ -1973,19 +2004,22 @@ the earlier 105 GB / 2× LZ4 projection to **~58 GB** at K=21
 ## 8. Recommendations
 
 **Primary: Land Candidate A (range-partitioned external merge
-sort) BEFORE THE FIRST K=19 RUN.** K=19 in-memory is OOM on
-the target 94 GB host (§0 measured); streaming is the trigger
-for K=19, not K=21. Composed with Scheme A from
+sort) BEFORE THE FIRST K=21 RUN.** Bounded-retention K=19 now fits on
+the target 94 GB host (§0 measured); streaming is no longer the
+first-measurement trigger at K=19, but it remains the likely
+wall-clock winner there and the feasibility path for K=21.
+Composed with Scheme A from
 `smaller_fingerprints.md` and the partition-aligned witness
 storage from `witness_arena_streaming.md`.
 
 Reasons:
 
-1. **K=19 in-memory is infeasible on the target host (measured
-   §0).** Streaming is not an optimisation over an existing
-   working path at K=19 — it is the only path. Every K=21
-   argument below follows once the K=19 infeasibility result
-   is accepted.
+1. **K=19 now has a measured in-memory baseline, and K=21 does
+   not.** The bounded-retention K=19 run completed in 66.96 s
+   at 78.4 GB RSS (§0), which is useful as a baseline and for
+   pinning |R_19|. K=21 remains outside the current host envelope,
+   so Candidate A is still the path that carries the design past
+   the first billion-form layer.
 
 2. **Exact semantics.** No new FP path; Scheme A's recheck is
    conditional and deterministic. Partition split points
@@ -2006,9 +2040,11 @@ Reasons:
    carried. Sort drops from the dominant phase at K=19/21
    to a balanced one; dedup cost now localizes to disk merge.
 
-5. **Merge code, not NVMe, is the K≥19 remediation target
-   (measured §6.D).** Cold-disk `O_DIRECT` reads sustain
-   7.5–8 GB/s; single-threaded merge code runs at 2 GB/s.
+5. **Parallel merge is validated; the remaining K≥19 pressure is
+   storage structure, not merge arithmetic.** Cold-disk `O_DIRECT`
+   reads sustain 7.5–8 GB/s; serial merge runs at 2.17 GB/s, but
+   the chunk-parallel rayon merge now measures 32.13 GB/s (§6.D.1),
+   shifting the end-to-end cycle back to the disk path.
    Rayon-parallel merge is projected at 10-15 GB/s. K=19
    layer wall-clock drops from ~44 s (single-threaded merge)
    to ~17 s (parallel merge).

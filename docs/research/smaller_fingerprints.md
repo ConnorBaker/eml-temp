@@ -92,19 +92,14 @@ File references throughout:
   data sorted at 4.10 GB/s vs u128 at 4.42 GB/s — half the bytes) is
   the load-bearing benefit. See §2A's measured-K=17 subsection and
   §4's primary recommendation.
-- K=19 in-memory attempt **OOMed on 94 GB host** (2026-04-22; see
-  `streaming_frontier.md` §0 "K=19 in-memory attempt — retracted").
-  Scheme A's per-layer `fps` halving (8 GB u64 vs 16 GB u128
-  summed across retained K=19 layers) saves ~8 GB on the peak
-  working set; global `all_fps` itself is unchanged under Scheme
-  A because the 8 B locator consumes the 8 B fp saving (see
-  §2A storage table). Whether this ~8 GB closes the measured gap
-  depends on whether the OOM excess came from per-layer fps vs
-  from allocator/pinned-buffer effects (Scheme A does not touch
-  the latter). Combined with dropping R_k arenas after their
-  last decomp-consumer during the K=19 build, Scheme A *may*
-  enable K=19 in-memory on this host — a **contingent
-  fallback**, not a guarantee. See §4 rationale 4.
+- K=19 bounded-retention in-memory run **now succeeds on the 94 GB
+  host** (`streaming_frontier.md` §0): `|R_19| = 1,065,066,193`,
+  full-build wall = 66.96 s, max RSS = 78.4 GB. Scheme A's
+  per-layer `fps` halving still matters, because the cumulative
+  u128 `all_fps` is now measured at 18.64 GB and would drop to
+  ~9.3 GB under u64 + locator. The open question is no longer
+  bare K=19 feasibility for 128-bit; it is whether Scheme A buys
+  enough extra headroom or wall-clock to matter before Candidate A.
 - Node layout: `Node { uint8_t _disc, _c1, _c2, _pad }` (4 B per pool
   slot), `POOL_SIZE = 128` → ~512 B raw pool per form.
 
@@ -1017,8 +1012,8 @@ done.
 Assumed |R_K|:
 - K=17 → 9.14×10⁷ forms (measured; see §0 and
   `streaming_frontier.md` §0).
-- K=19 → 10⁹ forms (UNMEASURED; K=19 in-memory OOMed on 94 GB
-  host).
+- K=19 → **1.065×10⁹ forms (measured; bounded-retention run on 94 GB
+  host)**.
 - K=21 → 10¹⁰ forms (UNMEASURED).
 
 Per-layer `arena` storage is scheme-agnostic (stride = k) and **not**
@@ -1151,29 +1146,15 @@ Rationale (ordered by load-bearing contribution at K=17-21):
 3. **Halves binary-search constant-factor cost**: u64 compare is one
    `cmpq` vs two for u128 (`launch_frontier.rs` module doc on the
    binary-search constant factor). Compounds with rationale 1.
-4. **K=19 in-memory fallback path (contingent).** A K=19 in-memory
-   run OOMed on the 94 GB target host (`streaming_frontier.md`
-   §0). The nominal peak projection was 60-66 GB, within budget;
-   the measured OOM was higher due to allocator overhead,
-   pinned-buffer doubling, and post-sort materialization peaks
-   (§0 bullet list). Scheme A's per-layer `fps` halving saves
-   ~8 GB on the K=19 peak working set (summed across retained
-   layers; the global `all_fps` stays at 16 B/form because the
-   8 B locator consumes the fp saving). Whether this ~8 GB
-   suffices to close the measured OOM gap on this specific host
-   is **contingent**: it depends on how much of the measured
-   peak excess came from the per-layer `fps` allocations vs
-   from the other contributors (which Scheme A does not touch).
-   If the gap is dominated by allocator/pinned-buffer effects,
-   Scheme A alone won't help. Additional driver-level changes
-   — dropping each R_k arena immediately after its last
-   decomp-consumer finishes during the K=19 build (e.g.,
-   dropping R_1 after the (1, 17) decomp completes) — are
-   orthogonal headroom. Together they may make K=19 in-memory
-   tractable, deferring the need for Candidate A streaming
-   before K=19. This is a **possible** fallback, not a guarantee;
-   the landing path should include a K=19 in-memory run under
-   Scheme A as an empirical test.
+4. **K=19 Scheme A comparison is still contingent, but on a stronger
+   footing.** The 128-bit bounded-retention run now succeeds on the
+   94 GB target host (`streaming_frontier.md` §0), so Scheme A is no
+   longer trying to rescue an otherwise impossible K=19 baseline.
+   Its remaining K=19 value proposition is (a) extra RAM headroom
+   from halving the cumulative fp footprint and (b) potential dedup
+   wall-clock savings. That still needs an empirical K=19 Scheme A
+   run; the current document no longer treats it as a pure
+   feasibility gamble.
 5. **Kernel local memory reduction ~37%** — upside pending
    Experiment 3. `Fp128 h[POOL_SIZE]` drops from 2 KiB to 1 KiB
    per thread. Total per-thread local (pool ~512 B + hash
@@ -2504,22 +2485,16 @@ The load-bearing corrections from earlier drafts:
    indistinguishable from dual-channel at the top 8 bits; no
    XOR-fold or Fibonacci mixing is needed for Scheme A's
    partition key.
-8. **K=19 in-memory fallback via Scheme A + drop-prior-layers
-   is contingent, not guaranteed.** K=19 OOMed on the 94 GB
-   target host (`streaming_frontier.md` §0); the nominal peak
-   projection (60-66 GB) was within budget — the measured
-   excess came from allocator overhead, pinned-buffer doubling,
-   and post-sort materialization. Scheme A saves ~8 GB on the
-   K=19 peak working set (per-layer `fps` retention halved;
-   global `all_fps` unchanged because the 8 B locator consumes
-   the fp saving). Whether this ~8 GB closes the measured gap
-   depends on how much of the peak came from per-layer fps vs
-   the allocator/pinned-buffer contributors Scheme A does not
-   touch. Combined with dropping R_k arenas after their last
-   decomp-consumer during the K=19 build, this *may* enable
-   K=19 in-memory. An empirical K=19 run under Scheme A is the
-   right test; the fallback is not guaranteed from the numbers
-   alone (see §4 rationale 4).
+8. **K=19 in-memory fallback via Scheme A + bounded retention is
+   now plausible, but still unmeasured.** The 2026-04-27
+   bounded-retention 128-bit run completed on the 94 GB host at
+   **78.4 GB max RSS** with `|R_19| = 1,065,066,193`
+   (`streaming_frontier.md` §0). Scheme A would still save about
+   half of the cumulative fp footprint (18.64 GB u128 →
+   ~9.3 GB u64), so there is now a clearer headroom story than
+   there was under the old OOM-only evidence. The remaining open
+   question is wall-clock and actual peak under the Scheme A
+   workspace, not bare feasibility.
 9. **The integration sketch uses `BasisTraits<Tag>::visit_expr`
    for dispatch-frame shape, but accesses children via raw node
    accessors.** The visitor's `Id` argument is consulted only

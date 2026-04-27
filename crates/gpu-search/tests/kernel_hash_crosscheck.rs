@@ -220,3 +220,35 @@ fn tt_pilot_hashes_ternary_basis_at_k4() {
         "TT T(Var0, Var0, Var0) should canonicalize to Rat(1) and hash with TT Rat disc"
     );
 }
+
+#[test]
+fn tt_frontier_builds_ternary_k4_layer() {
+    match probe_gpu() {
+        GpuState::Absent => {
+            eprintln!("tt_frontier_builds_ternary_k4_layer: no GPU detected — skipping.");
+            return;
+        }
+        GpuState::BrokenWith(e) => {
+            panic!(
+                "tt_frontier_builds_ternary_k4_layer: GPU present but CUDA context failed \
+                 to initialize: {e}"
+            );
+        }
+        GpuState::Working => {}
+    }
+
+    let seeds = gpu_search::default_binary_seeds_tt();
+    let result =
+        gpu_search::run_frontier_search_tt(&seeds, None, 4).expect("TT frontier K=4 should run");
+    assert_eq!(result.per_level_sizes[0], (1, 4));
+    let level4 = result.index.level(4).expect("R_4");
+    assert_eq!(level4.stride, 4);
+    assert!(!level4.fps.is_empty(), "TT R_4 should retain some forms");
+    for w in level4.arena.chunks_exact(4) {
+        assert_eq!(w[3], gpu_search::launch_frontier::OP_TT_WITNESS);
+        assert!(
+            w[..3].iter().all(|&b| matches!(b, 0 | 1 | 2 | 4)),
+            "TT binary frontier seeds should use leaf bytes 0,1,2,4, got {w:?}"
+        );
+    }
+}

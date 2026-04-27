@@ -1,12 +1,13 @@
 //! Exact-symbolic equivalence audit using egglog saturation.
 //!
 //! Takes a FrontierLevel — the GPU kernel's canonical forms at size
-//! k, one per fingerprint — and asks egglog, loaded with the full
-//! rewrite theory (`bases/reduce_common.egg`,
-//! `bases/reduce_herbie_safe.egg`, `bases/eml/rules.egg`), to
-//! canonicalize each one. Two witnesses that reduce to the same
-//! egglog extraction are provably equal under the rule set used;
-//! pairs the audit leaves separate *may* still be mathematically
+//! k, one per fingerprint — and asks egglog, loaded with a
+//! basis-specific oracle, to canonicalize each one. The GPU audit path
+//! uses generated kernel-rule files (`bases/eml/kernel_rules.egg` or
+//! `bases/tt/rules.egg`) and serializes witnesses into the same
+//! canonical vocabulary those files declare. Two witnesses that reduce
+//! to the same egglog extraction are provably equal under the rule set
+//! used; pairs the audit leaves separate *may* still be mathematically
 //! equal but beyond egglog's reach (see caveats below).
 //!
 //! **No floating-point reasoning.** Everything is exact symbolic
@@ -29,9 +30,12 @@
 //!    Phase 2: 10, Phase 3: 3). Multi-step identity cascades
 //!    requiring more iterations don't close.
 //!
-//! 3. **Herbie rule set isn't mathematical completeness.** It's
-//!    ~130 rules empirically derived for a specific FP rewriting
-//!    setting. Some valid EML identities may not be encoded.
+//! 3. **The oracle rule set isn't mathematical completeness.** The
+//!    generated kernel files intentionally mirror the current GPU
+//!    theories. Some valid identities may not be encoded, and rules
+//!    classified `kernel-approximate` are useful audit hints rather
+//!    than proof that the runtime's ordered first-match pass would
+//!    reach the same merge.
 //!
 //! The `reduce` primitive the audit uses is validated by the
 //! negative- and positive-control tests at the bottom of this
@@ -57,10 +61,12 @@ use std::path::PathBuf;
 
 use expr_dag::Eml;
 use expr_dag::cost::CostModel;
-use expr_dag::egglog_runner::{assemble_preamble, reduce};
+#[cfg(test)]
+use expr_dag::egglog_runner::reduce;
+use expr_dag::egglog_runner::{assemble_preamble, reduce_kernel};
 use rayon::prelude::*;
 
-use crate::launch_frontier::{FrontierIndex, FrontierLevel, OP_EML_WITNESS};
+use crate::launch_frontier::{FrontierIndex, FrontierLevel, OP_BASIS_WITNESS, OP_EML_WITNESS};
 
 /// Default safety threshold in [`AuditConfig::max_forms`]. Layers
 /// with more than this many forms are rejected unless the caller
@@ -174,9 +180,13 @@ impl LayerAudit {
     }
 }
 
-/// Build the egglog preamble for the EML base with the standard rule
-/// files. Reads `bases/reduce_common.egg`, `bases/reduce_herbie_safe.egg`,
-/// and `bases/eml/rules.egg` from the workspace root.
+/// Build the legacy EML/Herbie preamble.
+///
+/// This is still used by the older `expr-dag` reduce/generate path and by
+/// its positive/negative oracle tests. The GPU equiv-audit path uses
+/// [`build_eml_kernel_preamble`] instead, because the generated kernel
+/// rules use `Rat BigRat`, `Var0`, and `Ln`, not the legacy `One`,
+/// `(Var i64)`, `Log`, and `EML` vocabulary.
 pub fn build_eml_preamble() -> Result<String, String> {
     let ws = workspace_root()?;
     let eml = Eml;
@@ -197,6 +207,37 @@ pub fn build_eml_preamble() -> Result<String, String> {
     Ok(assemble_preamble(&eml, &cost_model, &rule_files))
 }
 
+/// Build the generated kernel-rule preamble for EML.
+///
+/// `bases/eml/kernel_rules.egg` is generated from `EmlTheory` through the
+/// same renderer used for TT. It deliberately has no `EML` constructor:
+/// EML is a search-basis operator, while the kernel canonical form is
+/// `Sub(Exp(left), Ln(right))`.
+pub fn build_eml_kernel_preamble() -> Result<String, String> {
+    let ws = workspace_root()?;
+    let path = ws.join("bases/eml/kernel_rules.egg");
+    if !path.exists() {
+        return Err(format!("rule file not found: {}", path.display()));
+    }
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Build the generated kernel-rule preamble for TT.
+///
+/// `bases/tt/rules.egg` is a complete generated egglog program: datatype,
+/// analysis relations, kernel rulesets, and rendered TT theory rules. It is
+/// intentionally not loaded through [`assemble_preamble`], whose legacy
+/// datatype uses `One` / `Var i64` / `Log` rather than the kernel vocabulary
+/// (`Rat BigRat` / `Var0` / `Ln`).
+pub fn build_tt_preamble() -> Result<String, String> {
+    let ws = workspace_root()?;
+    let path = ws.join("bases/tt/rules.egg");
+    if !path.exists() {
+        return Err(format!("rule file not found: {}", path.display()));
+    }
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 fn workspace_root() -> Result<PathBuf, String> {
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     here.parent()
@@ -205,27 +246,168 @@ fn workspace_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "CARGO_MANIFEST_DIR has no grandparent".to_string())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WitnessSyntax {
+    Eml,
+    Tt,
+}
+
+impl WitnessSyntax {
+    fn op_name(self) -> &'static str {
+        match self {
+            WitnessSyntax::Eml => "EML",
+            WitnessSyntax::Tt => "T",
+        }
+    }
+
+    fn arity(self) -> usize {
+        match self {
+            WitnessSyntax::Eml => 2,
+            WitnessSyntax::Tt => 3,
+        }
+    }
+
+    fn leaf_to_sexp(self, leaf: u8) -> &'static str {
+        match (self, leaf) {
+            (_, 0) => "(One)",
+            (_, 1) => "(Var 0)",
+            (_, 2) => "(Var 1)",
+            (WitnessSyntax::Eml, 3) => "(NegInf)",
+            (WitnessSyntax::Tt, 3) => "(Var 2)",
+            (WitnessSyntax::Tt, 4) => "(NegInf)",
+            _ => "(?)",
+        }
+    }
+
+    fn var_to_leaf(self, idx: u32) -> Option<u8> {
+        match (self, idx) {
+            (_, 0) => Some(1),
+            (_, 1) => Some(2),
+            (WitnessSyntax::Tt, 2) => Some(3),
+            _ => None,
+        }
+    }
+
+    fn neginf_leaf(self) -> u8 {
+        match self {
+            WitnessSyntax::Eml => 3,
+            WitnessSyntax::Tt => 4,
+        }
+    }
+}
+
 /// Convert a witness bytecode to an egglog-ready S-expression.
 ///
-/// Bytecode alphabet: 0=One, 1=Var0, 2=Var1, 3=NegInf, 255=OP_EML.
-///
-/// Round-trippability: tested in `tests::witness_to_sexp_roundtrip`.
+/// EML bytecode alphabet: 0=One, 1=Var0, 2=Var1, 3=NegInf,
+/// 255=OP_EML. Round-trippability is tested in
+/// `tests::witness_to_sexp_roundtrip`.
 pub fn witness_to_sexp(w: &[u8]) -> String {
+    witness_to_sexp_for_syntax(w, WitnessSyntax::Eml)
+}
+
+/// Convert a TT witness bytecode to an S-expression using TT's leaf
+/// alphabet: 0=One, 1=Var0, 2=Var1, 3=Var2, 4=NegInf, 255=OP_T.
+pub fn tt_witness_to_sexp(w: &[u8]) -> String {
+    witness_to_sexp_for_syntax(w, WitnessSyntax::Tt)
+}
+
+fn kernel_rat_literal(n: i64, d: i64) -> String {
+    format!("(Rat (bigrat (bigint {n}) (bigint {d})))")
+}
+
+fn eml_leaf_to_kernel_sexp(leaf: u8) -> String {
+    match leaf {
+        0 => kernel_rat_literal(1, 1),
+        1 => "(Var0)".to_string(),
+        2 => "(Var1)".to_string(),
+        3 => "(NegInf)".to_string(),
+        _ => "(?)".to_string(),
+    }
+}
+
+/// Convert an EML witness bytecode into the generated kernel egglog
+/// vocabulary used by `bases/eml/kernel_rules.egg`.
+///
+/// Unlike [`witness_to_sexp`], this does not emit an `(EML ...)`
+/// constructor. The CUDA EML search basis combines children as
+/// `eml(x,y) = exp(x) - ln(y)`, so the audit expands each witness into
+/// `(Sub (Exp x) (Ln y))` before saturation.
+pub fn eml_witness_to_kernel_sexp(w: &[u8]) -> String {
     let mut stack: Vec<String> = Vec::with_capacity(16);
     for &op in w {
-        if op == OP_EML_WITNESS {
-            let right = stack.pop().unwrap_or_else(|| "(?)".to_string());
-            let left = stack.pop().unwrap_or_else(|| "(?)".to_string());
-            stack.push(format!("(EML {left} {right})"));
+        if op == OP_BASIS_WITNESS {
+            if stack.len() < WitnessSyntax::Eml.arity() {
+                stack.push("(?)".to_string());
+                continue;
+            }
+            let right = stack.pop().unwrap();
+            let left = stack.pop().unwrap();
+            stack.push(format!("(Sub (Exp {left}) (Ln {right}))"));
         } else {
-            let s = match op {
-                0 => "(One)",
-                1 => "(Var 0)",
-                2 => "(Var 1)",
-                3 => "(NegInf)",
-                _ => "(?)",
+            stack.push(eml_leaf_to_kernel_sexp(op));
+        }
+    }
+    stack.pop().unwrap_or_else(|| "(?)".to_string())
+}
+
+/// Convert a TT witness bytecode into the generated kernel egglog
+/// vocabulary used by `bases/tt/rules.egg`.
+///
+/// Unlike [`tt_witness_to_sexp`], this does not emit a `(T ...)`
+/// constructor. The TT CUDA theory rewrites the canonical expansion of
+/// `T(a,b,c) = exp(a) * ln(c) * recip(ln(a)) * recip(exp(b))`, so the
+/// audit expands each witness into that algebra before saturation.
+pub fn tt_witness_to_kernel_sexp(w: &[u8]) -> String {
+    let mut stack: Vec<String> = Vec::with_capacity(16);
+    for &op in w {
+        if op == OP_BASIS_WITNESS {
+            if stack.len() < WitnessSyntax::Tt.arity() {
+                stack.push("(?)".to_string());
+                continue;
+            }
+            let c = stack.pop().unwrap();
+            let b = stack.pop().unwrap();
+            let a = stack.pop().unwrap();
+            let out = format!(
+                "(Mul (Mul (Exp {a}) (Recip (Exp {b}))) \
+                 (Mul (Ln {c}) (Recip (Ln {a_clone}))))",
+                a_clone = a.clone()
+            );
+            stack.push(out);
+        } else {
+            let leaf = match op {
+                0 => kernel_rat_literal(1, 1),
+                1 => "(Var0)".to_string(),
+                2 => "(Var1)".to_string(),
+                3 => "(Var2)".to_string(),
+                4 => "(NegInf)".to_string(),
+                _ => "(?)".to_string(),
             };
-            stack.push(s.to_string());
+            stack.push(leaf);
+        }
+    }
+    stack.pop().unwrap_or_else(|| "(?)".to_string())
+}
+
+pub fn witness_to_sexp_for_syntax(w: &[u8], syntax: WitnessSyntax) -> String {
+    let mut stack: Vec<String> = Vec::with_capacity(16);
+    for &op in w {
+        if op == OP_BASIS_WITNESS {
+            if stack.len() < syntax.arity() {
+                stack.push("(?)".to_string());
+                continue;
+            }
+            let start = stack.len() - syntax.arity();
+            let mut children = stack.split_off(start);
+            let mut sexp = format!("({}", syntax.op_name());
+            for child in children.drain(..) {
+                sexp.push(' ');
+                sexp.push_str(&child);
+            }
+            sexp.push(')');
+            stack.push(sexp);
+        } else {
+            stack.push(syntax.leaf_to_sexp(op).to_string());
         }
     }
     stack.pop().unwrap_or_else(|| "(?)".to_string())
@@ -238,6 +420,14 @@ pub fn witness_to_sexp(w: &[u8]) -> String {
 /// lossless and by callers that want to verify externally-supplied
 /// s-exprs map back to a valid witness stream.
 pub fn sexp_to_witness(sexp: &str) -> Option<Vec<u8>> {
+    sexp_to_witness_for_syntax(sexp, WitnessSyntax::Eml)
+}
+
+pub fn tt_sexp_to_witness(sexp: &str) -> Option<Vec<u8>> {
+    sexp_to_witness_for_syntax(sexp, WitnessSyntax::Tt)
+}
+
+pub fn sexp_to_witness_for_syntax(sexp: &str, syntax: WitnessSyntax) -> Option<Vec<u8>> {
     // Tokenize on whitespace and parentheses.
     let mut tokens: Vec<&str> = Vec::new();
     let bytes = sexp.as_bytes();
@@ -263,7 +453,7 @@ pub fn sexp_to_witness(sexp: &str) -> Option<Vec<u8>> {
         }
     }
 
-    fn parse(tokens: &[&str], pos: &mut usize) -> Option<Vec<u8>> {
+    fn parse(tokens: &[&str], pos: &mut usize, syntax: WitnessSyntax) -> Option<Vec<u8>> {
         if *pos >= tokens.len() || tokens[*pos] != "(" {
             return None;
         }
@@ -285,22 +475,18 @@ pub fn sexp_to_witness(sexp: &str) -> Option<Vec<u8>> {
                     return None;
                 }
                 *pos += 1;
-                match idx {
-                    0 => Some(vec![1]),
-                    1 => Some(vec![2]),
-                    _ => None,
-                }
+                syntax.var_to_leaf(idx).map(|leaf| vec![leaf])
             }
             "NegInf" => {
                 if tokens.get(*pos)? != &")" {
                     return None;
                 }
                 *pos += 1;
-                Some(vec![3])
+                Some(vec![syntax.neginf_leaf()])
             }
-            "EML" => {
-                let left = parse(tokens, pos)?;
-                let right = parse(tokens, pos)?;
+            "EML" if syntax == WitnessSyntax::Eml => {
+                let left = parse(tokens, pos, syntax)?;
+                let right = parse(tokens, pos, syntax)?;
                 if tokens.get(*pos)? != &")" {
                     return None;
                 }
@@ -310,12 +496,26 @@ pub fn sexp_to_witness(sexp: &str) -> Option<Vec<u8>> {
                 out.push(OP_EML_WITNESS);
                 Some(out)
             }
+            "T" if syntax == WitnessSyntax::Tt => {
+                let a = parse(tokens, pos, syntax)?;
+                let b = parse(tokens, pos, syntax)?;
+                let c = parse(tokens, pos, syntax)?;
+                if tokens.get(*pos)? != &")" {
+                    return None;
+                }
+                *pos += 1;
+                let mut out = a;
+                out.extend_from_slice(&b);
+                out.extend_from_slice(&c);
+                out.push(OP_BASIS_WITNESS);
+                Some(out)
+            }
             _ => None,
         }
     }
 
     let mut pos = 0;
-    let out = parse(&tokens, &mut pos)?;
+    let out = parse(&tokens, &mut pos, syntax)?;
     if pos != tokens.len() {
         return None;
     }
@@ -326,8 +526,14 @@ pub fn sexp_to_witness(sexp: &str) -> Option<Vec<u8>> {
 /// Rebuilds the preamble each call; when auditing multiple layers
 /// use [`audit_layer_with`] to share a pre-built preamble.
 pub fn audit_layer(k: u32, level: &FrontierLevel) -> Result<LayerAudit, String> {
-    let preamble = build_eml_preamble()?;
+    let preamble = build_eml_kernel_preamble()?;
     audit_layer_with(k, level, &preamble, &AuditConfig::default())
+}
+
+/// Run the TT kernel-rule audit on a single layer with default configuration.
+pub fn audit_layer_tt(k: u32, level: &FrontierLevel) -> Result<LayerAudit, String> {
+    let preamble = build_tt_preamble()?;
+    audit_layer_with_tt(k, level, &preamble, &AuditConfig::default())
 }
 
 /// Audit a layer with an explicit config and pre-built preamble.
@@ -339,6 +545,41 @@ pub fn audit_layer_with(
     level: &FrontierLevel,
     preamble: &str,
     config: &AuditConfig,
+) -> Result<LayerAudit, String> {
+    audit_layer_with_mapper(
+        k,
+        level,
+        preamble,
+        config,
+        eml_witness_to_kernel_sexp,
+        |preamble, sexp| reduce_kernel(preamble, sexp, true),
+    )
+}
+
+/// Audit a TT layer using the generated kernel egglog rule file.
+pub fn audit_layer_with_tt(
+    k: u32,
+    level: &FrontierLevel,
+    preamble: &str,
+    config: &AuditConfig,
+) -> Result<LayerAudit, String> {
+    audit_layer_with_mapper(
+        k,
+        level,
+        preamble,
+        config,
+        tt_witness_to_kernel_sexp,
+        |preamble, sexp| reduce_kernel(preamble, sexp, true),
+    )
+}
+
+fn audit_layer_with_mapper(
+    k: u32,
+    level: &FrontierLevel,
+    preamble: &str,
+    config: &AuditConfig,
+    to_sexp: impl Fn(&[u8]) -> String + Sync,
+    reducer: impl Fn(&str, &str) -> Result<String, String> + Sync,
 ) -> Result<LayerAudit, String> {
     let num_forms = level.num_forms() as u32;
     if num_forms > config.max_forms {
@@ -356,7 +597,7 @@ pub fn audit_layer_with(
     let sexps: Vec<String> = (0..level.num_forms())
         .map(|i| {
             let w = &level.arena[i * stride..(i + 1) * stride];
-            witness_to_sexp(w)
+            to_sexp(w)
         })
         .collect();
 
@@ -371,7 +612,7 @@ pub fn audit_layer_with(
         sexps
             .par_iter()
             .enumerate()
-            .map(|(i, sexp)| (i, reduce(preamble, sexp)))
+            .map(|(i, sexp)| (i, reducer(preamble, sexp)))
             .collect()
     });
 
@@ -440,7 +681,24 @@ pub struct FullAudit {
 }
 
 pub fn audit_all_layers(index: &FrontierIndex, config: &AuditConfig) -> Result<FullAudit, String> {
-    let preamble = build_eml_preamble()?;
+    let preamble = build_eml_kernel_preamble()?;
+    audit_all_layers_with(index, config, &preamble, audit_layer_with)
+}
+
+pub fn audit_all_layers_tt(
+    index: &FrontierIndex,
+    config: &AuditConfig,
+) -> Result<FullAudit, String> {
+    let preamble = build_tt_preamble()?;
+    audit_all_layers_with(index, config, &preamble, audit_layer_with_tt)
+}
+
+fn audit_all_layers_with(
+    index: &FrontierIndex,
+    config: &AuditConfig,
+    preamble: &str,
+    audit_one: fn(u32, &FrontierLevel, &str, &AuditConfig) -> Result<LayerAudit, String>,
+) -> Result<FullAudit, String> {
     let mut layers: Vec<LayerAudit> = Vec::new();
     let mut skipped_large: Vec<(u32, u32)> = Vec::new();
     let mut ks: Vec<u32> = index.levels.keys().copied().collect();
@@ -452,7 +710,7 @@ pub fn audit_all_layers(index: &FrontierIndex, config: &AuditConfig) -> Result<F
             skipped_large.push((k, n));
             continue;
         }
-        layers.push(audit_layer_with(k, level, &preamble, config)?);
+        layers.push(audit_one(k, level, preamble, config)?);
     }
     layers.sort_by_key(|a| a.k);
     Ok(FullAudit {
@@ -517,6 +775,29 @@ mod tests {
         let sexp = witness_to_sexp(&w);
         let w2 = sexp_to_witness(&sexp).unwrap();
         assert_eq!(w, w2);
+    }
+
+    #[test]
+    fn tt_witness_to_sexp_uses_tt_leaf_alphabet_and_arity() {
+        let w = vec![1, 2, 4, OP_BASIS_WITNESS];
+        let sexp = tt_witness_to_sexp(&w);
+        assert_eq!(sexp, "(T (Var 0) (Var 1) (NegInf))");
+        assert_eq!(tt_sexp_to_witness(&sexp).unwrap(), w);
+
+        assert_eq!(tt_witness_to_sexp(&[3]), "(Var 2)");
+        assert_eq!(tt_sexp_to_witness("(Var 2)").unwrap(), vec![3]);
+        assert_eq!(tt_sexp_to_witness("(NegInf)").unwrap(), vec![4]);
+        assert!(sexp_to_witness("(Var 2)").is_none());
+    }
+
+    #[test]
+    fn eml_witness_to_kernel_sexp_expands_search_operator() {
+        let w = vec![1, 2, OP_EML_WITNESS];
+        let sexp = eml_witness_to_kernel_sexp(&w);
+        assert_eq!(sexp, "(Sub (Exp (Var0)) (Ln (Var1)))");
+        assert!(!sexp.contains("(EML "));
+        assert!(!sexp.contains("(One)"));
+        assert!(!sexp.contains("(Var 0)"));
     }
 
     /// Verify the `reduce` primitive the audit relies on DOES

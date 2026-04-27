@@ -13,13 +13,13 @@
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
 //! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search` / `kernel_tt` | `search_kernel_rewrite_{unary,binary}_batched`, `search_kernel_tt_{unary,binary}_batched` |
 //! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot` / `kernel_tt_pilot` | `pilot_fingerprint_kernel_{unary,binary}_batched`, `pilot_fingerprint_kernel_tt_{unary,binary}_batched` |
-//! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` | `frontier_join_kernel_binary`                                          |
+//! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` / `kernel_tt_frontier` | `frontier_join_kernel_binary`, `frontier_join_kernel_tt_ternary`       |
 //! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
 //!
 //! Search and pilot both enumerate `shape_count × |leaves|^n` trees from
 //! Catalan/Fuss-Catalan-unranked bytecode (`bytecode.rs`); frontier enumerates
-//! pair-joins between already-discovered forms; scatter benchmarks
+//! joins between already-discovered forms; scatter benchmarks
 //! radix partitioning for frontier output; audit post-processes frontier
 //! layers on the host.
 //!
@@ -31,7 +31,7 @@
 //! inflate search's register pressure, (b) scatter experiments don't
 //! pull in the rewrite runtime, and (c) each runtime mode loads only
 //! the CUBIN image it needs. The default CUDA build emits EML search,
-//! TT search, EML pilot, TT pilot, frontier, and scatter PTX for inspection plus
+//! TT search, EML pilot, TT pilot, EML frontier, TT frontier, and scatter PTX for inspection plus
 //! exact-arch CUBIN for runtime; `--features scheme-a` adds the 64-bit
 //! frontier variant. See `build.rs` for the compile mapping.
 //!
@@ -55,7 +55,8 @@
 //! ├── kernel_tt.cu                   — TT search entry points (nvcc TU)
 //! ├── kernel_pilot.cu                — EML pilot entry points (nvcc TU)
 //! ├── kernel_tt_pilot.cu             — TT pilot entry points (nvcc TU)
-//! ├── kernel_frontier_ep.cu          — frontier entry point (nvcc TU)
+//! ├── kernel_frontier_ep.cu          — EML frontier entry point (nvcc TU)
+//! ├── kernel_tt_frontier_ep.cu       — TT frontier entry point (nvcc TU)
 //! ├── kernel_scatter_ep.cu           — radix scatter entry points (nvcc TU)
 //! ├── kernel_scheme_a.cu             — optional Scheme A frontier entry point
 //! ├── kernel_pilot_fingerprint.cuh   — pool_subtree_hash + pilot impl template
@@ -136,6 +137,7 @@ pub mod kernels {
     pub const TT_PILOT_UNARY: &str = "pilot_fingerprint_kernel_tt_unary_batched";
     pub const TT_PILOT_BINARY: &str = "pilot_fingerprint_kernel_tt_binary_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
+    pub const TT_FRONTIER_TERNARY: &str = "frontier_join_kernel_tt_ternary";
     pub const SCATTER_NAIVE: &str = "scatter_kernel_naive";
     pub const SCATTER_WARP_AGGREGATED: &str = "scatter_kernel_warp_aggregated";
     pub const SCATTER_COUNT_ONLY: &str = "scatter_kernel_count_only";
@@ -150,13 +152,18 @@ pub mod kernels {
 
 pub use equiv_audit::{
     AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, DEFAULT_AUDIT_THREADS, EquivalenceClass, FullAudit,
-    LayerAudit, audit_all_layers, audit_layer, audit_layer_with, build_eml_preamble,
-    sexp_to_witness, witness_to_sexp,
+    LayerAudit, WitnessSyntax, audit_all_layers, audit_all_layers_tt, audit_layer, audit_layer_tt,
+    audit_layer_with, audit_layer_with_tt, build_eml_kernel_preamble, build_eml_preamble,
+    build_tt_preamble, eml_witness_to_kernel_sexp, sexp_to_witness, sexp_to_witness_for_syntax,
+    tt_sexp_to_witness, tt_witness_to_kernel_sexp, tt_witness_to_sexp, witness_to_sexp,
+    witness_to_sexp_for_syntax,
 };
 pub use expr_dag::{Base, ExprDag, Leaf, NodeId};
 pub use launch_frontier::{
     FrontierSearchResult, FrontierWorkspace, JoinOutputs, default_binary_seeds,
-    run_frontier_search, run_frontier_search_with, target_fingerprint,
+    default_binary_seeds_tt, run_frontier_search, run_frontier_search_tt,
+    run_frontier_search_tt_with, run_frontier_search_with, target_fingerprint,
+    tt_target_fingerprint,
 };
 /// Fingerprint helpers — the CPU half of a contract the GPU kernel
 /// implements in `kernel_pilot_fingerprint.cuh::pool_subtree_hash`.
@@ -170,7 +177,7 @@ pub use launch_frontier::{
 pub mod fingerprint {
     pub use crate::launch_frontier::{
         binary_fp, fnv1a_hi_init, fnv1a_hi_step, fnv1a_lo_init, fnv1a_lo_step, fp128,
-        nullary_fingerprint, rat_fingerprint, unary_fp,
+        nullary_fingerprint, rat_fingerprint, rat_fingerprint_with_disc, unary_fp,
     };
 }
 pub use launch_pilot::{PilotResult, RawPilotResult, gpu_pilot_at_k, gpu_pilot_raw};

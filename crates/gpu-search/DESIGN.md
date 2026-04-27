@@ -19,10 +19,10 @@ redesign.
 
 - **Single basis per kernel image.** EML has full search, pilot,
   frontier, scatter, and audit support. TT (ternary T operator) has
-  its own theory, GPU backend shape layer, search kernel image, and
-  pilot kernel image; frontier/equiv-audit parity is explicitly
-  deferred. Coexistence
-  of multiple bases in one CUDA translation unit is not a goal.
+  its own theory, GPU backend shape layer, search kernel image, pilot
+  kernel image, ternary frontier kernel image, and a generated
+  kernel-rule egglog oracle for host equiv-audit. Coexistence of
+  multiple bases in one CUDA translation unit is not a goal.
 - **Compile-time erasure.** All abstraction machinery resolves at
   template instantiation time. The generated PTX matches — within
   inliner noise — what a hand-written specialized kernel would
@@ -221,7 +221,8 @@ crates/gpu-search/src/
 ├── kernel_tt.cu                    # kernel entry: TT search
 ├── kernel_pilot.cu                 # kernel entry: EML fingerprint pilot
 ├── kernel_tt_pilot.cu              # kernel entry: TT fingerprint pilot
-├── kernel_frontier_ep.cu           # kernel entry: frontier-DP join
+├── kernel_frontier_ep.cu           # kernel entry: EML frontier-DP join
+├── kernel_tt_frontier_ep.cu        # kernel entry: TT ternary frontier-DP join
 ├── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
 └── kernel_scheme_a.cu              # optional Scheme A 64-bit frontier join
 ```
@@ -2152,7 +2153,7 @@ The abstraction-first pieces for TT search have landed:
   Every call site spells the instantiation explicitly; there are
   no unparameterized short-name aliases.
 
-- **TT GPU backend plus ternary search/pilot kernels**. The TT theory
+- **TT GPU backend plus ternary search/pilot/frontier kernels**. The TT theory
   (`syntax/tt/`, `theory/tt/`) and backend shape layer
   (`backend/gpu/tt/`) now instantiate the generic runtime scaffolding:
   TT has a `SupportedShapes` tuple, `canonical_plan<Raw*>`
@@ -2161,17 +2162,24 @@ The abstraction-first pieces for TT search have landed:
   `tt_search_basis.cuh`, loaded as its own CUBIN/PTX image, and
   `tree-search --base tt --gpu` routes to that kernel. TT pilot uses a
   separate `kernel_tt_pilot.cu` image but shares the generic pilot loop
-  and basis-derived pool fingerprinting.
+  and basis-derived pool fingerprinting. TT frontier uses
+  `kernel_tt_frontier_ep.cu` plus the arity-aware host frontier loop:
+  valid TT frontier sizes satisfy `K = 3*n + 1`, witness leaves use
+  TT's `0,1,2,4` binary alphabet, and target fingerprints use TT disc
+  constants.
 
-The following TT-related items are **explicitly deferred** and
-tracked here so they do not re-enter scope silently:
-
-- **TT frontier / equiv-audit support**. TT pilot parity is present,
-  but frontier still uses an EML-specific binary pair-join DP. TT
-  frontier needs a ternary join over triples of prior layers, TT leaf
-  witness bytes, TT target fingerprints, and a separate CUDA entry
-  point. Equiv-audit also needs TT witness decoding plus TT egglog
-  rules before it can be a meaningful oracle.
+EML and TT equiv-audit are wired through checked-in generated kernel
+rule files: `bases/eml/kernel_rules.egg` and `bases/tt/rules.egg`.
+Both are emitted by `tests/egglog_emit/driver.cu` from
+`rewrite::renderers::egglog_preamble<Theory>()` plus
+`rewrite::render_theory<EgglogRuleRenderer, Theory, Theory::Sig>()`.
+The Rust audit path expands each search-basis witness inline into the
+kernel canonical algebra (`Rat BigRat`, `Var0/1/2`, `Ln`, `Recip`)
+rather than emitting `(EML ...)` or `(T ...)` constructors, because
+those are search-basis operators and not canonical-form kinds. A
+regression test compares each checked-in file byte-for-byte against
+the C++ renderer output so theory edits cannot silently drift from
+the host oracle.
 
 Several concerns previously tracked here are now enforced
 structurally and need no separate follow-up:
@@ -2418,7 +2426,8 @@ asserts every `static_assert` passes.
 | `kernel_tt.cu` | TT search kernel entry (`search_kernel_tt_{unary,binary}_batched`) |
 | `kernel_pilot.cu` | EML pilot kernel entry (`pilot_fingerprint_kernel_{unary,binary}_batched`) |
 | `kernel_tt_pilot.cu` | TT pilot kernel entry (`pilot_fingerprint_kernel_tt_{unary,binary}_batched`) |
-| `kernel_frontier_ep.cu` | Frontier kernel entry (`frontier_join_kernel_binary`) |
+| `kernel_frontier_ep.cu` | EML frontier kernel entry (`frontier_join_kernel_binary`) |
+| `kernel_tt_frontier_ep.cu` | TT frontier kernel entry (`frontier_join_kernel_tt_ternary`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
 | `kernel_scheme_a.cu` | Optional Scheme A frontier entry (`frontier_join_kernel_binary_scheme_a`, feature `scheme-a`) |
 
@@ -2438,8 +2447,8 @@ asserts every `static_assert` passes.
 
 ### Build
 
-`build.rs` compiles six default PTX artifacts and six exact-arch
-CUBIN images from six `.cu` translation units. Runtime launchers load
+`build.rs` compiles seven default PTX artifacts and seven exact-arch
+CUBIN images from seven `.cu` translation units. Runtime launchers load
 the embedded CUBIN by default to avoid driver PTX JIT; PTX remains
 available for invariants and explicit `KERNEL_PTX_*` debug overrides.
 With `--features scheme-a`, the script adds an extra PTX/CUBIN pair for
@@ -2452,6 +2461,7 @@ the 64-bit frontier variant:
 | `src/kernel_pilot.cu` | `GPU_SEARCH_KERNEL_PILOT_PTX` | `GPU_SEARCH_KERNEL_PILOT_CUBIN` |
 | `src/kernel_tt_pilot.cu` | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
 | `src/kernel_frontier_ep.cu` | `GPU_SEARCH_KERNEL_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_FRONTIER_CUBIN` |
+| `src/kernel_tt_frontier_ep.cu` | `GPU_SEARCH_KERNEL_TT_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN` |
 | `src/kernel_scatter_ep.cu` | `GPU_SEARCH_KERNEL_SCATTER_PTX` | `GPU_SEARCH_KERNEL_SCATTER_CUBIN` |
 | `src/kernel_scheme_a.cu` | `GPU_SEARCH_KERNEL_SCHEME_A_PTX` | `GPU_SEARCH_KERNEL_SCHEME_A_CUBIN` (feature `scheme-a`) |
 

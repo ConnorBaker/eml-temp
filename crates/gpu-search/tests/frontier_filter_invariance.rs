@@ -15,7 +15,8 @@
 //! crate.
 
 use gpu_search::launch_frontier::{
-    FrontierWorkspace, default_binary_seeds, run_frontier_search_with,
+    FrontierWorkspace, default_binary_seeds, default_binary_seeds_tt, run_frontier_search_tt_with,
+    run_frontier_search_with,
 };
 
 fn cuda_available() -> bool {
@@ -108,6 +109,42 @@ fn filter_identity_at(max_k: u32) {
     );
 }
 
+fn tt_filter_identity_at(max_k: u32) {
+    let seeds = default_binary_seeds_tt();
+
+    let mut ws_with = FrontierWorkspace::default();
+    ws_with.filter_enabled = true;
+    let with = run_frontier_search_tt_with(&seeds, None, max_k, &mut ws_with)
+        .expect("TT filter-on frontier");
+
+    let mut ws_without = FrontierWorkspace::default();
+    ws_without.filter_enabled = false;
+    ws_without.collect_form_classes = true;
+    let without = run_frontier_search_tt_with(&seeds, None, max_k, &mut ws_without)
+        .expect("TT filter-off frontier");
+
+    for k in (1..=max_k).filter(|k| (*k - 1) % 3 == 0) {
+        let l_with = with.index.level(k);
+        let l_without = without.index.level(k);
+        match (l_with, l_without) {
+            (Some(a), Some(b)) => {
+                assert_eq!(
+                    a.fps, b.fps,
+                    "TT R_{k} fingerprint set differs between filter-on/off"
+                );
+                assert_eq!(
+                    a.form_classes, b.form_classes,
+                    "TT R_{k} form-class labels differ between filter-on/off"
+                );
+            }
+            (None, None) => {}
+            _ => panic!("one of TT filter-on/filter-off is missing R_{k}"),
+        }
+    }
+    assert_eq!(with.per_level_sizes, without.per_level_sizes);
+    assert_eq!(with.total_overflow, without.total_overflow);
+}
+
 #[test]
 fn filter_identity_k7() {
     if !cuda_available() {
@@ -115,6 +152,24 @@ fn filter_identity_k7() {
         return;
     }
     filter_identity_at(7);
+}
+
+#[test]
+fn tt_filter_identity_k4() {
+    if !cuda_available() {
+        eprintln!("frontier_filter_invariance: no CUDA device; skipping.");
+        return;
+    }
+    tt_filter_identity_at(4);
+}
+
+#[test]
+fn tt_filter_identity_k7() {
+    if !cuda_available() {
+        eprintln!("frontier_filter_invariance: no CUDA device; skipping.");
+        return;
+    }
+    tt_filter_identity_at(7);
 }
 
 #[test]

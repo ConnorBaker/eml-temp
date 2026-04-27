@@ -29,6 +29,9 @@ fn tt_pilot_ptx_path() -> String {
 fn frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_FRONTIER_PTX").to_string()
 }
+fn tt_frontier_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_FRONTIER_PTX").to_string()
+}
 fn scatter_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_SCATTER_PTX").to_string()
 }
@@ -81,6 +84,7 @@ fn kernel_ptx_line_count_within_budget() {
         ("pilot", pilot_ptx_path()),
         ("tt-pilot", tt_pilot_ptx_path()),
         ("frontier", frontier_ptx_path()),
+        ("tt-frontier", tt_frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
     ] {
         let ptx = ptx_text_at(&path);
@@ -147,6 +151,7 @@ fn non_search_ptx_have_no_vprintf() {
         ("pilot", pilot_ptx_path()),
         ("tt-pilot", tt_pilot_ptx_path()),
         ("frontier", frontier_ptx_path()),
+        ("tt-frontier", tt_frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
     ] {
         let ptx = ptx_text_at(&path);
@@ -175,6 +180,8 @@ fn per_kernel_entry_points_present() {
     assert!(tt_pilot.contains(kernels::TT_PILOT_BINARY));
     let frontier = ptx_text_at(&frontier_ptx_path());
     assert!(frontier.contains(kernels::FRONTIER_BINARY));
+    let tt_frontier = ptx_text_at(&tt_frontier_ptx_path());
+    assert!(tt_frontier.contains(kernels::TT_FRONTIER_TERNARY));
     let scatter = ptx_text_at(&scatter_ptx_path());
     assert!(scatter.contains(kernels::SCATTER_NAIVE));
     assert!(scatter.contains(kernels::SCATTER_WARP_AGGREGATED));

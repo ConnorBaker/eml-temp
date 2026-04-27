@@ -4,6 +4,12 @@
 //!
 //! Run with:
 //!     cargo test --release -p gpu-search --test dump_k19_frontier -- --ignored --nocapture
+//!
+//! This harness opts into the bounded-retention frontier mode so the
+//! run keeps only the final K=19 layer fully materialized. Earlier
+//! levels still contribute to the global `all_fps` registry, but their
+//! per-layer fingerprint vectors are released once they are no longer
+//! needed for the measurement output.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -29,10 +35,12 @@ fn dump_k19() {
 
     let seeds = default_binary_seeds();
     let mut ws = FrontierWorkspace::default();
+    ws.drop_after_last_use = true;
+    ws.retained_levels.insert(19);
 
     eprintln!(
-        "\n== Attempting K=19 mul frontier dump to {} ==",
-        out_dir.display()
+        "\n== Attempting K=19 mul frontier dump to {} (bounded retention) ==",
+        out_dir.display(),
     );
     let start = std::time::Instant::now();
     let outcome = run_frontier_search_with(&seeds, None, 19, &mut ws).expect("K=19 frontier build");
@@ -44,33 +52,30 @@ fn dump_k19() {
     eprintln!("total overflow: {}", outcome.total_overflow);
     eprintln!("=============================================================");
 
-    // Dump only K=17 and K=19 fps; arena sizes for K=19 are 17 GB
-    // which we don't need to write (too big for useful compression
-    // testing and covered by §7 projections).
-    for k in [17, 19] {
-        if let Some(level) = outcome.index.level(k) {
-            let n = level.fps.len();
-            {
-                let path = out_dir.join(format!("fp_hi_k{k:02}.u64"));
-                let mut w = BufWriter::new(File::create(&path).unwrap());
-                for &fp in &level.fps {
-                    let hi = (fp >> 64) as u64;
-                    w.write_all(&hi.to_le_bytes()).unwrap();
-                }
+    // Dump only K=19 fps. Earlier levels are allowed to release their
+    // per-layer fingerprint vectors in bounded-retention mode.
+    if let Some(level) = outcome.index.level(19) {
+        let n = level.fps.len();
+        {
+            let path = out_dir.join("fp_hi_k19.u64");
+            let mut w = BufWriter::new(File::create(&path).unwrap());
+            for &fp in &level.fps {
+                let hi = (fp >> 64) as u64;
+                w.write_all(&hi.to_le_bytes()).unwrap();
             }
-            {
-                let path = out_dir.join(format!("fp_lo_k{k:02}.u64"));
-                let mut w = BufWriter::new(File::create(&path).unwrap());
-                for &fp in &level.fps {
-                    let lo = fp as u64;
-                    w.write_all(&lo.to_le_bytes()).unwrap();
-                }
-            }
-            eprintln!(
-                "dumped K={k:2}: |R_k| = {:11}, arena stride = {:2}",
-                n, level.stride
-            );
         }
+        {
+            let path = out_dir.join("fp_lo_k19.u64");
+            let mut w = BufWriter::new(File::create(&path).unwrap());
+            for &fp in &level.fps {
+                let lo = fp as u64;
+                w.write_all(&lo.to_le_bytes()).unwrap();
+            }
+        }
+        eprintln!(
+            "dumped K=19: |R_19| = {:11}, arena stride = {:2}",
+            n, level.stride
+        );
     }
 
     // Summary.
@@ -81,8 +86,13 @@ fn dump_k19() {
     writeln!(w, "per-level |R_k|: {:?}", outcome.per_level_sizes).unwrap();
     writeln!(w, "total overflow: {}", outcome.total_overflow).unwrap();
 
-    if let Some(l17) = outcome.index.level(17) {
-        writeln!(w, "\n|R_17| measured: {}", l17.fps.len()).unwrap();
+    let r17 = outcome
+        .per_level_sizes
+        .iter()
+        .find(|(k, _)| *k == 17)
+        .map(|(_, n)| *n);
+    if let Some(n) = r17 {
+        writeln!(w, "\n|R_17| measured: {}", n).unwrap();
     }
     if let Some(l19) = outcome.index.level(19) {
         writeln!(w, "|R_19| measured: {}", l19.fps.len()).unwrap();

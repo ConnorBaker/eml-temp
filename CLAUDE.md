@@ -28,7 +28,7 @@ stalls the kernel while the host drains stdout); force a rebuild
 by touching one of the kernel sources
 (`crates/gpu-search/src/kernel_search.cu`,
 `kernel_tt.cu`, `kernel_pilot.cu`, `kernel_tt_pilot.cu`, or
-`kernel_frontier_ep.cu`) and rebuilding
+`kernel_frontier_ep.cu`, `kernel_tt_frontier_ep.cu`) and rebuilding
 without the feature.
 
 ## Tools
@@ -67,7 +67,7 @@ differ only in what they emit.
 |---------------|------------------------------------------------------------|--------------------------------------|-------|
 | `search`      | For each K, list trees evaluating to target                | `kernel_search.cubin`                | Catalan×assignments grid, baseline |
 | `pilot`       | Cardinality `|R(K)|` of distinct canonical forms           | `kernel_pilot.cubin` / `kernel_tt_pilot.cubin` | Per-thread 128-bit FNV-1a, host dedup |
-| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | `kernel_frontier.cubin`            | Layer-by-layer pair-join DP |
+| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | `kernel_frontier.cubin` / `kernel_tt_frontier.cubin` | Layer-by-layer arity-specific join DP |
 | `equiv-audit` | Which frontier forms would egglog merge?                   | `kernel_frontier.cubin` then host egglog | Lower-bounds the kernel's theory incompleteness |
 
 Kernel source files live in `crates/gpu-search/src/`; launchers are
@@ -85,16 +85,18 @@ visibility table, and a fingerprint-contract summary.
   tractable (low millions) or intractable (hundreds of millions).
   TT is also wired through `--base tt`; valid TT K values satisfy
   `K = 3*n + 1`.
-- **`frontier <target> --max-k 17`** — build every `R_k` layer up to
+- **`frontier <target> --max-k 17 --base eml`** — build every `R_k` layer up to
   `max_k` and report the smallest K at which `target` appears. The
   frontier's output is retained in host memory and can be walked by
-  downstream tools.
+  downstream tools. TT is also wired through `--base tt`; valid TT K
+  values satisfy `K = 3*n + 1` and currently use the in-memory driver.
 - **`equiv-audit --max-k 11`** — runs `frontier` then egglog-reduces
-  every form in every layer to group them by true equivalence.
+  every form in every layer through the generated kernel-rule oracle.
   Reports "missed merges" — structurally-distinct GPU canonical forms
   that egglog proves equal. Use to find weaknesses in the kernel's
-  rewrite theory. OOM-prone: layers exceeding `--max-audit-size`
-  (default 10k) are skipped and reported.
+  rewrite theory. EML uses `bases/eml/kernel_rules.egg`; TT uses
+  `bases/tt/rules.egg`. OOM-prone: layers
+  exceeding `--max-audit-size` (default 10k) are skipped and reported.
 
 ### Kernel image overrides
 
@@ -107,7 +109,7 @@ image, and a `KERNEL_PTX_*` env var for rapid source-level debugging:
 ```bash
 export KERNEL_CUBIN_SEARCH=/tmp/my_search.cubin
 # or KERNEL_CUBIN_TT_SEARCH, KERNEL_CUBIN_PILOT, KERNEL_CUBIN_TT_PILOT,
-# KERNEL_CUBIN_FRONTIER, KERNEL_CUBIN_SCATTER
+# KERNEL_CUBIN_FRONTIER, KERNEL_CUBIN_TT_FRONTIER, KERNEL_CUBIN_SCATTER
 
 export KERNEL_PTX_SEARCH=/tmp/my_search.ptx  # debug-only: driver JITs PTX
 ```
@@ -124,7 +126,7 @@ ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
 ```
 
 Integration tests read PTX/CUBIN paths via build-script env vars
-(`GPU_SEARCH_KERNEL_{SEARCH,TT_SEARCH,PILOT,TT_PILOT,FRONTIER,SCATTER}_{PTX,CUBIN}`);
+(`GPU_SEARCH_KERNEL_{SEARCH,TT_SEARCH,PILOT,TT_PILOT,FRONTIER,TT_FRONTIER,SCATTER}_{PTX,CUBIN}`);
 those point at the compiled artifacts for this build's feature set.
 
 ## Survey regeneration
@@ -220,7 +222,7 @@ cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
 ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
     -o /tmp/test_kernel_search.cubin /tmp/test_kernel_search.ptx
 # likewise src/kernel_tt.cu, src/kernel_pilot.cu, src/kernel_tt_pilot.cu,
-# src/kernel_frontier_ep.cu, and src/kernel_scatter_ep.cu
+# src/kernel_frontier_ep.cu, src/kernel_tt_frontier_ep.cu, and src/kernel_scatter_ep.cu
 ```
 
 The bench subcommand outputs a formatted table of key ncu metrics:
@@ -499,6 +501,8 @@ github.com/VA00/SymbolicRegressionPackage:
 - `bases/reduce_common.egg` — infrastructure rules (rulesets, analysis, lowering, guards)
 - `bases/reduce_herbie_safe.egg` — 130 Herbie-derived rewrite rules
 - `bases/eml/rules.egg` — EML-specific lowering (Sub(Exp,Log)↔EML)
+- `bases/eml/kernel_rules.egg` — generated EML kernel-rule oracle for equiv-audit
+- `bases/tt/rules.egg` — generated TT kernel-rule oracle for equiv-audit
 - `bases/eml/layers/` — layer files for smoke testing (NOT used by reduce pipeline)
 - `bases/experimental/` — prototypes (Lift stratification, delayed union) + FINDINGS.md
 - `survey/` — normalized JSON cost-model artifact and survey metadata
