@@ -10,6 +10,7 @@ use std::process::Command;
 
 use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
 use cudarc::nvrtc::Ptx;
+use gpu_search::{gpu_search_rewrite_supported_targets, gpu_search_rewrite_supports_target};
 
 enum GpuState {
     Absent,
@@ -46,6 +47,21 @@ fn driver_dir() -> PathBuf {
         return candidate_a;
     }
     PathBuf::from("crates/gpu-search/tests/tt_search_basis")
+}
+
+#[test]
+fn tt_search_basis_supported_targets_match_manifest() {
+    let expected = [
+        "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr",
+    ];
+    assert_eq!(gpu_search_rewrite_supported_targets(), &expected[..]);
+    for name in expected {
+        assert!(
+            gpu_search_rewrite_supports_target(name),
+            "supported-target manifest should include {name}"
+        );
+    }
+    assert!(!gpu_search_rewrite_supports_target("sqrt"));
 }
 
 #[test]
@@ -112,7 +128,7 @@ fn tt_search_basis_runtime_identities_hold() {
     let func = module
         .load_function("tt_search_basis_correctness")
         .expect("load tt_search_basis_correctness");
-    const CHECK_COUNT: usize = 30;
+    const CHECK_COUNT: usize = 32;
     let mut out = stream
         .alloc_zeros::<u32>(CHECK_COUNT)
         .expect("alloc output");

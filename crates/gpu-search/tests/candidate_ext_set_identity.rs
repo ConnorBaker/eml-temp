@@ -19,9 +19,13 @@
 
 use std::process::Command;
 
-use gpu_search::candidate_ext::{CandidateExtConfig, run_candidate_ext_search};
+use gpu_search::candidate_ext::{
+    CandidateExtConfig, run_candidate_ext_search, run_candidate_ext_search_tt,
+};
 use gpu_search::launch_frontier::{
-    FrontierLevel, default_binary_seeds, run_frontier_search, target_fingerprint,
+    FrontierLevel, FrontierWorkspace, default_binary_seeds, default_binary_seeds_tt,
+    run_frontier_search_tt_with, run_frontier_search_with, target_fingerprint,
+    tt_target_fingerprint,
 };
 
 enum GpuState {
@@ -101,8 +105,13 @@ fn candidate_ext_set_identity_k7() {
     let seeds = default_binary_seeds();
     let target = target_fingerprint("mul");
 
-    // In-memory driver.
-    let r_mem = run_frontier_search(&seeds, target, MAX_K).expect("in-memory driver");
+    // In-memory driver, with class collection enabled so the byte-level
+    // comparison checks the side-channel Candidate-Ext always retains.
+    let mut ws_mem = FrontierWorkspace::default();
+    ws_mem.filter_enabled = true;
+    ws_mem.collect_form_classes = true;
+    let r_mem =
+        run_frontier_search_with(&seeds, target, MAX_K, &mut ws_mem).expect("in-memory driver");
     eprintln!("in-memory: per_level_sizes = {:?}", r_mem.per_level_sizes);
 
     // Candidate-Ext driver.
@@ -169,9 +178,52 @@ fn candidate_ext_set_identity_k3_summary() {
 
     const MAX_K: u32 = 3;
     let seeds = default_binary_seeds();
-    let r_mem = run_frontier_search(&seeds, None, MAX_K).expect("in-memory");
+    let mut ws_mem = FrontierWorkspace::default();
+    ws_mem.filter_enabled = true;
+    ws_mem.collect_form_classes = true;
+    let r_mem = run_frontier_search_with(&seeds, None, MAX_K, &mut ws_mem).expect("in-memory");
     let r_ext = run_candidate_ext_search(&seeds, None, MAX_K, CandidateExtConfig::default())
         .expect("cand-ext");
     assert_eq!(r_mem.index.all_fps, r_ext.index.all_fps);
     assert_eq!(r_mem.per_level_sizes, r_ext.per_level_sizes);
+}
+
+/// TT variant of the set-identity gate. K=4 is the first ternary
+/// join layer, enough to exercise the arity-generic Candidate-Ext
+/// witness reconstruction without the larger K=7 cost.
+#[test]
+#[ignore = "TT cand-ext set-identity K=4 requires a GPU"]
+fn candidate_ext_tt_set_identity_k4_summary() {
+    match probe_gpu() {
+        GpuState::Absent => return,
+        GpuState::BrokenWith(e) => panic!("GPU present but broken: {e}"),
+        GpuState::Working => {}
+    }
+
+    const MAX_K: u32 = 4;
+    let seeds = default_binary_seeds_tt();
+    let target = tt_target_fingerprint("mul");
+    let mut ws_mem = FrontierWorkspace::default();
+    ws_mem.filter_enabled = true;
+    ws_mem.collect_form_classes = true;
+    let r_mem =
+        run_frontier_search_tt_with(&seeds, target, MAX_K, &mut ws_mem).expect("TT in-memory");
+    let r_ext = run_candidate_ext_search_tt(&seeds, target, MAX_K, CandidateExtConfig::default())
+        .expect("TT cand-ext");
+    assert_eq!(r_mem.index.all_fps, r_ext.index.all_fps);
+    assert_eq!(r_mem.per_level_sizes, r_ext.per_level_sizes);
+    assert_eq!(r_mem.target_k, r_ext.target_k);
+    assert_eq!(r_mem.target_witness, r_ext.target_witness);
+
+    for k in [1u32, 4] {
+        let a = r_mem
+            .index
+            .level(k)
+            .unwrap_or_else(|| panic!("TT in-memory missing level {k}"));
+        let b = r_ext
+            .index
+            .level(k)
+            .unwrap_or_else(|| panic!("TT cand-ext missing level {k}"));
+        assert_levels_equal(k, a, b);
+    }
 }

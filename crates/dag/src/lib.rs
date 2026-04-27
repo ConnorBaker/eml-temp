@@ -170,12 +170,42 @@ impl Base for Eml {
 
 /// TT base: T(a, b, c) = exp(a) * ln(c) * recip(ln(a)) * recip(exp(b)).
 ///
-/// The CPU `ExprDag` does not yet have native `Mul` / `Recip`
-/// canonical nodes, so TT is currently a GPU-search-only base. The
-/// metadata methods still let the CLI, codegen, and GPU launcher name
-/// and enumerate TT trees; `apply_n` is deliberately a clear panic if
-/// a caller tries to use the binary-era CPU evaluator.
+/// The CPU `ExprDag` still has no dedicated `Mul` / `Recip` nodes, so
+/// TT is assembled from the existing `Exp`, `Ln`, and `Sub` primitives
+/// using logarithmic identities.
 pub struct Tt;
+
+#[inline]
+fn tt_neg(dag: &mut ExprDag, x: NodeId) -> NodeId {
+    let eml = Eml;
+    let exp_x = dag.exp(x);
+    let neg_inf = dag.neginf();
+    eml.apply(dag, neg_inf, exp_x)
+}
+
+#[inline]
+fn tt_add(dag: &mut ExprDag, x: NodeId, y: NodeId) -> NodeId {
+    let eml = Eml;
+    let ln_x = dag.ln(x);
+    let neg_y = tt_neg(dag, y);
+    let exp_neg_y = dag.exp(neg_y);
+    eml.apply(dag, ln_x, exp_neg_y)
+}
+
+#[inline]
+fn tt_mul(dag: &mut ExprDag, x: NodeId, y: NodeId) -> NodeId {
+    let ln_x = dag.ln(x);
+    let ln_y = dag.ln(y);
+    let sum = tt_add(dag, ln_x, ln_y);
+    dag.exp(sum)
+}
+
+#[inline]
+fn tt_recip(dag: &mut ExprDag, x: NodeId) -> NodeId {
+    let ln_x = dag.ln(x);
+    let neg_ln_x = tt_neg(dag, ln_x);
+    dag.exp(neg_ln_x)
+}
 
 impl Base for Tt {
     #[inline]
@@ -184,9 +214,21 @@ impl Base for Tt {
     }
 
     #[inline]
-    fn apply_n(&self, _dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
+    fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
         debug_assert_eq!(children.len(), 3, "TT base has arity 3");
-        panic!("TT CPU ExprDag evaluation is not implemented; use GPU search")
+        let [a, b, c] = children else {
+            unreachable!("TT base has arity 3")
+        };
+
+        let exp_a = dag.exp(*a);
+        let ln_c = dag.ln(*c);
+        let ln_a = dag.ln(*a);
+        let exp_b = dag.exp(*b);
+        let recip_ln_a = tt_recip(dag, ln_a);
+        let recip_exp_b = tt_recip(dag, exp_b);
+        let left = tt_mul(dag, exp_a, ln_c);
+        let right = tt_mul(dag, recip_ln_a, recip_exp_b);
+        tt_mul(dag, left, right)
     }
 
     #[inline]
@@ -563,6 +605,21 @@ mod tests {
             ternary,
             ["(One)", "(Var 0)", "(Var 1)", "(Var 2)", "(NegInf)"]
         );
+    }
+
+    #[test]
+    fn tt_apply_n_reduces_on_simplifiable_inputs() {
+        let tt = Tt;
+        let mut d = ExprDag::new();
+        let one = d.rat(1, 1);
+        let zero = d.rat(0, 1);
+        let exp_one = d.exp(one);
+
+        let result = tt.apply_n(&mut d, &[exp_one, zero, exp_one]);
+        let expected = d.exp(exp_one);
+
+        assert_eq!(result, expected, "TT should reduce to exp(exp(1))");
+        assert_eq!(d.format(result), "exp(exp(1))");
     }
 
     #[test]

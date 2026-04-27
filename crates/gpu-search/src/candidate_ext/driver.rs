@@ -10,9 +10,9 @@
 //! At matching K the driver's produced
 //! [`crate::launch_frontier::FrontierLevel`] (arena, fps,
 //! form_classes) MUST be byte-identical to the in-memory driver's
-//! output for the same seed + target. The `candidate_ext_set_identity`
-//! test at K=7 is the gate; the main agent's K=17 run repeats the
-//! check at scale.
+//! output for the same basis, seed, and target. The
+//! `candidate_ext_set_identity` tests gate EML at K=7 and TT at the
+//! first ternary join layer.
 //!
 //! # Workspace lifetime
 //!
@@ -34,11 +34,13 @@ use cudarc::driver::{CudaContext, CudaFunction};
 use rayon::prelude::*;
 
 use crate::launch_frontier::{
-    EmlFrontierHooks, FORM_CLASS_NAMES, FrontierIndex, FrontierLevel, JoinOutputs, LayerTiming,
-    NUM_FORM_CLASSES, OP_EML_WITNESS, frontier_decompositions, launch_frontier_join,
-    packed_filtered_right_levels, skipped_pairs_from_filter, split_pair_index,
+    BasisFrontierHooks, EML_FRONTIER_SPEC, EmlFrontierHooks, FORM_CLASS_NAMES, FrontierBasisSpec,
+    FrontierIndex, FrontierLevel, JoinIndex, JoinOutputs, LayerTiming, MAX_FRONTIER_ARITY,
+    NUM_FORM_CLASSES, TT_FRONTIER_SPEC, TtFrontierHooks, frontier_decompositions_for_arity,
+    launch_frontier_join, launch_frontier_join_ternary, packed_filtered_levels_at_pos,
+    split_join_index_fixed,
 };
-use crate::module_image::{FRONTIER, load_kernel_module};
+use crate::module_image::load_kernel_module;
 
 use super::btree::{EarlyAggBtree, Entry};
 use super::merge::kway_merge;
@@ -211,9 +213,63 @@ pub fn run_candidate_ext_search(
     )
 }
 
+/// Fresh-workspace TT entry point. See [`run_candidate_ext_search_tt_with`].
+pub fn run_candidate_ext_search_tt(
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    config: CandidateExtConfig,
+) -> Result<CandidateExtResult, String> {
+    let mut workspace = CandidateExtWorkspace::new(&config)
+        .map_err(|e| format!("Candidate-Ext workspace init: {e}"))?;
+    run_candidate_ext_search_tt_with(
+        seed_leaves,
+        target_fingerprint,
+        max_k,
+        &config,
+        &mut workspace,
+    )
+}
+
 /// Drive the frontier DP up to `max_k` via the Graefe external-sort
 /// pipeline.
 pub fn run_candidate_ext_search_with(
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    config: &CandidateExtConfig,
+    workspace: &mut CandidateExtWorkspace,
+) -> Result<CandidateExtResult, String> {
+    run_candidate_ext_search_basis_with::<EmlFrontierHooks>(
+        EML_FRONTIER_SPEC,
+        seed_leaves,
+        target_fingerprint,
+        max_k,
+        config,
+        workspace,
+    )
+}
+
+/// Drive TT's ternary frontier DP via the Candidate-Ext pipeline.
+pub fn run_candidate_ext_search_tt_with(
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    config: &CandidateExtConfig,
+    workspace: &mut CandidateExtWorkspace,
+) -> Result<CandidateExtResult, String> {
+    run_candidate_ext_search_basis_with::<TtFrontierHooks>(
+        TT_FRONTIER_SPEC,
+        seed_leaves,
+        target_fingerprint,
+        max_k,
+        config,
+        workspace,
+    )
+}
+
+fn run_candidate_ext_search_basis_with<H: BasisFrontierHooks>(
+    spec: FrontierBasisSpec,
     seed_leaves: &[(u8, u128)],
     target_fingerprint: Option<u128>,
     max_k: u32,
@@ -225,8 +281,22 @@ pub fn run_candidate_ext_search_with(
             "CandidateExtConfig::keep_witnesses_in_memory=false is not implemented yet".to_string(),
         );
     }
-    if max_k < 3 || max_k % 2 != 1 {
-        return Err(format!("max_k must be odd and ≥ 3, got {max_k}"));
+    if spec.arity != H::ARITY as usize {
+        return Err(format!(
+            "Candidate-Ext spec/hook arity drift for {}: spec={} hooks={}",
+            spec.name,
+            spec.arity,
+            H::ARITY
+        ));
+    }
+    let first_join_k = spec.arity as u32 + 1;
+    let step = spec.arity as u32;
+    if max_k < first_join_k || (max_k - 1) % step != 0 {
+        return Err(format!(
+            "max_k must be >= {first_join_k} and satisfy K = {step}*n + 1 \
+             for base '{}', got {max_k}",
+            spec.name
+        ));
     }
     let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
 
@@ -238,19 +308,23 @@ pub fn run_candidate_ext_search_with(
         }
     }
 
-    // Reuse the standard frontier kernel; Candidate-Ext is a pure
-    // host-side refactor.
-    let module = load_kernel_module(&ctx, &FRONTIER)?;
+    // Reuse the standard frontier kernel for the selected basis;
+    // Candidate-Ext is a pure host-side refactor.
+    let module = load_kernel_module(&ctx, spec.module)?;
     let func = module
-        .load_function(crate::kernels::FRONTIER_BINARY)
-        .map_err(|e| format!("{} not found: {e}", crate::kernels::FRONTIER_BINARY))?;
+        .load_function(spec.kernel_name)
+        .map_err(|e| format!("{} not found: {e}", spec.kernel_name))?;
 
     // Initialise the in-memory FrontierIndex AND the on-disk
     // registry. The in-memory index is still the authoritative
     // source for witness arenas — Candidate-Ext streams through
     // disk only for fps.
     let mut index = FrontierIndex::default();
-    index.seed_from_leaves(seed_leaves);
+    let seed_leaves_classified: Vec<(u8, u128, u8)> = seed_leaves
+        .iter()
+        .map(|&(leaf, fp)| (leaf, fp, (spec.classify_seed_leaf)(leaf)))
+        .collect();
+    index.seed_from_leaves_classified(&seed_leaves_classified);
 
     let registry_path = workspace.scratch_dir().join("all_fps_sorted.run");
     let mut registry = FpRegistry::open(&registry_path, workspace.scratch_dir())
@@ -283,13 +357,14 @@ pub fn run_candidate_ext_search_with(
         }
     }
 
-    for k in (3..=max_k).step_by(2) {
+    for k in (first_join_k..=max_k).step_by(step as usize) {
         let layer_start = Instant::now();
         // Capture the scratch-dir path first — we can't hold an
         // immutable borrow on `workspace` while `workspace.outputs`
         // is mutably borrowed by the same call.
         let scratch_dir = workspace.scratch_dir().to_path_buf();
-        let timing_result = run_single_layer(
+        let timing_result = run_single_layer::<H>(
+            spec,
             &ctx,
             &func,
             &mut workspace.outputs,
@@ -370,11 +445,52 @@ pub fn run_candidate_ext_search_with(
 /// `run_single_layer` returns it so the arena-build can borrow from
 /// it after the candidate collection phase.
 struct DecompSrc<'a> {
-    witnesses_a: &'a [u8],
-    stride_a: usize,
-    witnesses_b: &'a [u8],
-    stride_b: usize,
-    num_b: u64,
+    witnesses: [&'a [u8]; MAX_FRONTIER_ARITY],
+    strides: [usize; MAX_FRONTIER_ARITY],
+    counts: [u64; MAX_FRONTIER_ARITY],
+    arity: usize,
+}
+
+impl<'a> DecompSrc<'a> {
+    fn empty(arity: usize) -> Self {
+        Self {
+            witnesses: [&[][..], &[][..], &[][..]],
+            strides: [0; MAX_FRONTIER_ARITY],
+            counts: [0; MAX_FRONTIER_ARITY],
+            arity,
+        }
+    }
+
+    fn row(&self, pos: usize, index: usize) -> &'a [u8] {
+        let stride = self.strides[pos];
+        let start = index * stride;
+        &self.witnesses[pos][start..start + stride]
+    }
+
+    fn witness_len(&self) -> usize {
+        self.strides[..self.arity].iter().sum::<usize>() + 1
+    }
+}
+
+fn build_join_witness(src: &DecompSrc<'_>, join_idx: JoinIndex, op_byte: u8) -> Vec<u8> {
+    let indices = split_join_index_fixed(join_idx, &src.counts, src.arity);
+    let mut out = Vec::with_capacity(src.witness_len());
+    for (pos, &idx) in indices.iter().enumerate().take(src.arity) {
+        out.extend_from_slice(src.row(pos, idx));
+    }
+    out.push(op_byte);
+    out
+}
+
+fn write_join_witness(src: &DecompSrc<'_>, join_idx: JoinIndex, op_byte: u8, dst: &mut [u8]) {
+    let indices = split_join_index_fixed(join_idx, &src.counts, src.arity);
+    let mut offset = 0usize;
+    for (pos, &idx) in indices.iter().enumerate().take(src.arity) {
+        let row = src.row(pos, idx);
+        dst[offset..offset + row.len()].copy_from_slice(row);
+        offset += row.len();
+    }
+    dst[offset] = op_byte;
 }
 
 /// Aggregate of one layer's work. Returned from `run_single_layer`
@@ -385,7 +501,8 @@ struct LayerWork {
     overflow: u64,
 }
 
-fn run_single_layer(
+fn run_single_layer<H: BasisFrontierHooks>(
+    spec: FrontierBasisSpec,
     ctx: &Arc<CudaContext>,
     func: &CudaFunction,
     outputs: &mut JoinOutputs,
@@ -406,46 +523,74 @@ fn run_single_layer(
     let mut layer_pairs = 0u64;
     let mut layer_overflow = 0u64;
 
-    // Decomps at this layer. Shared with the in-memory and Scheme A
-    // drivers so all three preserve the same witness-order contract.
-    let decomps = frontier_decompositions(k);
+    // Decomps at this layer. Shared with the in-memory driver so the
+    // witness-order contract stays basis-neutral.
+    let decomps = frontier_decompositions_for_arity(k, spec.arity)?;
 
     let mut layer_pairs_skipped = 0u64;
-    let packed_b_for_kb =
-        packed_filtered_right_levels::<EmlFrontierHooks>(index, &decomps, 1, filter_enabled);
+    let packed_by_pos: Vec<_> = (0..spec.arity)
+        .map(|pos| packed_filtered_levels_at_pos::<H>(index, &decomps, pos as u8, filter_enabled))
+        .collect();
 
     // Build DecompSrcs up front so the arena-build phase can borrow
     // from the same immutable slice of `index.levels`.
     let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
-    let empty_source = || DecompSrc {
-        witnesses_a: &[],
-        stride_a: 0,
-        witnesses_b: &[],
-        stride_b: 0,
-        num_b: 0,
-    };
-    for &(ka, kb) in &decomps {
-        let Some(ra) = index.level(ka) else {
-            sources.push(empty_source());
+    for decomp in &decomps {
+        let mut witnesses = [&[][..], &[][..], &[][..]];
+        let mut strides = [0usize; MAX_FRONTIER_ARITY];
+        let mut counts = [0u64; MAX_FRONTIER_ARITY];
+        let mut original_pairs = 1u64;
+        let mut filtered_pairs = 1u64;
+        let mut missing_or_empty = false;
+
+        for (pos, &child_k) in decomp.parts().iter().enumerate() {
+            let Some(level) = index.level(child_k) else {
+                missing_or_empty = true;
+                break;
+            };
+            let original_count = level.num_forms() as u64;
+            if original_count == 0 {
+                missing_or_empty = true;
+                break;
+            }
+            original_pairs = original_pairs
+                .checked_mul(original_count)
+                .ok_or_else(|| format!("pair count overflow at K={k}"))?;
+
+            if let Some((packed, kept_n)) = packed_by_pos[pos].get(&child_k) {
+                witnesses[pos] = packed.as_slice();
+                counts[pos] = *kept_n;
+            } else {
+                witnesses[pos] = &level.arena;
+                counts[pos] = original_count;
+            }
+            if counts[pos] == 0 {
+                missing_or_empty = true;
+                break;
+            }
+            if counts[pos] > u32::MAX as u64 {
+                return Err(format!(
+                    "R_{child_k} has {} forms at child position {pos}, exceeds u32::MAX",
+                    counts[pos]
+                ));
+            }
+            filtered_pairs = filtered_pairs
+                .checked_mul(counts[pos])
+                .ok_or_else(|| format!("pair count overflow at K={k}"))?;
+            strides[pos] = level.stride as usize;
+        }
+
+        if missing_or_empty {
+            sources.push(DecompSrc::empty(spec.arity));
             continue;
-        };
-        let Some(rb) = index.level(kb) else {
-            sources.push(empty_source());
-            continue;
-        };
-        let (witnesses_b, num_b) = if let Some((packed, kept_n)) = packed_b_for_kb.get(&kb) {
-            layer_pairs_skipped +=
-                skipped_pairs_from_filter(ra.num_forms(), rb.num_forms(), *kept_n);
-            (packed.as_slice(), *kept_n)
-        } else {
-            (&rb.arena[..], rb.num_forms() as u64)
-        };
+        }
+
+        layer_pairs_skipped += original_pairs.saturating_sub(filtered_pairs);
         sources.push(DecompSrc {
-            witnesses_a: &ra.arena,
-            stride_a: ra.stride as usize,
-            witnesses_b,
-            stride_b: rb.stride as usize,
-            num_b,
+            witnesses,
+            strides,
+            counts,
+            arity: spec.arity,
         });
     }
 
@@ -470,38 +615,50 @@ fn run_single_layer(
 
     // Main decomposition loop: run the kernel, drain the output into
     // the tree, spill when full.
-    for (d_idx, _decomp) in decomps.iter().enumerate() {
+    for d_idx in 0..decomps.len() {
         let d_idx_u16: u16 = u16::try_from(d_idx)
             .map_err(|_| format!("decomp index {d_idx} exceeds u16 — widen the Entry field."))?;
         let src = &sources[d_idx];
-        if src.witnesses_a.is_empty() || src.witnesses_b.is_empty() || src.num_b == 0 {
+        if src.counts.iter().take(src.arity).any(|&count| count == 0) {
             continue;
         }
-        let num_a_u64 = (src.witnesses_a.len() / src.stride_a) as u64;
-        let num_b_u64 = src.num_b;
-        if num_a_u64 == 0 || num_b_u64 == 0 {
-            continue;
-        }
-
-        // `_decomp` (ka, kb) is intentionally unused — decomp sizes are
-        // implicit via the DecompSrc strides, not re-derived here.
-
-        let pairs = num_a_u64 * num_b_u64;
+        let pairs = src.counts[..src.arity].iter().try_fold(1u64, |acc, n| {
+            acc.checked_mul(*n)
+                .ok_or_else(|| format!("pair count overflow at K={k}"))
+        })?;
         layer_pairs += pairs;
 
         let kernel_start = Instant::now();
-        let (fp_lo, fp_hi, valid, form_class, overflow) = launch_frontier_join(
-            ctx,
-            func,
-            outputs,
-            src.witnesses_a,
-            src.stride_a as u32,
-            num_a_u64,
-            src.witnesses_b,
-            src.stride_b as u32,
-            num_b_u64,
-            true,
-        )?;
+        let (fp_lo, fp_hi, valid, form_class, overflow) = match spec.arity {
+            2 => launch_frontier_join(
+                ctx,
+                func,
+                outputs,
+                src.witnesses[0],
+                src.strides[0] as u32,
+                src.counts[0],
+                src.witnesses[1],
+                src.strides[1] as u32,
+                src.counts[1],
+                true,
+            )?,
+            3 => launch_frontier_join_ternary(
+                ctx,
+                func,
+                outputs,
+                src.witnesses[0],
+                src.strides[0] as u32,
+                src.counts[0],
+                src.witnesses[1],
+                src.strides[1] as u32,
+                src.counts[1],
+                src.witnesses[2],
+                src.strides[2] as u32,
+                src.counts[2],
+                true,
+            )?,
+            _ => unreachable!("validated Candidate-Ext arity"),
+        };
         timing.kernel_ms += kernel_start.elapsed().as_millis() as u64;
         layer_overflow += overflow as u64;
 
@@ -590,15 +747,8 @@ fn run_single_layer(
             if let Some(entry) = novel_entries.iter().find(|e| e.fp == target_fp) {
                 *target_k = Some(k);
                 let src = &sources[entry.d_idx as usize];
-                if src.num_b > 0 {
-                    let (i, j) = split_pair_index(entry.pair_idx, src.num_b);
-                    let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-                    let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                    let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
-                    w.extend_from_slice(wa);
-                    w.extend_from_slice(wb);
-                    w.push(OP_EML_WITNESS);
-                    *target_witness = Some(w);
+                if src.counts.iter().take(src.arity).all(|&count| count > 0) {
+                    *target_witness = Some(build_join_witness(src, entry.pair_idx, spec.op_byte));
                 }
             }
         }
@@ -615,19 +765,14 @@ fn run_single_layer(
         .for_each(|(out_idx, out_slice)| {
             let entry = &novel_entries[out_idx];
             let src = &sources[entry.d_idx as usize];
-            if src.num_b == 0 {
+            if src.counts.iter().take(src.arity).any(|&count| count == 0) {
                 // Defensive: an empty source should not produce
                 // entries — but a silent bad index would corrupt
                 // the arena. Zero-fill matches the default and
                 // leaves the validation to the set-identity test.
                 return;
             }
-            let (i, j) = split_pair_index(entry.pair_idx, src.num_b);
-            let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-            let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-            out_slice[..wa.len()].copy_from_slice(wa);
-            out_slice[wa.len()..wa.len() + wb.len()].copy_from_slice(wb);
-            out_slice[wa.len() + wb.len()] = OP_EML_WITNESS;
+            write_join_witness(src, entry.pair_idx, spec.op_byte, out_slice);
         });
     timing.arena_ms += arena_start.elapsed().as_millis() as u64;
 

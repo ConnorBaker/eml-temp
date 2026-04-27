@@ -83,29 +83,7 @@ fn library_primitive_count() -> usize {
         "unclosed std::tuple<...> in library_primitives"
     );
     let body = &src[start..end];
-
-    // Top-level comma split, again respecting angle brackets.
-    let mut count = 0usize;
-    let mut any_content = false;
-    let mut inner_depth: i32 = 0;
-    for b in body.bytes() {
-        match b {
-            b'<' => inner_depth += 1,
-            b'>' => inner_depth -= 1,
-            b',' if inner_depth == 0 => {
-                if any_content {
-                    count += 1;
-                }
-                any_content = false;
-            }
-            c if !c.is_ascii_whitespace() => any_content = true,
-            _ => {}
-        }
-    }
-    if any_content {
-        count += 1;
-    }
-    count
+    split_top_level_comma_list(body).len()
 }
 
 const SEARCH_TARGETS: &[(&str, &str)] = &[
@@ -148,13 +126,38 @@ fn check_search_basis_targets(path: &str) {
         depth == 0 && end < bytes.len(),
         "unclosed Targets std::tuple<...> in {path}"
     );
-    let actual: Vec<&str> = compact[start..end].split(',').collect();
+    let actual = split_top_level_comma_list(&compact[start..end]);
     let expected: Vec<&str> = SEARCH_TARGETS.iter().map(|(_, ty)| *ty).collect();
     assert_eq!(
         actual, expected,
         "search target tuple drift in {path}; host target-name ids and device Targets order must agree"
     );
     println!("cargo:rerun-if-changed={path}");
+}
+
+fn split_top_level_comma_list(body: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut inner_depth: i32 = 0;
+    let mut start = 0usize;
+    for (idx, b) in body.bytes().enumerate() {
+        match b {
+            b'<' => inner_depth += 1,
+            b'>' => inner_depth -= 1,
+            b',' if inner_depth == 0 => {
+                let part = body[start..idx].trim();
+                if !part.is_empty() {
+                    parts.push(part);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = body[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
 }
 
 fn rewrite_kernel_max_leaves() -> u32 {

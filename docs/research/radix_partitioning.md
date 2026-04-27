@@ -2505,6 +2505,12 @@ cargo feature `candidate-ext`) + a `--driver ext` flag on the
 `tree-search frontier` subcommand. Wall-clock comparison against
 the existing in-memory driver (`launch_frontier::run_frontier_search`):
 
+As of 2026-04-27 the same Candidate-Ext host pipeline is basis-aware:
+EML uses the binary frontier kernel and TT uses the ternary TT frontier
+kernel. The K=17 measurements below are still the EML decision-rule
+numbers from 2026-04-22; the TT enablement was correctness-smoked at
+the first ternary join layer (`candidate_ext_tt_set_identity_k4_summary`).
+
 | Driver                            | Wall clock | K=17 layer | Kernel | Dedup/btree | Merge | Registry-merge | Arena |
 |-----------------------------------|-----------:|-----------:|-------:|------------:|------:|---------------:|------:|
 | In-memory (128-bit, reference)    | **8.90 s** | 7.92 s     | 413 ms | 4234 ms     | 918 ms | —              | 602 ms |

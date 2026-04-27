@@ -5,8 +5,9 @@
 //! optional baseline comparison.
 //!
 //! Covers three kernels by default — `search`, `pilot`, `frontier`
-//! — via the [`KernelKind`] selector. Kernel entry-point names come
-//! from [`gpu_search::kernels`] (the single source of truth).
+//! — via the [`KernelKind`] selector, and both GPU-backed bases via
+//! [`BenchBase`]. Kernel entry-point names come from
+//! [`gpu_search::kernels`] (the single source of truth).
 //!
 //! With `--features scheme-a` a fourth kernel — `frontier-scheme-a`
 //! — becomes available; it's the 64-bit single-channel fingerprint
@@ -69,6 +70,44 @@ const SCHEME_A_RAW_METRICS: &[&str] = &[
     "lts__t_bytes_op_write.sum.per_second",
 ];
 
+/// Which function basis to route through the profiled tree-search
+/// subcommand. Kept independent of [`KernelKind`] so adding a new
+/// theory requires one arity/name entry plus kernel mappings, not a
+/// separate copy of the whole bench harness.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BenchBase {
+    Eml,
+    Tt,
+}
+
+impl BenchBase {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "eml" => Ok(Self::Eml),
+            "tt" => Ok(Self::Tt),
+            other => Err(format!("unknown bench base '{other}'; expected eml | tt")),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Eml => "eml",
+            Self::Tt => "tt",
+        }
+    }
+
+    fn arity(self) -> u32 {
+        match self {
+            Self::Eml => 2,
+            Self::Tt => 3,
+        }
+    }
+
+    fn valid_k(self, k: u32) -> bool {
+        k >= 1 && (k - 1) % self.arity() == 0
+    }
+}
+
 /// Which kernel to profile. Each variant maps to a tree-search
 /// subcommand, an ncu `--kernel-name`, and a launch-selection rule
 /// (skip + count) that picks a single representative launch.
@@ -126,15 +165,24 @@ impl KernelKind {
         }
     }
 
-    /// ncu `--kernel-name` argument. Always the *binary* arity —
-    /// every path in this bench uses binary leaves.
-    fn ncu_kernel_name(&self) -> &'static str {
-        match self {
-            Self::Search => gpu_search::kernels::SEARCH_BINARY,
-            Self::Pilot => gpu_search::kernels::PILOT_BINARY,
-            Self::Frontier => gpu_search::kernels::FRONTIER_BINARY,
+    /// ncu `--kernel-name` argument. Always the binary-leaf alphabet;
+    /// the base controls the theory arity and kernel image.
+    fn ncu_kernel_name(&self, base: BenchBase) -> Result<&'static str, String> {
+        match (self, base) {
+            (Self::Search, BenchBase::Eml) => Ok(gpu_search::kernels::SEARCH_BINARY),
+            (Self::Search, BenchBase::Tt) => Ok(gpu_search::kernels::TT_SEARCH_BINARY),
+            (Self::Pilot, BenchBase::Eml) => Ok(gpu_search::kernels::PILOT_BINARY),
+            (Self::Pilot, BenchBase::Tt) => Ok(gpu_search::kernels::TT_PILOT_BINARY),
+            (Self::Frontier, BenchBase::Eml) => Ok(gpu_search::kernels::FRONTIER_BINARY),
+            (Self::Frontier, BenchBase::Tt) => Ok(gpu_search::kernels::TT_FRONTIER_TERNARY),
             #[cfg(feature = "scheme-a")]
-            Self::FrontierSchemeA => gpu_search::kernels::FRONTIER_BINARY_SCHEME_A,
+            (Self::FrontierSchemeA, BenchBase::Eml) => {
+                Ok(gpu_search::kernels::FRONTIER_BINARY_SCHEME_A)
+            }
+            #[cfg(feature = "scheme-a")]
+            (Self::FrontierSchemeA, BenchBase::Tt) => {
+                Err("frontier-scheme-a is an EML-only experimental kernel; use --base eml".into())
+            }
         }
     }
 
@@ -150,22 +198,37 @@ impl KernelKind {
     /// (see `main.rs`). The two paths produce identical launch-count
     /// structure so `launch_skip` can stay shared with
     /// [`Self::Frontier`].
-    fn subcommand_args(&self, target: &str, max_k: u32) -> Vec<String> {
-        match self {
+    fn subcommand_args(
+        &self,
+        base: BenchBase,
+        target: &str,
+        max_k: u32,
+    ) -> Result<Vec<String>, String> {
+        self.launch_skip(base, max_k)?;
+        let base_name = base.as_str();
+        Ok(match self {
             Self::Search => vec![
                 "search".into(),
                 max_k.to_string(),
                 target.into(),
                 "--base".into(),
-                "eml".into(),
+                base_name.into(),
                 "--gpu".into(),
             ],
-            Self::Pilot => vec!["pilot".into(), "--k-list".into(), max_k.to_string()],
+            Self::Pilot => vec![
+                "pilot".into(),
+                "--base".into(),
+                base_name.into(),
+                "--k-list".into(),
+                max_k.to_string(),
+            ],
             Self::Frontier => vec![
                 "frontier".into(),
                 target.into(),
                 "--max-k".into(),
                 max_k.to_string(),
+                "--base".into(),
+                base_name.into(),
             ],
             #[cfg(feature = "scheme-a")]
             Self::FrontierSchemeA => vec![
@@ -173,32 +236,54 @@ impl KernelKind {
                 target.into(),
                 "--max-k".into(),
                 max_k.to_string(),
+                "--base".into(),
+                base_name.into(),
             ],
-        }
+        })
     }
 
     /// How many kernel launches occur before the one we want to
     /// profile, so `ncu --launch-skip N --launch-count 1` points at
     /// the "representative" launch.
     ///
-    /// * Search — batched kernel, one launch per odd K, so at
-    ///   `--max-k K` the K-th launch is index (K-1)/2, skip that-1.
+    /// * Search — batched kernel, one launch per valid K, so at
+    ///   `--max-k K` the representative launch is the last valid K
+    ///   not exceeding max_k.
     /// * Pilot — one launch per K value in `--k-list`. We pass a
     ///   single K so skip 0.
-    /// * Frontier — one launch per decomposition per k. At `--max-k K`
-    ///   total launches = Σ_{k=3,5,…,K} (decomps at k, doubled when
-    ///   asymmetric). The last launch (the final decomp at max_k) is
-    ///   the one with the most pair-work; that's the interesting one
-    ///   to profile.
+    /// * Frontier — one launch per ordered decomposition per valid K.
+    ///   The last launch is the one with the deepest layer and is the
+    ///   representative launch to profile.
     /// * FrontierSchemeA — identical decomposition structure to
     ///   `Frontier`; the only difference is fingerprint width.
-    fn launch_skip(&self, max_k: u32) -> u32 {
+    fn launch_skip(&self, base: BenchBase, max_k: u32) -> Result<u32, String> {
+        self.ncu_kernel_name(base)?;
         match self {
-            Self::Search => (max_k + 1) / 2 - 1,
-            Self::Pilot => 0,
-            Self::Frontier => frontier_total_launches(max_k).saturating_sub(1),
+            Self::Search => {
+                if max_k == 0 {
+                    Err("search bench requires --max-k >= 1".into())
+                } else {
+                    Ok((max_k - 1) / base.arity())
+                }
+            }
+            Self::Pilot => {
+                if base.valid_k(max_k) {
+                    Ok(0)
+                } else {
+                    Err(format!(
+                        "pilot bench K={max_k} is invalid for base '{}' (arity {}); \
+                         valid K satisfy K = {}*n + 1",
+                        base.as_str(),
+                        base.arity(),
+                        base.arity(),
+                    ))
+                }
+            }
+            Self::Frontier => frontier_total_launches(max_k, base.arity())
+                .and_then(|n| frontier_launch_skip_from_total(base, max_k, n)),
             #[cfg(feature = "scheme-a")]
-            Self::FrontierSchemeA => frontier_total_launches(max_k).saturating_sub(1),
+            Self::FrontierSchemeA => frontier_total_launches(max_k, base.arity())
+                .and_then(|n| frontier_launch_skip_from_total(base, max_k, n)),
         }
     }
 
@@ -216,26 +301,77 @@ impl KernelKind {
     }
 }
 
-/// Matches the decomposition enumeration in
-/// `launch_frontier.rs::run_frontier_search_with`. Used to derive
-/// the `--launch-skip` that lands on the final, largest-pair-count
-/// kernel invocation at K = max_k.
-fn frontier_total_launches(max_k: u32) -> u32 {
-    let mut total = 0u32;
-    let mut k = 3u32;
-    while k <= max_k {
-        let mut a = 1u32;
-        while 2 * a + 1 <= k {
-            let b = k - a - 1;
-            total += 1;
-            if a != b {
-                total += 1;
-            }
-            a += 2;
+/// Matches the ordered decomposition enumeration in
+/// `launch_frontier.rs::frontier_decompositions_for_arity`. Used to
+/// derive the `--launch-skip` that lands on the final frontier kernel
+/// invocation not exceeding `max_k`.
+fn frontier_total_launches(max_k: u32, arity: u32) -> Result<u32, String> {
+    match arity {
+        2 | 3 => {}
+        other => {
+            return Err(format!(
+                "bench frontier launch counter does not support arity {other}"
+            ));
         }
-        k += 2;
     }
+
+    let mut total = 0u32;
+    let mut k = arity + 1;
+    while k <= max_k {
+        total += frontier_decomposition_count(k, arity);
+        k += arity;
+    }
+    Ok(total)
+}
+
+fn frontier_decomposition_count(k: u32, arity: u32) -> u32 {
+    fn count(slot: u32, arity: u32, remaining: u32, acc: &mut u32) {
+        if slot == arity {
+            if remaining >= 1 && (remaining - 1) % arity == 0 {
+                *acc += 1;
+            }
+            return;
+        }
+
+        let slots_left_after_this = arity - slot;
+        let min_rest = slots_left_after_this.saturating_sub(1);
+        let mut size = 1u32;
+        while size + min_rest <= remaining {
+            count(slot + 1, arity, remaining - size, acc);
+            size += arity;
+        }
+    }
+
+    if k <= arity || (k - 1) % arity != 0 {
+        return 0;
+    }
+    let mut total = 0;
+    count(1, arity, k - 1, &mut total);
     total
+}
+
+fn frontier_launch_skip_from_total(base: BenchBase, max_k: u32, total: u32) -> Result<u32, String> {
+    let first_join_k = base.arity() + 1;
+    if max_k < first_join_k || !base.valid_k(max_k) {
+        return Err(format!(
+            "frontier bench K={max_k} is invalid for base '{}' (arity {}); \
+             valid frontier K values are >= {first_join_k} and satisfy K = {}*n + 1",
+            base.as_str(),
+            base.arity(),
+            base.arity(),
+        ));
+    }
+    if total == 0 {
+        Err(format!(
+            "frontier bench needs at least one join launch for base '{}' (arity {}); \
+             use --max-k >= {}",
+            base.as_str(),
+            base.arity(),
+            base.arity() + 1,
+        ))
+    } else {
+        Ok(total - 1)
+    }
 }
 
 /// A parsed set of ncu metrics.
@@ -707,6 +843,7 @@ fn find_ncu() -> Option<PathBuf> {
 /// Full bench configuration. Stays a plain struct so the CLI
 /// can set fields individually without constructing defaults first.
 pub struct BenchConfig<'a> {
+    pub base: BenchBase,
     pub kernel: KernelKind,
     pub target: &'a str,
     pub max_k: u32,
@@ -721,11 +858,19 @@ pub struct BenchConfig<'a> {
 pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
     let exe = find_self();
     let kernel_str = cfg.kernel.as_str();
-    let base_args = cfg.kernel.subcommand_args(cfg.target, cfg.max_k);
+    let base_str = cfg.base.as_str();
+    let base_args = cfg
+        .kernel
+        .subcommand_args(cfg.base, cfg.target, cfg.max_k)
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2);
+        });
 
     // --- Wall-clock runs ---
     eprintln!(
-        "Running {} wall-clock iteration(s) for {kernel_str} kernel (target={}, max_k={})...",
+        "Running {} wall-clock iteration(s) for {base_str} {kernel_str} kernel \
+         (target={}, max_k={})...",
         cfg.runs, cfg.target, cfg.max_k
     );
     let mut wall_times_ms = Vec::with_capacity(cfg.runs as usize);
@@ -738,6 +883,21 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
             .output()
             .expect("failed to run tree-search subcommand");
         let elapsed = start.elapsed();
+        if !output.status.success() {
+            eprintln!(
+                "tree-search subcommand failed during bench run {i}/{} (status {})",
+                cfg.runs, output.status
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if !stdout.trim().is_empty() {
+                eprintln!("stdout:\n{stdout}");
+            }
+            if !stderr.trim().is_empty() {
+                eprintln!("stderr:\n{stderr}");
+            }
+            std::process::exit(output.status.code().unwrap_or(1));
+        }
         wall_times_ms.push(elapsed.as_secs_f64() * 1000.0);
 
         // Search reports "Time: ..., Hits: N" on stderr. Pilot and
@@ -773,16 +933,25 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
                 let report_path = cfg.ncu_report.map(|p| p.to_path_buf()).unwrap_or_else(|| {
                     let dir = std::env::temp_dir();
                     dir.join(format!(
-                        "eml_bench_{kernel_str}_{}_k{}",
+                        "{base_str}_bench_{kernel_str}_{}_k{}",
                         cfg.target, cfg.max_k
                     ))
                 });
 
-                let kernel_name = cfg.kernel.ncu_kernel_name();
-                let launch_skip = cfg.kernel.launch_skip(cfg.max_k);
+                let kernel_name = cfg.kernel.ncu_kernel_name(cfg.base).unwrap_or_else(|e| {
+                    eprintln!("{e}");
+                    std::process::exit(2);
+                });
+                let launch_skip = cfg
+                    .kernel
+                    .launch_skip(cfg.base, cfg.max_k)
+                    .unwrap_or_else(|e| {
+                        eprintln!("{e}");
+                        std::process::exit(2);
+                    });
 
                 eprintln!(
-                    "Profiling {kernel_str} kernel '{kernel_name}' \
+                    "Profiling {base_str} {kernel_str} kernel '{kernel_name}' \
                      (launch-skip {launch_skip}, ~40s per launch)..."
                 );
                 let mut ncu_cmd = Command::new(&ncu_exe);
@@ -838,7 +1007,7 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
     // --- Print results ---
     eprintln!();
     eprintln!(
-        "=== Results: {kernel_str} kernel, target={} K≤{} ===",
+        "=== Results: {base_str} {kernel_str} kernel, target={} K≤{} ===",
         cfg.target, cfg.max_k
     );
     eprintln!();
@@ -1072,11 +1241,31 @@ mod tests {
     fn frontier_launch_count_matches_enumeration() {
         // Hand-enumerated counts for small K — see commentary on the
         // function itself for the derivation.
-        assert_eq!(frontier_total_launches(3), 1);
-        assert_eq!(frontier_total_launches(5), 1 + 2);
-        assert_eq!(frontier_total_launches(7), 1 + 2 + 3);
-        assert_eq!(frontier_total_launches(11), 1 + 2 + 3 + 4 + 5);
-        assert_eq!(frontier_total_launches(17), 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8);
+        assert_eq!(frontier_total_launches(3, 2).unwrap(), 1);
+        assert_eq!(frontier_total_launches(5, 2).unwrap(), 1 + 2);
+        assert_eq!(frontier_total_launches(7, 2).unwrap(), 1 + 2 + 3);
+        assert_eq!(frontier_total_launches(11, 2).unwrap(), 1 + 2 + 3 + 4 + 5);
+        assert_eq!(
+            frontier_total_launches(17, 2).unwrap(),
+            1 + 2 + 3 + 4 + 5 + 6 + 7 + 8
+        );
+
+        // TT uses ordered ternary decompositions with K = 3*n + 1.
+        assert_eq!(frontier_total_launches(4, 3).unwrap(), 1);
+        assert_eq!(frontier_total_launches(7, 3).unwrap(), 1 + 3);
+        assert_eq!(frontier_total_launches(10, 3).unwrap(), 1 + 3 + 6);
+        assert_eq!(frontier_total_launches(13, 3).unwrap(), 1 + 3 + 6 + 10);
+        assert!(frontier_total_launches(7, 4).is_err());
+    }
+
+    #[test]
+    fn bench_base_parse_and_k_shape() {
+        assert_eq!(BenchBase::parse("eml").unwrap(), BenchBase::Eml);
+        assert_eq!(BenchBase::parse("tt").unwrap(), BenchBase::Tt);
+        assert!(BenchBase::parse("bogus").is_err());
+        assert!(BenchBase::Eml.valid_k(17));
+        assert!(BenchBase::Tt.valid_k(13));
+        assert!(!BenchBase::Tt.valid_k(17));
     }
 
     #[test]
@@ -1099,17 +1288,57 @@ mod tests {
         // constants — if the kernels module renames, the bench's name
         // resolution rename in lockstep (and vice versa).
         assert_eq!(
-            KernelKind::Search.ncu_kernel_name(),
+            KernelKind::Search.ncu_kernel_name(BenchBase::Eml).unwrap(),
             gpu_search::kernels::SEARCH_BINARY
         );
         assert_eq!(
-            KernelKind::Pilot.ncu_kernel_name(),
+            KernelKind::Pilot.ncu_kernel_name(BenchBase::Eml).unwrap(),
             gpu_search::kernels::PILOT_BINARY
         );
         assert_eq!(
-            KernelKind::Frontier.ncu_kernel_name(),
+            KernelKind::Frontier
+                .ncu_kernel_name(BenchBase::Eml)
+                .unwrap(),
             gpu_search::kernels::FRONTIER_BINARY
         );
+        assert_eq!(
+            KernelKind::Search.ncu_kernel_name(BenchBase::Tt).unwrap(),
+            gpu_search::kernels::TT_SEARCH_BINARY
+        );
+        assert_eq!(
+            KernelKind::Pilot.ncu_kernel_name(BenchBase::Tt).unwrap(),
+            gpu_search::kernels::TT_PILOT_BINARY
+        );
+        assert_eq!(
+            KernelKind::Frontier.ncu_kernel_name(BenchBase::Tt).unwrap(),
+            gpu_search::kernels::TT_FRONTIER_TERNARY
+        );
+        assert_eq!(
+            KernelKind::Search.launch_skip(BenchBase::Eml, 17).unwrap(),
+            8
+        );
+        assert_eq!(
+            KernelKind::Search.launch_skip(BenchBase::Tt, 13).unwrap(),
+            4
+        );
+        assert_eq!(
+            KernelKind::Search.launch_skip(BenchBase::Tt, 14).unwrap(),
+            4
+        );
+        assert!(KernelKind::Pilot.launch_skip(BenchBase::Tt, 14).is_err());
+        assert_eq!(
+            KernelKind::Search
+                .subcommand_args(BenchBase::Tt, "mul", 13)
+                .unwrap(),
+            vec!["search", "13", "mul", "--base", "tt", "--gpu"]
+        );
+        assert_eq!(
+            KernelKind::Frontier
+                .subcommand_args(BenchBase::Tt, "mul", 13)
+                .unwrap(),
+            vec!["frontier", "mul", "--max-k", "13", "--base", "tt"]
+        );
+        assert!(KernelKind::Frontier.launch_skip(BenchBase::Tt, 14).is_err());
     }
 
     #[cfg(feature = "scheme-a")]
@@ -1124,21 +1353,22 @@ mod tests {
         let k = KernelKind::parse("frontier-scheme-a").unwrap();
         assert!(matches!(k, KernelKind::FrontierSchemeA));
         assert_eq!(
-            k.ncu_kernel_name(),
+            k.ncu_kernel_name(BenchBase::Eml).unwrap(),
             gpu_search::kernels::FRONTIER_BINARY_SCHEME_A
         );
+        assert!(k.ncu_kernel_name(BenchBase::Tt).is_err());
         assert_eq!(k.as_str(), "frontier-scheme-a");
         // launch_skip and subcommand_args mirror the 128-bit frontier.
         assert_eq!(
-            k.launch_skip(17),
-            KernelKind::Frontier.launch_skip(17),
+            k.launch_skip(BenchBase::Eml, 17),
+            KernelKind::Frontier.launch_skip(BenchBase::Eml, 17),
             "Scheme A frontier must track the default frontier's \
              launch-enumeration so a single --launch-skip derivation \
              hits the final decomposition"
         );
         assert_eq!(
-            k.subcommand_args("mul", 17),
-            KernelKind::Frontier.subcommand_args("mul", 17),
+            k.subcommand_args(BenchBase::Eml, "mul", 17),
+            KernelKind::Frontier.subcommand_args(BenchBase::Eml, "mul", 17),
             "Scheme A frontier reuses the `frontier` subcommand; \
              the scheme-a feature switches the dispatch in main.rs"
         );

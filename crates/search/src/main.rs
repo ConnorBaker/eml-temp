@@ -70,6 +70,9 @@ enum Commands {
         /// (see docs/research/smaller_fingerprints.md §7 Exp 3).
         #[arg(long, default_value = "search")]
         kernel: String,
+        /// Base function to profile: eml | tt.
+        #[arg(long, default_value = "eml")]
+        base: String,
         /// Target function (used by search and frontier; ignored by pilot).
         #[arg(default_value = "mul")]
         target: String,
@@ -234,6 +237,7 @@ fn main() {
         }
         Commands::Bench {
             kernel,
+            base,
             target,
             max_k,
             runs,
@@ -243,12 +247,21 @@ fn main() {
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (kernel, target, max_k, runs, no_profile, report, baseline);
+                let _ = (
+                    kernel, base, target, max_k, runs, no_profile, report, baseline,
+                );
                 eprintln!("bench requires --features gpu");
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
             {
+                let bench_base = match bench::BenchBase::parse(&base) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                };
                 let kernel_kind = match bench::KernelKind::parse(&kernel) {
                     Ok(k) => k,
                     Err(e) => {
@@ -257,6 +270,7 @@ fn main() {
                     }
                 };
                 bench::run_bench(bench::BenchConfig {
+                    base: bench_base,
                     kernel: kernel_kind,
                     target: &target,
                     max_k,
@@ -537,31 +551,47 @@ fn main() {
             // silent fall-through to the in-memory driver.
             #[cfg(all(feature = "gpu", feature = "candidate-ext", not(feature = "scheme-a")))]
             if driver == "ext" {
-                if base != "eml" {
-                    eprintln!("--driver ext currently supports --base eml only");
+                if base != "eml" && base != "tt" {
+                    eprintln!("Unknown base: {base}. Available: eml, tt");
                     std::process::exit(1);
                 }
-                let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
+                let target_fp = (if base == "tt" {
+                    gpu_search::tt_target_fingerprint(&target)
+                } else {
+                    gpu_search::target_fingerprint(&target)
+                })
+                .unwrap_or_else(|| {
                     eprintln!(
                         "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
                     );
                     std::process::exit(1);
                 });
-                let seeds = gpu_search::default_binary_seeds();
                 let cfg = gpu_search::candidate_ext::CandidateExtConfig {
                     verbose: true,
                     ..Default::default()
                 };
                 let start = std::time::Instant::now();
-                match gpu_search::candidate_ext::run_candidate_ext_search(
-                    &seeds,
-                    Some(target_fp),
-                    max_k,
-                    cfg,
-                ) {
+                let result = if base == "tt" {
+                    let seeds = gpu_search::default_binary_seeds_tt();
+                    gpu_search::candidate_ext::run_candidate_ext_search_tt(
+                        &seeds,
+                        Some(target_fp),
+                        max_k,
+                        cfg,
+                    )
+                } else {
+                    let seeds = gpu_search::default_binary_seeds();
+                    gpu_search::candidate_ext::run_candidate_ext_search(
+                        &seeds,
+                        Some(target_fp),
+                        max_k,
+                        cfg,
+                    )
+                };
+                match result {
                     Ok(r) => {
                         eprintln!(
-                            "\n=== Frontier search (Candidate-Ext, target={target}, max_k={max_k}) ==="
+                            "\n=== Frontier search (Candidate-Ext, base={base}, target={target}, max_k={max_k}) ==="
                         );
                         println!("k,new_forms");
                         let mut cum = 0u64;
@@ -655,8 +685,8 @@ fn main() {
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
-            if base == "tt" && driver != "memory" {
-                eprintln!("TT frontier currently supports --driver memory only");
+            if base == "tt" && driver != "memory" && driver != "ext" {
+                eprintln!("TT frontier currently supports --driver memory or ext only");
                 std::process::exit(1);
             }
             // When `--features scheme-a` is active, the frontier

@@ -89,7 +89,9 @@ visibility table, and a fingerprint-contract summary.
   `max_k` and report the smallest K at which `target` appears. The
   frontier's output is retained in host memory and can be walked by
   downstream tools. TT is also wired through `--base tt`; valid TT K
-  values satisfy `K = 3*n + 1` and currently use the in-memory driver.
+  values satisfy `K = 3*n + 1`. The `memory` and `ext` drivers both
+  support EML and TT; build with `--features candidate-ext` to expose
+  `--driver ext`.
 - **`equiv-audit --max-k 11`** — runs `frontier` then egglog-reduces
   every form in every layer through the generated kernel-rule oracle.
   Reports "missed merges" — structurally-distinct GPU canonical forms
@@ -207,6 +209,9 @@ CUDA_ARCH=sm_89 cargo build --release -p tree-search --features gpu
 # Full benchmark: 3 wall-clock runs + ncu profile + formatted metrics table
 target/release/tree-search bench mul --max-k 17 --runs 3
 
+# TT uses the same bench harness. Valid TT K values satisfy K = 3*n + 1.
+target/release/tree-search bench mul --base tt --max-k 13 --runs 3
+
 # Save report for later comparison
 target/release/tree-search bench mul --max-k 17 --runs 3 --report /tmp/baseline
 
@@ -231,6 +236,10 @@ ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
 The bench subcommand outputs a formatted table of key ncu metrics:
 Duration, IPC, Memory Throughput, L1/L2 hit rates, Warp Cycles Per
 Instruction, Active Threads Per Warp, Registers Per Thread, and Occupancy.
+
+`tree-search bench` supports `--base eml` and `--base tt` for
+`search`, `pilot`, and `frontier`. The Scheme A diagnostic kernel is
+EML-only; use `--base eml --kernel frontier-scheme-a`.
 
 **Scatter experiments are separate.** `tree-search bench` only knows
 about `search`, `pilot`, `frontier`, and `frontier-scheme-a`. The
@@ -289,6 +298,15 @@ ncu --target-processes application-only \
     --set full \
     -f -o /tmp/eml_mul_k17 \
     target/release/tree-search search 17 mul --base eml --gpu
+
+# Profile TT K=13 (5th valid launch: K=1,4,7,10,13 -> skip 4).
+ncu --target-processes application-only \
+    --kernel-name-base function \
+    --kernel-name search_kernel_tt_binary_batched \
+    --launch-skip 4 --launch-count 1 \
+    --set full \
+    -f -o /tmp/tt_mul_k13 \
+    target/release/tree-search search 13 mul --base tt --gpu
 
 # View full report
 ncu --import /tmp/eml_mul_k17.ncu-rep --details-all

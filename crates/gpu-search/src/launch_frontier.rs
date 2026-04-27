@@ -152,7 +152,7 @@ pub(crate) struct JoinDecomposition {
     parts: [u32; MAX_FRONTIER_ARITY],
     arity: usize,
 }
-const MAX_FRONTIER_ARITY: usize = 3;
+pub(crate) const MAX_FRONTIER_ARITY: usize = 3;
 pub(crate) type PackedFilteredLevels = std::collections::HashMap<u32, (Vec<u8>, u64)>;
 
 const PACKED_CANDIDATE_CLASS_BITS: u32 = 3;
@@ -259,7 +259,7 @@ pub fn split_pair_index(pair_idx: PairIndex, num_b: u64) -> (usize, usize) {
 }
 
 #[inline]
-fn split_join_index_fixed(
+pub(crate) fn split_join_index_fixed(
     mut join_idx: JoinIndex,
     counts: &[u64; MAX_FRONTIER_ARITY],
     arity: usize,
@@ -290,7 +290,7 @@ impl JoinDecomposition {
         }
     }
 
-    fn parts(&self) -> &[u32] {
+    pub(crate) fn parts(&self) -> &[u32] {
         &self.parts[..self.arity]
     }
 }
@@ -349,7 +349,7 @@ pub(crate) fn frontier_decompositions_for_arity(
 }
 
 #[inline]
-#[cfg_attr(not(feature = "candidate-ext"), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn skipped_pairs_from_filter(num_a: usize, num_b: usize, kept_b: u64) -> u64 {
     (num_a as u64).saturating_mul((num_b as u64).saturating_sub(kept_b))
 }
@@ -1353,16 +1353,16 @@ pub struct LayerTiming {
 }
 
 #[derive(Clone, Copy)]
-struct FrontierBasisSpec {
-    name: &'static str,
-    arity: usize,
-    op_byte: u8,
-    module: &'static KernelModuleSpec,
-    kernel_name: &'static str,
-    classify_seed_leaf: fn(u8) -> u8,
+pub(crate) struct FrontierBasisSpec {
+    pub(crate) name: &'static str,
+    pub(crate) arity: usize,
+    pub(crate) op_byte: u8,
+    pub(crate) module: &'static KernelModuleSpec,
+    pub(crate) kernel_name: &'static str,
+    pub(crate) classify_seed_leaf: fn(u8) -> u8,
 }
 
-const EML_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
+pub(crate) const EML_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
     name: "eml",
     arity: 2,
     op_byte: OP_EML_WITNESS,
@@ -1371,7 +1371,7 @@ const EML_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
     classify_seed_leaf: classify_eml_seed_leaf,
 };
 
-const TT_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
+pub(crate) const TT_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
     name: "tt",
     arity: 3,
     op_byte: OP_TT_WITNESS,
@@ -1380,7 +1380,7 @@ const TT_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
     classify_seed_leaf: classify_tt_seed_leaf,
 };
 
-fn classify_eml_seed_leaf(leaf: u8) -> u8 {
+pub(crate) fn classify_eml_seed_leaf(leaf: u8) -> u8 {
     match leaf {
         LEAF_ONE => FORM_CLASS_POS_RAT,
         LEAF_NEGINF => FORM_CLASS_NEGINF,
@@ -1388,7 +1388,7 @@ fn classify_eml_seed_leaf(leaf: u8) -> u8 {
     }
 }
 
-fn classify_tt_seed_leaf(leaf: u8) -> u8 {
+pub(crate) fn classify_tt_seed_leaf(leaf: u8) -> u8 {
     match leaf {
         LEAF_ONE => FORM_CLASS_POS_RAT,
         LEAF_TT_NEGINF => FORM_CLASS_NEGINF,
@@ -2321,7 +2321,7 @@ pub(crate) fn packed_filtered_levels_at_pos<H: BasisFrontierHooks>(
 /// Binary EML compatibility wrapper used by Candidate-Ext and older
 /// tests. New arity-aware callers should use
 /// [`packed_filtered_levels_at_pos`].
-#[cfg_attr(not(feature = "candidate-ext"), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn packed_filtered_right_levels<H: BasisFrontierHooks>(
     index: &FrontierIndex,
     decomps: &[Decomposition],

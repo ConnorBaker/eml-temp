@@ -110,6 +110,12 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                 && Basis::leaf_expr(&s, binary[3]) == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
+    Runtime::init(&s);
+    out[i++] = (Basis::leaf_expr(&s, binary[3]) == theory::tt::EXPR_NEGINF
+                && backend::gpu::tt::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
+                && backend::gpu::tt::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF)
+               && !Runtime::overflowed(s);
+
     out[i++] = (backend::gpu::tt::witness_leaf_expr(0) == theory::tt::EXPR_RAT_ONE
                 && backend::gpu::tt::witness_leaf_expr(1) == theory::tt::EXPR_VAR0
                 && backend::gpu::tt::witness_leaf_expr(2) == theory::tt::EXPR_VAR1
@@ -176,6 +182,16 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
     Expr mul_n1 = Runtime::mul(&s, theory::tt::EXPR_NEGINF, theory::tt::EXPR_VAR1);
     Expr mul_1n = Runtime::mul(&s, theory::tt::EXPR_VAR1, theory::tt::EXPR_NEGINF);
     out[i++] = (mul_n1 == mul_1n && mul_n1 == theory::tt::EXPR_NEGINF)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    Expr mul_v2n = Runtime::mul(&s, theory::tt::EXPR_VAR2, theory::tt::EXPR_NEGINF);
+    Expr mul_nv2 = Runtime::mul(&s, theory::tt::EXPR_NEGINF, theory::tt::EXPR_VAR2);
+    out[i++] = (mul_v2n == mul_nv2
+                && mul_v2n == theory::tt::EXPR_NEGINF
+                && syntax::tt::commutative_needs_swap(
+                    syntax::tt::disc_v<syntax::tt::Var2>, 7,
+                    syntax::tt::disc_v<syntax::tt::NegInf>, 1))
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);
