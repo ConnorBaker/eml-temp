@@ -121,10 +121,12 @@ pub fn num_internal(arity: usize, num_leaves: u32) -> usize {
     (leaves - 1) / (arity - 1)
 }
 
+#[inline(always)]
 pub fn child_leaves_for_internal(arity: usize, child_internal: usize) -> u32 {
     ((arity - 1) * child_internal + 1) as u32
 }
 
+#[inline(always)]
 pub fn shape_count(shape_counts: &[u64], internal: usize) -> u64 {
     shape_counts.get(internal).copied().unwrap_or(0)
 }
@@ -149,6 +151,7 @@ pub fn child_plan(
 /// This is the allocation-free path used by hot CPU enumeration for supported
 /// bases. The dynamic [`child_plan`] API remains available for formatting,
 /// tests, and genuinely runtime-selected experimental arities.
+#[inline(always)]
 pub fn child_plan_fixed<const ARITY: usize>(
     num_leaves: u32,
     shape_rank: u64,
@@ -189,6 +192,40 @@ pub fn child_plan_fixed<const ARITY: usize>(
         out[i] = (child_leaves_for_internal(ARITY, partition[i]), rank_i);
     }
     out
+}
+
+#[inline(always)]
+pub fn child_plan_fixed_ternary(
+    num_leaves: u32,
+    shape_rank: u64,
+    shape_counts: &[u64],
+) -> [(u32, u64); 3] {
+    let internal = num_internal(3, num_leaves);
+    assert!(internal > 0, "child_plan requires an internal node");
+    let mut rank = shape_rank;
+    let mut out = [(0u32, 0u64); 3];
+    let remaining = internal - 1;
+    for a_internal in 0..=remaining {
+        for b_internal in 0..=(remaining - a_internal) {
+            let c_internal = remaining - a_internal - b_internal;
+            let b_count = shape_count(shape_counts, b_internal);
+            let c_count = shape_count(shape_counts, c_internal);
+            let suffix_bc = b_count.saturating_mul(c_count);
+            let block = shape_count(shape_counts, a_internal).saturating_mul(suffix_bc);
+            if rank < block {
+                let rank_a = if suffix_bc == 0 { 0 } else { rank / suffix_bc };
+                let rem = if suffix_bc == 0 { 0 } else { rank % suffix_bc };
+                let rank_b = if c_count == 0 { 0 } else { rem / c_count };
+                let rank_c = if c_count == 0 { 0 } else { rem % c_count };
+                out[0] = (child_leaves_for_internal(3, a_internal), rank_a);
+                out[1] = (child_leaves_for_internal(3, b_internal), rank_b);
+                out[2] = (child_leaves_for_internal(3, c_internal), rank_c);
+                return out;
+            }
+            rank -= block;
+        }
+    }
+    panic!("shape_rank {shape_rank} out of range for ternary internal={internal}");
 }
 
 fn find_partition_fixed<const ARITY: usize>(

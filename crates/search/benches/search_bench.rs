@@ -10,8 +10,9 @@ use std::marker::PhantomData;
 use expr_dag::{Base, DagOps, Eml, ExprDag, LeafKind, NodeId, SearchDag, Tt};
 use tree_search::enumerate::{
     FixedLeafPolicy, FixedSearchBase, MAX_STACK_LEAVES, MinimalLeaves, evaluate_tree_specialized,
-    fuss_catalan_table, leaf_code_to_stack,
+    evaluate_tree_tt_specialized, fuss_catalan_table, leaf_code_to_fixed, leaf_code_to_stack,
 };
+use tree_search::targets::TargetMatch;
 
 // ── Realistic hot path: evaluate a K=17 tree at one eval point ───────────
 
@@ -146,6 +147,18 @@ struct EnumerationDecodeCase<B, P, const ARITY: usize, const TARGET_VARS: usize>
     shape_counts: Vec<u64>,
 }
 
+struct EnumerationDecodeMatchCase {
+    base: Eml,
+    num_leaves: u32,
+    shape_rank: u64,
+    leaf_code: u64,
+    eval_points: [[(i64, u64); 2]; 3],
+    expected: [(i64, u64); 3],
+    dynamic_targets: [TargetMatch; 3],
+    dag: Box<SearchDag>,
+    shape_counts: Vec<u64>,
+}
+
 fn leaf_value<D: DagOps + ?Sized>(dag: &mut D, kind: LeafKind, vars: &[NodeId]) -> NodeId {
     match kind {
         LeafKind::One => dag.rat(1, 1),
@@ -228,6 +241,26 @@ fn setup_enumeration_decode_case(kind: u8) -> EnumerationDecodeCase<Eml, Minimal
     }
 }
 
+fn setup_enumeration_decode_match_case(_: u8) -> EnumerationDecodeMatchCase {
+    let k = 17;
+    let num_internal = ((k - 1) as usize) / 2;
+    EnumerationDecodeMatchCase {
+        base: Eml,
+        num_leaves: num_internal as u32 + 1,
+        shape_rank: 1_337,
+        leaf_code: 51_313,
+        eval_points: [[(2, 1), (3, 1)], [(3, 1), (5, 1)], [(5, 1), (7, 1)]],
+        expected: [(6, 1), (15, 1), (35, 1)],
+        dynamic_targets: [
+            TargetMatch::Rat(6, 1),
+            TargetMatch::Rat(15, 1),
+            TargetMatch::Rat(35, 1),
+        ],
+        dag: Box::new(SearchDag::new()),
+        shape_counts: fuss_catalan_table(2, num_internal),
+    }
+}
+
 fn evaluate_fixed_enumeration_case<B, const ARITY: usize>(
     mut case: FixedEnumerationCase<B, ARITY>,
 ) -> NodeId
@@ -250,7 +283,19 @@ where
 fn evaluate_enumeration_case(case: EnumerationCase) -> NodeId {
     match case {
         EnumerationCase::Eml(case) => evaluate_fixed_enumeration_case::<Eml, 2>(case),
-        EnumerationCase::Tt(case) => evaluate_fixed_enumeration_case::<Tt, 3>(case),
+        EnumerationCase::Tt(mut case) => {
+            let mut leaf_offset = 0usize;
+            evaluate_tree_tt_specialized(
+                &case.base,
+                case.dag.as_mut(),
+                case.num_leaves,
+                case.shape_rank,
+                &case.leaf_code[..case.leaf_len],
+                &mut leaf_offset,
+                &case.leaf_values[..case.leaf_value_len],
+                &case.shape_counts,
+            )
+        }
     }
 }
 
@@ -265,8 +310,6 @@ where
     assert!(case.num_leaves as usize <= MAX_STACK_LEAVES);
     assert!(TARGET_VARS <= MAX_STACK_LEAVES);
     assert!(num_types as usize <= MAX_STACK_LEAVES);
-    let (leaf_stack, leaf_len) = leaf_code_to_stack(case.num_leaves, case.leaf_code, num_types);
-    let leaf_code = &leaf_stack[..leaf_len];
 
     case.dag.clear();
     let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
@@ -279,17 +322,118 @@ where
     );
     let leaf_values = &leaf_stack_values[..leaf_value_len];
 
-    let mut leaf_offset = 0usize;
-    evaluate_tree_specialized::<B, ARITY>(
-        &case.base,
-        case.dag.as_mut(),
-        case.num_leaves,
-        case.shape_rank,
-        leaf_code,
-        &mut leaf_offset,
-        leaf_values,
-        &case.shape_counts,
-    )
+    macro_rules! fixed {
+        ($num_leaves:literal) => {{
+            let leaf_stack = leaf_code_to_fixed::<$num_leaves>(case.leaf_code, num_types);
+            let mut leaf_offset = 0usize;
+            evaluate_tree_specialized::<B, ARITY>(
+                &case.base,
+                case.dag.as_mut(),
+                $num_leaves,
+                case.shape_rank,
+                &leaf_stack,
+                &mut leaf_offset,
+                leaf_values,
+                &case.shape_counts,
+            )
+        }};
+    }
+    match case.num_leaves {
+        9 => fixed!(9),
+        16 => fixed!(16),
+        _ => {
+            let (leaf_stack, leaf_len) =
+                leaf_code_to_stack(case.num_leaves, case.leaf_code, num_types);
+            let leaf_code = &leaf_stack[..leaf_len];
+            let mut leaf_offset = 0usize;
+            evaluate_tree_specialized::<B, ARITY>(
+                &case.base,
+                case.dag.as_mut(),
+                case.num_leaves,
+                case.shape_rank,
+                leaf_code,
+                &mut leaf_offset,
+                leaf_values,
+                &case.shape_counts,
+            )
+        }
+    }
+}
+
+fn evaluate_decode_match_static(mut case: EnumerationDecodeMatchCase) -> bool {
+    let leaf_stack = leaf_code_to_fixed::<9>(
+        case.leaf_code,
+        <MinimalLeaves as FixedLeafPolicy<2>>::num_types(),
+    );
+
+    for pi in 0..3 {
+        case.dag.clear();
+        let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let leaf_value_len = <MinimalLeaves as FixedLeafPolicy<2>>::fill_values(
+            case.dag.as_mut(),
+            &case.eval_points[pi],
+            &mut var_stack,
+            &mut leaf_stack_values,
+        );
+        let leaf_values = &leaf_stack_values[..leaf_value_len];
+        let mut leaf_offset = 0usize;
+        let result = evaluate_tree_specialized::<Eml, 2>(
+            &case.base,
+            case.dag.as_mut(),
+            case.num_leaves,
+            case.shape_rank,
+            &leaf_stack,
+            &mut leaf_offset,
+            leaf_values,
+            &case.shape_counts,
+        );
+        let (p, q) = case.expected[pi];
+        if !case.dag.is_rat(result, p, q) {
+            return false;
+        }
+    }
+    true
+}
+
+fn evaluate_decode_match_dynamic(mut case: EnumerationDecodeMatchCase) -> bool {
+    let leaf_stack = leaf_code_to_fixed::<9>(
+        case.leaf_code,
+        <MinimalLeaves as FixedLeafPolicy<2>>::num_types(),
+    );
+
+    for pi in 0..3 {
+        case.dag.clear();
+        let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let leaf_value_len = <MinimalLeaves as FixedLeafPolicy<2>>::fill_values(
+            case.dag.as_mut(),
+            &case.eval_points[pi],
+            &mut var_stack,
+            &mut leaf_stack_values,
+        );
+        let var_values = &var_stack[..2];
+        let leaf_values = &leaf_stack_values[..leaf_value_len];
+        let mut leaf_offset = 0usize;
+        let result = evaluate_tree_specialized::<Eml, 2>(
+            &case.base,
+            case.dag.as_mut(),
+            case.num_leaves,
+            case.shape_rank,
+            &leaf_stack,
+            &mut leaf_offset,
+            leaf_values,
+            &case.shape_counts,
+        );
+        let ok = match case.dynamic_targets[pi] {
+            TargetMatch::Rat(p, q) => case.dag.is_rat(result, p, q),
+            TargetMatch::Dag(f) => result == f(case.dag.as_mut(), var_values),
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
 }
 
 // ── Benchmark definitions ────────────────────────────────────────────────
@@ -346,6 +490,18 @@ fn bench_nary_enumeration_decode_eval(
     black_box(evaluate_enumeration_decode_case(black_box(case)))
 }
 
+#[library_benchmark]
+#[bench::eml_k17_static_match(args = [0], setup = setup_enumeration_decode_match_case)]
+fn bench_nary_enumeration_decode_match_static(case: EnumerationDecodeMatchCase) -> bool {
+    black_box(evaluate_decode_match_static(black_box(case)))
+}
+
+#[library_benchmark]
+#[bench::eml_k17_dynamic_match(args = [0], setup = setup_enumeration_decode_match_case)]
+fn bench_nary_enumeration_decode_match_dynamic(case: EnumerationDecodeMatchCase) -> bool {
+    black_box(evaluate_decode_match_dynamic(black_box(case)))
+}
+
 library_benchmark_group!(
     name = hot_path;
     benchmarks =
@@ -356,7 +512,9 @@ library_benchmark_group!(
         bench_exp_normalization,
         bench_sub_normalization,
         bench_nary_enumeration_eval,
-        bench_nary_enumeration_decode_eval
+        bench_nary_enumeration_decode_eval,
+        bench_nary_enumeration_decode_match_static,
+        bench_nary_enumeration_decode_match_dynamic
 );
 
 main!(library_benchmark_groups = hot_path);

@@ -17,6 +17,7 @@ pub const MAX_STACK_LEAVES: usize = 16;
 /// Decode leaf code into a stack-allocated array (no heap allocation).
 /// Supports up to `MAX_STACK_LEAVES` leaves. Panics if
 /// `num_leaves > MAX_STACK_LEAVES`.
+#[inline(always)]
 pub fn leaf_code_to_stack(
     num_leaves: u32,
     mut code: u64,
@@ -33,6 +34,51 @@ pub fn leaf_code_to_stack(
         code /= num_types;
     }
     (leaves, n)
+}
+
+/// Decode a fixed-size leaf assignment.
+#[inline(always)]
+pub fn leaf_code_to_fixed<const NUM_LEAVES: usize>(
+    mut code: u64,
+    num_types: u64,
+) -> [u8; NUM_LEAVES] {
+    assert!(
+        NUM_LEAVES <= MAX_STACK_LEAVES,
+        "leaf_code_to_fixed supports at most {MAX_STACK_LEAVES} leaves, got {NUM_LEAVES}"
+    );
+    let mut leaves = [0u8; NUM_LEAVES];
+    for i in (0..NUM_LEAVES).rev() {
+        leaves[i] = (code % num_types) as u8;
+        code /= num_types;
+    }
+    leaves
+}
+
+#[inline(always)]
+pub fn increment_leaf_code<const NUM_LEAVES: usize>(
+    leaves: &mut [u8; NUM_LEAVES],
+    num_types: u8,
+) -> bool {
+    for idx in (0..NUM_LEAVES).rev() {
+        let next = leaves[idx] + 1;
+        if next < num_types {
+            leaves[idx] = next;
+            return false;
+        }
+        leaves[idx] = 0;
+    }
+    true
+}
+
+#[inline(always)]
+pub fn pow_u64_const<const EXP: usize>(base: u64) -> u64 {
+    let mut out = 1u64;
+    let mut idx = 0usize;
+    while idx < EXP {
+        out = out.saturating_mul(base);
+        idx += 1;
+    }
+    out
 }
 
 /// Base operation with compile-time-known search arity.
@@ -150,6 +196,7 @@ impl<const TARGET_VARS: usize> FixedLeafPolicy<TARGET_VARS> for FullExtendedReal
 }
 
 /// Evaluate a tree for a concrete base and compile-time-known arity.
+#[inline(always)]
 pub fn evaluate_tree_specialized<B, const ARITY: usize>(
     base: &B,
     dag: &mut SearchDag,
@@ -195,6 +242,54 @@ where
         child_values[idx] = child;
     }
     base.apply_search_fixed(dag, &child_values)
+}
+
+/// Evaluate a TT tree using direct ternary child-plan unranking.
+///
+/// Keeping this as a separate TT path avoids perturbing the binary EML
+/// monomorphization, which is sensitive in the microbenchmarks.
+#[inline(always)]
+pub fn evaluate_tree_tt_specialized(
+    base: &Tt,
+    dag: &mut SearchDag,
+    num_leaves: u32,
+    shape_rank: u64,
+    leaf_code: &[u8],
+    leaf_offset: &mut usize,
+    leaf_values: &[NodeId],
+    shape_counts: &[u64],
+) -> NodeId {
+    if num_leaves == 1 {
+        let t = leaf_code[*leaf_offset] as usize;
+        *leaf_offset += 1;
+        return leaf_values[t];
+    }
+
+    let children = shape::child_plan_fixed_ternary(num_leaves, shape_rank, shape_counts);
+    let mut child_values = [NodeId::ZERO; 3];
+    for idx in 0..3 {
+        let (child_leaves, child_rank) = children[idx];
+        let child = evaluate_tree_tt_specialized(
+            base,
+            dag,
+            child_leaves,
+            child_rank,
+            leaf_code,
+            leaf_offset,
+            leaf_values,
+            shape_counts,
+        );
+        if idx == 0 && dag.is_undef(child) {
+            let skipped = children[(idx + 1)..]
+                .iter()
+                .map(|(leaves, _)| *leaves as usize)
+                .sum::<usize>();
+            *leaf_offset += skipped;
+            return dag.undef();
+        }
+        child_values[idx] = child;
+    }
+    base.apply3_to(dag, child_values[0], child_values[1], child_values[2])
 }
 
 /// Format an arity-polymorphic tree as an S-expression using the base's tag.

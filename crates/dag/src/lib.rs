@@ -200,7 +200,7 @@ impl Leaf {
 pub struct Eml;
 
 impl Eml {
-    #[inline]
+    #[inline(always)]
     pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
         let exp_l = dag.exp(left);
         let ln_r = dag.ln(right);
@@ -258,7 +258,7 @@ impl Base for Eml {
 /// using logarithmic identities.
 pub struct Tt;
 
-#[inline]
+#[inline(always)]
 fn tt_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     let eml = Eml;
     let exp_x = dag.exp(x);
@@ -266,7 +266,7 @@ fn tt_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     eml.apply_to(dag, neg_inf, exp_x)
 }
 
-#[inline]
+#[inline(always)]
 fn tt_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     let eml = Eml;
     let ln_x = dag.ln(x);
@@ -275,7 +275,7 @@ fn tt_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     eml.apply_to(dag, ln_x, exp_neg_y)
 }
 
-#[inline]
+#[inline(always)]
 fn tt_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     let ln_x = dag.ln(x);
     let ln_y = dag.ln(y);
@@ -283,7 +283,7 @@ fn tt_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     dag.exp(sum)
 }
 
-#[inline]
+#[inline(always)]
 fn tt_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     let ln_x = dag.ln(x);
     let neg_ln_x = tt_neg(dag, ln_x);
@@ -335,7 +335,7 @@ impl Base for Tt {
 }
 
 impl Tt {
-    #[inline]
+    #[inline(always)]
     pub fn apply3_to<D: DagOps + ?Sized>(
         &self,
         dag: &mut D,
@@ -354,7 +354,7 @@ impl Tt {
         tt_mul(dag, left, right)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId {
         debug_assert_eq!(children.len(), 3, "TT base has arity 3");
         let [a, b, c] = children else {
@@ -451,7 +451,7 @@ impl ExprDag {
     }
 
     /// Clear all nodes without deallocating. Reuse for next evaluation.
-    #[inline]
+    #[inline(always)]
     pub fn clear(&mut self) {
         self.nodes.clear();
         self.rats.clear();
@@ -463,14 +463,14 @@ impl ExprDag {
         self.undef_id = None;
     }
 
-    #[inline]
+    #[inline(always)]
     fn push_node(&mut self, expr: Expr) -> NodeId {
         let id = NodeId(self.nodes.len() as u32);
         self.nodes.push(expr);
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_rat(&mut self, p: i64, q: u64) -> NodeId {
         for &(rp, rq, id) in &self.rats {
             if rp == p && rq == q {
@@ -482,7 +482,7 @@ impl ExprDag {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_exp(&mut self, child: NodeId) -> NodeId {
         for &(c, id) in &self.exps {
             if c == child {
@@ -494,7 +494,7 @@ impl ExprDag {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_ln(&mut self, child: NodeId) -> NodeId {
         for &(c, id) in &self.lns {
             if c == child {
@@ -506,7 +506,7 @@ impl ExprDag {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         for &(sa, sb, id) in &self.subs {
             if sa == a && sb == b {
@@ -518,12 +518,12 @@ impl ExprDag {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, id: NodeId) -> &Expr {
         &self.nodes[id.0 as usize]
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn rat(&mut self, p: i64, q: u64) -> NodeId {
         assert!(q > 0);
         if p == 0 {
@@ -536,7 +536,7 @@ impl ExprDag {
         self.intern_rat(p / g as i64, q / g)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn neginf(&mut self) -> NodeId {
         if let Some(id) = self.neginf_id {
             return id;
@@ -545,7 +545,7 @@ impl ExprDag {
         self.neginf_id = Some(id);
         id
     }
-    #[inline]
+    #[inline(always)]
     pub fn posinf(&mut self) -> NodeId {
         if let Some(id) = self.posinf_id {
             return id;
@@ -554,7 +554,7 @@ impl ExprDag {
         self.posinf_id = Some(id);
         id
     }
-    #[inline]
+    #[inline(always)]
     pub fn undef(&mut self) -> NodeId {
         if let Some(id) = self.undef_id {
             return id;
@@ -564,7 +564,7 @@ impl ExprDag {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn exp(&mut self, child: NodeId) -> NodeId {
         match self.get(child).clone() {
             Expr::Rat(0, _) => self.rat(1, 1),
@@ -576,7 +576,7 @@ impl ExprDag {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn ln(&mut self, child: NodeId) -> NodeId {
         match self.get(child).clone() {
             Expr::Rat(1, 1) => self.rat(0, 1),
@@ -589,7 +589,7 @@ impl ExprDag {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         // Indeterminate forms must be caught before the a == b identity check.
         // These are singletons, so a == b would be true, but ∞ - ∞ and ⊥ - ⊥
@@ -662,12 +662,12 @@ impl ExprDag {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
         matches!(self.get(id), Expr::Rat(rp, rq) if *rp == p && *rq == q)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_undef(&self, id: NodeId) -> bool {
         matches!(self.get(id), Expr::Undef)
     }
@@ -687,43 +687,43 @@ impl ExprDag {
 }
 
 impl DagOps for ExprDag {
-    #[inline]
+    #[inline(always)]
     fn get(&self, id: NodeId) -> &Expr {
         ExprDag::get(self, id)
     }
-    #[inline]
+    #[inline(always)]
     fn rat(&mut self, p: i64, q: u64) -> NodeId {
         ExprDag::rat(self, p, q)
     }
-    #[inline]
+    #[inline(always)]
     fn neginf(&mut self) -> NodeId {
         ExprDag::neginf(self)
     }
-    #[inline]
+    #[inline(always)]
     fn posinf(&mut self) -> NodeId {
         ExprDag::posinf(self)
     }
-    #[inline]
+    #[inline(always)]
     fn undef(&mut self) -> NodeId {
         ExprDag::undef(self)
     }
-    #[inline]
+    #[inline(always)]
     fn exp(&mut self, child: NodeId) -> NodeId {
         ExprDag::exp(self, child)
     }
-    #[inline]
+    #[inline(always)]
     fn ln(&mut self, child: NodeId) -> NodeId {
         ExprDag::ln(self, child)
     }
-    #[inline]
+    #[inline(always)]
     fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         ExprDag::sub(self, a, b)
     }
-    #[inline]
+    #[inline(always)]
     fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
         ExprDag::is_rat(self, id, p, q)
     }
-    #[inline]
+    #[inline(always)]
     fn is_undef(&self, id: NodeId) -> bool {
         ExprDag::is_undef(self, id)
     }
@@ -789,94 +789,116 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         self.undef_id = None;
     }
 
-    #[inline]
+    #[inline(always)]
     fn push_node(&mut self, expr: Expr) -> NodeId {
-        assert!(
-            self.nodes_len < CAP,
-            "FixedExprDag capacity {CAP} exceeded; increase CPU_SEARCH_POOL_SIZE"
-        );
-        let id = NodeId(self.nodes_len as u32);
-        self.nodes[self.nodes_len] = expr;
-        self.nodes_len += 1;
+        if self.nodes_len >= CAP {
+            panic!("FixedExprDag capacity {CAP} exceeded; increase CPU_SEARCH_POOL_SIZE");
+        }
+        let idx = self.nodes_len;
+        let id = NodeId(idx as u32);
+        // Capacity was checked above; avoiding the second bounds check matters
+        // in the CPU search hot loop.
+        unsafe {
+            *self.nodes.get_unchecked_mut(idx) = expr;
+        }
+        self.nodes_len = idx + 1;
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_rat(&mut self, p: i64, q: u64) -> NodeId {
-        for &(rp, rq, id) in &self.rats[..self.rats_len] {
+        let mut idx = 0usize;
+        while idx < self.rats_len {
+            let (rp, rq, id) = unsafe { *self.rats.get_unchecked(idx) };
             if rp == p && rq == q {
                 return id;
             }
+            idx += 1;
         }
-        assert!(
-            self.rats_len < CAP,
-            "FixedExprDag rat table capacity {CAP} exceeded"
-        );
+        if self.rats_len >= CAP {
+            panic!("FixedExprDag rat table capacity {CAP} exceeded");
+        }
         let id = self.push_node(Expr::Rat(p, q));
-        self.rats[self.rats_len] = (p, q, id);
+        unsafe {
+            *self.rats.get_unchecked_mut(self.rats_len) = (p, q, id);
+        }
         self.rats_len += 1;
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_exp(&mut self, child: NodeId) -> NodeId {
-        for &(c, id) in &self.exps[..self.exps_len] {
+        let mut idx = 0usize;
+        while idx < self.exps_len {
+            let (c, id) = unsafe { *self.exps.get_unchecked(idx) };
             if c == child {
                 return id;
             }
+            idx += 1;
         }
-        assert!(
-            self.exps_len < CAP,
-            "FixedExprDag exp table capacity {CAP} exceeded"
-        );
+        if self.exps_len >= CAP {
+            panic!("FixedExprDag exp table capacity {CAP} exceeded");
+        }
         let id = self.push_node(Expr::Exp(child));
-        self.exps[self.exps_len] = (child, id);
+        unsafe {
+            *self.exps.get_unchecked_mut(self.exps_len) = (child, id);
+        }
         self.exps_len += 1;
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_ln(&mut self, child: NodeId) -> NodeId {
-        for &(c, id) in &self.lns[..self.lns_len] {
+        let mut idx = 0usize;
+        while idx < self.lns_len {
+            let (c, id) = unsafe { *self.lns.get_unchecked(idx) };
             if c == child {
                 return id;
             }
+            idx += 1;
         }
-        assert!(
-            self.lns_len < CAP,
-            "FixedExprDag ln table capacity {CAP} exceeded"
-        );
+        if self.lns_len >= CAP {
+            panic!("FixedExprDag ln table capacity {CAP} exceeded");
+        }
         let id = self.push_node(Expr::Ln(child));
-        self.lns[self.lns_len] = (child, id);
+        unsafe {
+            *self.lns.get_unchecked_mut(self.lns_len) = (child, id);
+        }
         self.lns_len += 1;
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn intern_sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        for &(sa, sb, id) in &self.subs[..self.subs_len] {
+        let mut idx = 0usize;
+        while idx < self.subs_len {
+            let (sa, sb, id) = unsafe { *self.subs.get_unchecked(idx) };
             if sa == a && sb == b {
                 return id;
             }
+            idx += 1;
         }
-        assert!(
-            self.subs_len < CAP,
-            "FixedExprDag sub table capacity {CAP} exceeded"
-        );
+        if self.subs_len >= CAP {
+            panic!("FixedExprDag sub table capacity {CAP} exceeded");
+        }
         let id = self.push_node(Expr::Sub(a, b));
-        self.subs[self.subs_len] = (a, b, id);
+        unsafe {
+            *self.subs.get_unchecked_mut(self.subs_len) = (a, b, id);
+        }
         self.subs_len += 1;
         id
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, id: NodeId) -> &Expr {
         let idx = id.0 as usize;
-        assert!(idx < self.nodes_len, "invalid FixedExprDag node id {idx}");
-        &self.nodes[idx]
+        if idx >= self.nodes_len {
+            panic!("invalid FixedExprDag node id {idx}");
+        }
+        unsafe { self.nodes.get_unchecked(idx) }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn rat(&mut self, p: i64, q: u64) -> NodeId {
         assert!(q > 0);
         if p == 0 {
@@ -889,7 +911,7 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         self.intern_rat(p / g as i64, q / g)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn neginf(&mut self) -> NodeId {
         if let Some(id) = self.neginf_id {
             return id;
@@ -899,7 +921,7 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn posinf(&mut self) -> NodeId {
         if let Some(id) = self.posinf_id {
             return id;
@@ -909,7 +931,7 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn undef(&mut self) -> NodeId {
         if let Some(id) = self.undef_id {
             return id;
@@ -919,7 +941,7 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn exp(&mut self, child: NodeId) -> NodeId {
         match *self.get(child) {
             Expr::Rat(0, _) => self.rat(1, 1),
@@ -931,7 +953,7 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn ln(&mut self, child: NodeId) -> NodeId {
         match *self.get(child) {
             Expr::Rat(1, 1) => self.rat(0, 1),
@@ -944,7 +966,7 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         if self.is_undef(a) || self.is_undef(b) {
             return self.undef();
@@ -1003,55 +1025,55 @@ impl<const CAP: usize> FixedExprDag<CAP> {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
         matches!(self.get(id), Expr::Rat(rp, rq) if *rp == p && *rq == q)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_undef(&self, id: NodeId) -> bool {
         matches!(self.get(id), Expr::Undef)
     }
 }
 
 impl<const CAP: usize> DagOps for FixedExprDag<CAP> {
-    #[inline]
+    #[inline(always)]
     fn get(&self, id: NodeId) -> &Expr {
         FixedExprDag::get(self, id)
     }
-    #[inline]
+    #[inline(always)]
     fn rat(&mut self, p: i64, q: u64) -> NodeId {
         FixedExprDag::rat(self, p, q)
     }
-    #[inline]
+    #[inline(always)]
     fn neginf(&mut self) -> NodeId {
         FixedExprDag::neginf(self)
     }
-    #[inline]
+    #[inline(always)]
     fn posinf(&mut self) -> NodeId {
         FixedExprDag::posinf(self)
     }
-    #[inline]
+    #[inline(always)]
     fn undef(&mut self) -> NodeId {
         FixedExprDag::undef(self)
     }
-    #[inline]
+    #[inline(always)]
     fn exp(&mut self, child: NodeId) -> NodeId {
         FixedExprDag::exp(self, child)
     }
-    #[inline]
+    #[inline(always)]
     fn ln(&mut self, child: NodeId) -> NodeId {
         FixedExprDag::ln(self, child)
     }
-    #[inline]
+    #[inline(always)]
     fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         FixedExprDag::sub(self, a, b)
     }
-    #[inline]
+    #[inline(always)]
     fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
         FixedExprDag::is_rat(self, id, p, q)
     }
-    #[inline]
+    #[inline(always)]
     fn is_undef(&self, id: NodeId) -> bool {
         FixedExprDag::is_undef(self, id)
     }
@@ -1069,7 +1091,7 @@ impl Default for ExprDag {
     }
 }
 
-#[inline]
+#[inline(always)]
 fn gcd(mut a: u64, mut b: u64) -> u64 {
     while b != 0 {
         let r = a % b;
