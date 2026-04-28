@@ -9,7 +9,10 @@ mod kernel_config {
     include!(concat!(env!("OUT_DIR"), "/kernel_config.rs"));
 }
 
-pub(crate) use kernel_config::{MAX_HITS, MAX_LEAVES, SEARCH_TARGET_NAMES, SEARCH_TARGET_VARS};
+pub(crate) use kernel_config::{
+    KERNEL_SPECIALIZATIONS, KernelSpecialization, KernelWorkload, MAX_HITS, MAX_LEAVES,
+    SEARCH_TARGET_NAMES, SEARCH_TARGET_VARS,
+};
 
 pub(crate) fn search_target_name_to_id(name: &str) -> Option<u32> {
     SEARCH_TARGET_NAMES
@@ -23,6 +26,27 @@ pub(crate) fn search_target_expected_vars(name: &str) -> Option<usize> {
         .iter()
         .position(|candidate| *candidate == name)
         .map(|id| SEARCH_TARGET_VARS[id])
+}
+
+pub(crate) fn kernel_specialization(
+    workload: KernelWorkload,
+    base_name: &str,
+    target_vars: usize,
+) -> Option<&'static KernelSpecialization> {
+    KERNEL_SPECIALIZATIONS.iter().find(|spec| {
+        spec.workload == workload && spec.base_name == base_name && spec.target_vars == target_vars
+    })
+}
+
+pub(crate) fn supported_kernel_target_vars(
+    workload: KernelWorkload,
+    base_name: &str,
+) -> Vec<usize> {
+    KERNEL_SPECIALIZATIONS
+        .iter()
+        .filter(|spec| spec.workload == workload && spec.base_name == base_name)
+        .map(|spec| spec.target_vars)
+        .collect()
 }
 
 pub(crate) fn k_to_internal_and_leaves(k: u32, arity: usize) -> Result<(usize, u32), String> {
@@ -73,5 +97,31 @@ mod tests {
         assert!(k_to_internal_and_leaves(2, 3).is_err());
         assert!(k_to_internal_and_leaves(3, 3).is_err());
         assert!(k_to_internal_and_leaves(5, 3).is_err());
+    }
+
+    #[test]
+    fn generated_search_target_views_stay_aligned() {
+        let search_targets = kernel_config::SEARCH_TARGETS;
+        assert_eq!(SEARCH_TARGET_NAMES.len(), search_targets.len());
+        assert_eq!(SEARCH_TARGET_VARS.len(), search_targets.len());
+        for (idx, target) in search_targets.iter().enumerate() {
+            assert_eq!(SEARCH_TARGET_NAMES[idx], target.name);
+            assert_eq!(SEARCH_TARGET_VARS[idx], target.target_vars);
+            assert!(
+                target.device_ty.starts_with("Target"),
+                "unexpected device target type name {}",
+                target.device_ty
+            );
+        }
+    }
+
+    #[test]
+    fn generated_kernel_manifest_covers_expected_aot_shapes() {
+        assert!(kernel_specialization(KernelWorkload::Search, "eml", 1).is_some());
+        assert!(kernel_specialization(KernelWorkload::Search, "eml", 2).is_some());
+        assert!(kernel_specialization(KernelWorkload::Search, "tt", 1).is_some());
+        assert!(kernel_specialization(KernelWorkload::Search, "tt", 2).is_some());
+        assert!(kernel_specialization(KernelWorkload::Search, "tt", 3).is_none());
+        assert!(kernel_specialization(KernelWorkload::Pilot, "tt", 3).is_some());
     }
 }

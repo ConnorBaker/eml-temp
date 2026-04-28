@@ -2427,10 +2427,10 @@ asserts every `static_assert` passes.
 | `eml_search_basis.cuh` | Leaf alphabet, `Combine<EmlRuntime>`, `Target` dispatch |
 | `kernel_pilot_fingerprint.cuh` | Basis-generic `pool_subtree_hash` + pilot implementation template |
 | `kernel_frontier.cuh` | Frontier implementation template |
-| `kernel_search.cu` | Search kernel entry (`search_kernel_rewrite_{unary,binary}_batched`) |
-| `kernel_tt.cu` | TT search kernel entry (`search_kernel_tt_{unary,binary}_batched`) |
-| `kernel_pilot.cu` | EML pilot kernel entry (`pilot_fingerprint_kernel_{unary,binary}_batched`) |
-| `kernel_tt_pilot.cu` | TT pilot kernel entry (`pilot_fingerprint_kernel_tt_{unary,binary}_batched`) |
+| `kernel_search.cu` | EML search kernel entries (`search_kernel_rewrite_vars{1,2}_batched`) |
+| `kernel_tt.cu` | TT search kernel entries (`search_kernel_tt_vars{1,2}_batched`) |
+| `kernel_pilot.cu` | EML pilot kernel entries (`pilot_fingerprint_kernel_vars{1,2}_batched`) |
+| `kernel_tt_pilot.cu` | TT pilot kernel entries (`pilot_fingerprint_kernel_tt_vars{1,2,3}_batched`) |
 | `kernel_frontier_ep.cu` | EML frontier kernel entry (`frontier_join_kernel_binary`) |
 | `kernel_tt_frontier_ep.cu` | TT frontier kernel entry (`frontier_join_kernel_tt_ternary`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |

@@ -119,25 +119,25 @@ fn both_batched_kernels_present() {
     use gpu_search::kernels;
     let ptx = ptx_text();
     assert!(
-        ptx.contains(kernels::SEARCH_UNARY),
-        "unary batched kernel ({}) missing from PTX",
-        kernels::SEARCH_UNARY
+        ptx.contains(kernels::SEARCH_VARS1),
+        "vars1 batched kernel ({}) missing from PTX",
+        kernels::SEARCH_VARS1
     );
     assert!(
-        ptx.contains(kernels::SEARCH_BINARY),
-        "binary batched kernel ({}) missing from PTX",
-        kernels::SEARCH_BINARY
+        ptx.contains(kernels::SEARCH_VARS2),
+        "vars2 batched kernel ({}) missing from PTX",
+        kernels::SEARCH_VARS2
     );
     let tt_ptx = ptx_text_at(&tt_search_ptx_path());
     assert!(
-        tt_ptx.contains(kernels::TT_SEARCH_UNARY),
-        "TT unary batched kernel ({}) missing from PTX",
-        kernels::TT_SEARCH_UNARY
+        tt_ptx.contains(kernels::TT_SEARCH_VARS1),
+        "TT vars1 batched kernel ({}) missing from PTX",
+        kernels::TT_SEARCH_VARS1
     );
     assert!(
-        tt_ptx.contains(kernels::TT_SEARCH_BINARY),
-        "TT binary batched kernel ({}) missing from PTX",
-        kernels::TT_SEARCH_BINARY
+        tt_ptx.contains(kernels::TT_SEARCH_VARS2),
+        "TT vars2 batched kernel ({}) missing from PTX",
+        kernels::TT_SEARCH_VARS2
     );
 }
 
@@ -167,19 +167,42 @@ fn non_search_ptx_have_no_vprintf() {
     }
 }
 
+/// Full leaf policies are supported by the basis templates, but the
+/// production kernels instantiate only the minimal policy. The leaf
+/// alphabet must stay inline/switch-based rather than leaking unused
+/// policy arrays into every PTX image.
+#[test]
+fn production_ptx_has_no_extended_leaf_globals() {
+    for (name, path) in [
+        ("search", search_ptx_path()),
+        ("tt-search", tt_search_ptx_path()),
+        ("pilot", pilot_ptx_path()),
+        ("tt-pilot", tt_pilot_ptx_path()),
+        ("frontier", frontier_ptx_path()),
+        ("tt-frontier", tt_frontier_ptx_path()),
+        ("scatter", scatter_ptx_path()),
+    ] {
+        let ptx = ptx_text_at(&path);
+        assert!(
+            !ptx.contains("EXTENDED_LEAVES"),
+            "{name} PTX contains unused FullExtendedReal leaf globals"
+        );
+    }
+}
+
 /// Expected entry points are present in each PTX blob.
 #[test]
 fn per_kernel_entry_points_present() {
     use gpu_search::kernels;
     let tt_search = ptx_text_at(&tt_search_ptx_path());
-    assert!(tt_search.contains(kernels::TT_SEARCH_UNARY));
-    assert!(tt_search.contains(kernels::TT_SEARCH_BINARY));
+    assert!(tt_search.contains(kernels::TT_SEARCH_VARS1));
+    assert!(tt_search.contains(kernels::TT_SEARCH_VARS2));
     let pilot = ptx_text_at(&pilot_ptx_path());
-    assert!(pilot.contains(kernels::PILOT_UNARY));
-    assert!(pilot.contains(kernels::PILOT_BINARY));
+    assert!(pilot.contains(kernels::PILOT_VARS1));
+    assert!(pilot.contains(kernels::PILOT_VARS2));
     let tt_pilot = ptx_text_at(&tt_pilot_ptx_path());
-    assert!(tt_pilot.contains(kernels::TT_PILOT_UNARY));
-    assert!(tt_pilot.contains(kernels::TT_PILOT_BINARY));
+    assert!(tt_pilot.contains(kernels::TT_PILOT_VARS1));
+    assert!(tt_pilot.contains(kernels::TT_PILOT_VARS2));
     assert!(tt_pilot.contains(kernels::TT_PILOT_VARS3));
     let frontier = ptx_text_at(&frontier_ptx_path());
     assert!(frontier.contains(kernels::FRONTIER_BINARY));

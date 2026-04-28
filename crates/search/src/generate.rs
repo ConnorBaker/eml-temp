@@ -2,91 +2,245 @@
 
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
-    catalan_table, evaluate_tree, format_tree_sexp, leaf_code_to_array, leaf_code_to_stack,
+    FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_STACK_LEAVES, MinimalLeaves,
+    evaluate_tree_specialized, format_tree_sexp_nary, fuss_catalan_table, leaf_code_to_stack,
 };
 use crate::targets::{self, TargetMatch};
 use expr_dag::cost::CostModel;
 use expr_dag::egglog_runner;
-use expr_dag::{Base, ExprDag, LeafKind, NodeId};
+use expr_dag::{Base, Eml, LeafPolicy, NodeId, SearchDag, Tt};
 use rayon::prelude::*;
 use std::fs;
 use std::io::Write;
+use std::marker::PhantomData;
 use std::time::Instant;
 
+trait LeafMap: Copy + Send + Sync {
+    fn target_vars(self) -> usize;
+    fn policy(self) -> LeafPolicy;
+    fn num_types(self) -> u64;
+    fn fill_values(
+        self,
+        dag: &mut SearchDag,
+        eval_point: &[(i64, u64)],
+        var_values: &mut [NodeId; MAX_STACK_LEAVES],
+        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+    ) -> usize;
+}
+
+struct StaticLeafMap<P, const TARGET_VARS: usize>(PhantomData<P>);
+
+impl<P, const TARGET_VARS: usize> StaticLeafMap<P, TARGET_VARS> {
+    fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<P, const TARGET_VARS: usize> Clone for StaticLeafMap<P, TARGET_VARS> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<P, const TARGET_VARS: usize> Copy for StaticLeafMap<P, TARGET_VARS> {}
+
+impl<P, const TARGET_VARS: usize> LeafMap for StaticLeafMap<P, TARGET_VARS>
+where
+    P: FixedLeafPolicy<TARGET_VARS> + Send + Sync,
+{
+    #[inline]
+    fn target_vars(self) -> usize {
+        TARGET_VARS
+    }
+
+    #[inline]
+    fn policy(self) -> LeafPolicy {
+        P::POLICY
+    }
+
+    #[inline]
+    fn num_types(self) -> u64 {
+        P::num_types()
+    }
+
+    #[inline]
+    fn fill_values(
+        self,
+        dag: &mut SearchDag,
+        eval_point: &[(i64, u64)],
+        var_values: &mut [NodeId; MAX_STACK_LEAVES],
+        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+    ) -> usize {
+        P::fill_values(dag, eval_point, var_values, leaf_values)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DynamicLeafMap {
+    target_vars: usize,
+    policy: LeafPolicy,
+}
+
+impl LeafMap for DynamicLeafMap {
+    #[inline]
+    fn target_vars(self) -> usize {
+        self.target_vars
+    }
+
+    #[inline]
+    fn policy(self) -> LeafPolicy {
+        self.policy
+    }
+
+    #[inline]
+    fn num_types(self) -> u64 {
+        match self.policy {
+            LeafPolicy::Minimal => (self.target_vars + 2) as u64,
+            LeafPolicy::FullExtendedReal => (self.target_vars + 4) as u64,
+        }
+    }
+
+    #[inline]
+    fn fill_values(
+        self,
+        dag: &mut SearchDag,
+        eval_point: &[(i64, u64)],
+        var_values: &mut [NodeId; MAX_STACK_LEAVES],
+        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+    ) -> usize {
+        debug_assert_eq!(eval_point.len(), self.target_vars);
+        for idx in 0..self.target_vars {
+            let (num, den) = eval_point[idx];
+            var_values[idx] = dag.rat(num, den);
+        }
+        match self.policy {
+            LeafPolicy::Minimal => {
+                assert!(
+                    self.target_vars + 2 <= MAX_STACK_LEAVES,
+                    "minimal leaf map supports at most {} target variables",
+                    MAX_STACK_LEAVES - 2
+                );
+                leaf_values[0] = dag.rat(1, 1);
+                for idx in 0..self.target_vars {
+                    leaf_values[idx + 1] = var_values[idx];
+                }
+                leaf_values[self.target_vars + 1] = dag.neginf();
+                self.target_vars + 2
+            }
+            LeafPolicy::FullExtendedReal => {
+                assert!(
+                    self.target_vars + 4 <= MAX_STACK_LEAVES,
+                    "full leaf map supports at most {} target variables",
+                    MAX_STACK_LEAVES - 4
+                );
+                leaf_values[0] = dag.neginf();
+                leaf_values[1] = dag.rat(0, 1);
+                leaf_values[2] = dag.rat(1, 1);
+                leaf_values[3] = dag.posinf();
+                for idx in 0..self.target_vars {
+                    leaf_values[idx + 4] = var_values[idx];
+                }
+                self.target_vars + 4
+            }
+        }
+    }
+}
+
 /// Run the search for a single target.
-fn search_at_k(
+fn search_at_k_with_leaf_map<B, M, const ARITY: usize>(
     k: u32,
-    base: &dyn Base,
+    base: &B,
     target: &targets::TargetDef,
-    catalan: &[u64],
-) -> Vec<(String, u32)> {
-    let num_leaves = (k + 1) / 2;
-    let n = num_leaves as usize;
-    let num_shapes = catalan[n - 1];
-    let leaves = base.leaves_for(target.target_vars);
-    let num_types = leaves.len() as u64;
+    shape_counts: &[u64],
+    leaf_map: M,
+) -> Vec<(String, u32)>
+where
+    B: FixedSearchBase<ARITY>,
+    M: LeafMap,
+{
+    debug_assert_eq!(base.arity(), ARITY);
+    let num_internal = ((k - 1) as usize) / ARITY;
+    let num_leaves = ((ARITY - 1) * num_internal + 1) as u32;
+    let num_shapes = shape_counts[num_internal];
+    let target_vars = leaf_map.target_vars();
+    let leaf_policy = leaf_map.policy();
+    let leaves = base.leaves_for_policy(target_vars, leaf_policy);
+    let num_types = leaf_map.num_types();
+    assert_eq!(
+        target_vars, target.target_vars,
+        "leaf-map target-vars specialization must match the target definition"
+    );
+    assert_eq!(
+        num_types,
+        leaves.len() as u64,
+        "leaf-map specialization must match the base leaf alphabet"
+    );
+    assert!(
+        num_types <= u8::MAX as u64,
+        "CPU leaf assignment encoding supports at most 255 leaf types"
+    );
     let num_assignments = num_types.pow(num_leaves);
     let total = num_shapes.saturating_mul(num_assignments);
 
     eprintln!("  K={k}: {num_shapes} shapes x {num_assignments} assignments = {total} trees");
 
-    // Estimated DAG capacity: target vars + leaves + ~3 nodes per internal node.
-    let dag_capacity = target.target_vars + leaves.len() + (num_leaves as usize) * 3;
+    assert!(
+        num_leaves as usize <= MAX_STACK_LEAVES,
+        "CPU search uses fixed per-candidate scratch and supports at most \
+         {MAX_STACK_LEAVES} leaves; K={k} for base '{}' has {num_leaves} leaves",
+        base.name()
+    );
+    assert!(
+        target
+            .eval_points
+            .iter()
+            .all(|point| point.len() == target_vars),
+        "target eval-point arity must match the specialized target-vars count"
+    );
 
-    // Precompute leaf-to-value mapping for each eval point.
-    let leaf_kinds: Vec<LeafKind> = leaves.iter().map(|leaf| leaf.kind).collect();
-
-    // Use Rayon's fold to get a thread-local DAG that persists across
+    // Use Rayon's fold to get a thread-local fixed pool that persists across
     // all trees processed by the same worker. Each Rayon worker creates
-    // one DAG (via the init closure), then reuses it for all its tasks.
-    // The DAG is moved through the fold (no clone), so HashMap allocation
-    // happens only once per worker thread (~16 times total, not 375M).
+    // one bounded pool (via the init closure), then reuses it for all tasks.
+    // The Box keeps Rayon's accumulator small while the pool itself remains
+    // fixed-capacity and allocation-free inside the hot candidate loop.
     (0..total)
         .into_par_iter()
         .fold(
-            || {
-                (
-                    ExprDag::with_capacity(dag_capacity),
-                    Vec::<(String, u32)>::new(),
-                )
-            },
+            || (Box::new(SearchDag::new()), Vec::<(String, u32)>::new()),
             |(mut dag, mut hits), idx| {
                 let shape = idx / num_assignments;
                 let code = idx % num_assignments;
-                let (leaf_arr, _) = leaf_code_to_stack(num_leaves, code, num_types);
+                let (leaf_stack, leaf_len) = leaf_code_to_stack(num_leaves, code, num_types);
+                let leaf_code = &leaf_stack[..leaf_len];
 
                 let mut matched = true;
                 for (pi, eval_point) in target.eval_points.iter().enumerate() {
                     dag.clear();
-                    let var_values: Vec<NodeId> = eval_point
-                        .iter()
-                        .map(|&(num, den)| dag.rat(num, den))
-                        .collect();
-                    let leaf_values: Vec<NodeId> = leaf_kinds
-                        .iter()
-                        .map(|&kind| match kind {
-                            LeafKind::One => dag.rat(1, 1),
-                            LeafKind::Zero => dag.rat(0, 1),
-                            LeafKind::NegInf => dag.neginf(),
-                            LeafKind::PosInf => dag.posinf(),
-                            LeafKind::Var(idx) => var_values[idx],
-                        })
-                        .collect();
+                    let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
+                    let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+                    let leaf_value_len = leaf_map.fill_values(
+                        dag.as_mut(),
+                        eval_point,
+                        &mut var_stack,
+                        &mut leaf_stack_values,
+                    );
+                    let var_values = &var_stack[..target_vars];
+                    let leaf_values = &leaf_stack_values[..leaf_value_len];
 
                     let mut off = 0;
-                    let result = evaluate_tree(
+                    let result = evaluate_tree_specialized::<B, ARITY>(
                         base,
-                        &mut dag,
+                        dag.as_mut(),
                         num_leaves,
                         shape,
-                        &leaf_arr,
+                        leaf_code,
                         &mut off,
                         &leaf_values,
-                        catalan,
+                        shape_counts,
                     );
                     let ok = match &target.targets[pi] {
                         TargetMatch::Rat(p, q) => dag.is_rat(result, *p, *q),
-                        TargetMatch::Dag(f) => result == f(&mut dag, &var_values),
+                        TargetMatch::Dag(f) => result == f(dag.as_mut(), var_values),
                     };
                     if !ok {
                         matched = false;
@@ -95,10 +249,16 @@ fn search_at_k(
                 }
 
                 if matched {
-                    let leaf_arr = leaf_code_to_array(num_leaves, code, num_types);
                     let mut off = 0;
-                    let sexp = format_tree_sexp(
-                        base, &leaves, num_leaves, shape, &leaf_arr, &mut off, catalan,
+                    let sexp = format_tree_sexp_nary(
+                        base,
+                        &leaves,
+                        ARITY,
+                        num_leaves,
+                        shape,
+                        leaf_code,
+                        &mut off,
+                        shape_counts,
                     );
                     eprintln!("  *** HIT: K={k} {sexp}");
                     hits.push((sexp, k));
@@ -108,7 +268,7 @@ fn search_at_k(
             },
         )
         .reduce(
-            || (ExprDag::with_capacity(0), Vec::new()),
+            || (Box::new(SearchDag::new()), Vec::new()),
             |mut a, b| {
                 a.1.extend(b.1);
                 a
@@ -117,12 +277,104 @@ fn search_at_k(
         .1
 }
 
-// reduce and assemble_preamble are in expr_dag::egglog_runner
+fn search_at_k_specialized<B, const ARITY: usize>(
+    k: u32,
+    base: &B,
+    target: &targets::TargetDef,
+    shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
+) -> Vec<(String, u32)>
+where
+    B: FixedSearchBase<ARITY>,
+{
+    match leaf_policy {
+        LeafPolicy::Minimal => match target.target_vars {
+            1 => search_at_k_with_leaf_map::<B, StaticLeafMap<MinimalLeaves, 1>, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                StaticLeafMap::new(),
+            ),
+            2 => search_at_k_with_leaf_map::<B, StaticLeafMap<MinimalLeaves, 2>, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                StaticLeafMap::new(),
+            ),
+            3 => search_at_k_with_leaf_map::<B, StaticLeafMap<MinimalLeaves, 3>, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                StaticLeafMap::new(),
+            ),
+            _ => search_at_k_with_leaf_map::<B, DynamicLeafMap, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                DynamicLeafMap {
+                    target_vars: target.target_vars,
+                    policy: leaf_policy,
+                },
+            ),
+        },
+        LeafPolicy::FullExtendedReal => match target.target_vars {
+            1 => search_at_k_with_leaf_map::<B, StaticLeafMap<FullExtendedRealLeaves, 1>, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                StaticLeafMap::new(),
+            ),
+            2 => search_at_k_with_leaf_map::<B, StaticLeafMap<FullExtendedRealLeaves, 2>, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                StaticLeafMap::new(),
+            ),
+            3 => search_at_k_with_leaf_map::<B, StaticLeafMap<FullExtendedRealLeaves, 3>, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                StaticLeafMap::new(),
+            ),
+            _ => search_at_k_with_leaf_map::<B, DynamicLeafMap, ARITY>(
+                k,
+                base,
+                target,
+                shape_counts,
+                DynamicLeafMap {
+                    target_vars: target.target_vars,
+                    policy: leaf_policy,
+                },
+            ),
+        },
+    }
+}
 
-/// Maximum number of leaves supported by the Catalan unranking
-/// table. With `num_leaves = (K+1)/2`, `MAX_CATALAN_LEAVES = 20`
-/// supports K up to 39. Raising bumps compile time and memory linearly.
-const MAX_CATALAN_LEAVES: usize = 20;
+fn search_at_k(
+    k: u32,
+    base: &dyn Base,
+    target: &targets::TargetDef,
+    shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
+) -> Vec<(String, u32)> {
+    match base.name() {
+        "eml" => search_at_k_specialized::<Eml, 2>(k, &Eml, target, shape_counts, leaf_policy),
+        "tt" => search_at_k_specialized::<Tt, 3>(k, &Tt, target, shape_counts, leaf_policy),
+        name => panic!(
+            "CPU search has no compile-time specialization for base '{name}'; \
+             add a FixedSearchBase impl and search_at_k dispatch arm"
+        ),
+    }
+}
+
+// reduce and assemble_preamble are in expr_dag::egglog_runner
 
 /// The `search` subcommand.
 pub fn cmd_search(
@@ -132,17 +384,17 @@ pub fn cmd_search(
     output: &str,
     target_name: &str,
     use_gpu: bool,
+    leaf_policy: LeafPolicy,
 ) {
-    let catalan = catalan_table(MAX_CATALAN_LEAVES);
-    if !use_gpu && base.arity() != 2 {
+    if use_gpu && leaf_policy != LeafPolicy::Minimal {
         eprintln!(
-            "CPU search currently supports only binary bases; base '{}' has arity {}. \
-             Re-run with --gpu.",
-            base.name(),
-            base.arity()
+            "GPU search currently ships only the minimal leaf alphabet. \
+             Re-run without --gpu or use --leaf-policy minimal."
         );
         std::process::exit(1);
     }
+    let max_internal = max_k.saturating_sub(1) as usize / base.arity();
+    let shape_counts = fuss_catalan_table(base.arity(), max_internal);
     #[cfg(feature = "gpu")]
     let gpu_shape_counts = if use_gpu {
         let max_internal = max_k.saturating_sub(1) as usize / base.arity();
@@ -190,7 +442,7 @@ pub fn cmd_search(
                 std::process::exit(1);
             }
         }
-        hits.extend(search_at_k(k, base, target, &catalan));
+        hits.extend(search_at_k(k, base, target, &shape_counts, leaf_policy));
         k = k.saturating_add(base.arity() as u32);
     }
     eprintln!("Time: {:.2?}, Hits: {}", start.elapsed(), hits.len());
@@ -269,7 +521,15 @@ pub fn cmd_generate(
     target_list: &str,
     max_k: u32,
     use_gpu: bool,
+    leaf_policy: LeafPolicy,
 ) {
+    if use_gpu && leaf_policy != LeafPolicy::Minimal {
+        eprintln!(
+            "GPU generation search currently ships only the minimal leaf alphabet. \
+             Re-run without --gpu or use --leaf-policy minimal."
+        );
+        std::process::exit(1);
+    }
     let preamble = egglog_runner::assemble_preamble(base, cost_model, rule_files);
 
     let all_targets = [
@@ -282,16 +542,8 @@ pub fn cmd_generate(
     };
 
     let mut cache = load_cache(reductions_path);
-    let catalan = catalan_table(MAX_CATALAN_LEAVES);
-    if !use_gpu && base.arity() != 2 {
-        eprintln!(
-            "CPU generation search currently supports only binary bases; base '{}' has arity {}. \
-             Re-run with --gpu.",
-            base.name(),
-            base.arity()
-        );
-        std::process::exit(1);
-    }
+    let max_internal = max_k.saturating_sub(1) as usize / base.arity();
+    let shape_counts = fuss_catalan_table(base.arity(), max_internal);
     #[cfg(feature = "gpu")]
     let gpu_shape_counts = if use_gpu {
         let max_internal = max_k.saturating_sub(1) as usize / base.arity();
@@ -366,7 +618,7 @@ pub fn cmd_generate(
                     std::process::exit(1);
                 }
             }
-            hits.extend(search_at_k(k, base, &target, &catalan));
+            hits.extend(search_at_k(k, base, &target, &shape_counts, leaf_policy));
             if !hits.is_empty() {
                 break;
             }

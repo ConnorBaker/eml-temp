@@ -200,28 +200,83 @@ __device__ void frontier_join_kernel_binary_impl(
     State state;
     Runtime::init(&state);
 
-    Expr stack[MAX_LEAVES + Basis::ARITY];
+    Expr stack[MAX_LEAVES + 1];
     int sp = 0;
 
-    if (!frontier_eval_witness<Basis>(a_bytes, witness_len_a, &state, stack, &sp) ||
-        !frontier_eval_witness<Basis>(b_bytes, witness_len_b, &state, stack, &sp)) {
-        if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
-        frontier_emit_invalid(tid, fingerprints_lo_out, fingerprints_hi_out,
-                              valid_out, form_class_out);
-        return;
+    constexpr int K_ARITY = Basis::ARITY;
+    for (uint32_t p = 0; p < witness_len_a; p++) {
+        uint8_t op = __ldg(&a_bytes[p]);
+        if (op < 128) {
+            stack[sp++] =
+                backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
+        } else {
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+            Expr result = Basis::combine(&state, children);
+            stack[sp++] = result;
+            if (Runtime::is_undef(result)) [[unlikely]] goto degenerate;
+        }
+    }
+    for (uint32_t p = 0; p < witness_len_b; p++) {
+        uint8_t op = __ldg(&b_bytes[p]);
+        if (op < 128) {
+            stack[sp++] =
+                backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
+        } else {
+            Expr children[K_ARITY];
+            #pragma unroll
+            for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+            Expr result = Basis::combine(&state, children);
+            stack[sp++] = result;
+            if (Runtime::is_undef(result)) [[unlikely]] goto degenerate;
+        }
     }
 
     {
-        Expr children[Basis::ARITY];
+        Expr children[K_ARITY];
         #pragma unroll
-        for (int k = Basis::ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
+        for (int k = K_ARITY - 1; k >= 0; k--) children[k] = stack[--sp];
         Expr result = Basis::combine(&state, children);
         stack[sp++] = result;
     }
 
-    frontier_emit_result<Basis>(tid, state, stack[0], fingerprints_lo_out,
-                                fingerprints_hi_out, valid_out, form_class_out,
-                                overflow_count);
+    if (Runtime::overflowed(state)) [[unlikely]] {
+        atomicAdd(overflow_count, 1);
+        fingerprints_lo_out[tid] = 0;
+        fingerprints_hi_out[tid] = 0;
+        valid_out[tid] = 0;
+        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
+        return;
+    }
+    if (Runtime::is_undef(stack[0])) {
+        fingerprints_lo_out[tid] = 0;
+        fingerprints_hi_out[tid] = 0;
+        valid_out[tid] = 0;
+        if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
+        return;
+    }
+
+    {
+        backend::gpu::Fp128 fp =
+            backend::gpu::pool_subtree_hash<typename Basis::tag>(
+                state.pool, state.pool_size, stack[0]);
+        fingerprints_lo_out[tid] = fp.lo;
+        fingerprints_hi_out[tid] = fp.hi;
+        valid_out[tid] = 1;
+        if (form_class_out) {
+            form_class_out[tid] =
+                classify_form<typename Basis::tag>(&state, stack[0]);
+        }
+    }
+    return;
+
+degenerate:
+    if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
+    fingerprints_lo_out[tid] = 0;
+    fingerprints_hi_out[tid] = 0;
+    valid_out[tid] = 0;
+    if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
 }
 
 // Back-compat alias used by the EML entry TU and older tests.

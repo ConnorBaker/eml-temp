@@ -15,46 +15,12 @@ use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 
 use crate::bytecode;
 use crate::launch_common::{
-    MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves, search_target_expected_vars,
-    search_target_name_to_id,
+    KernelWorkload, MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves,
+    kernel_specialization, search_target_expected_vars, search_target_name_to_id,
+    supported_kernel_target_vars,
 };
 use crate::module_image::{SEARCH, TT_SEARCH, load_kernel_module};
 use expr_dag::Base;
-
-#[derive(Clone, Copy)]
-struct SearchKernelSpec {
-    base_name: &'static str,
-    target_vars: usize,
-    module_spec: &'static crate::module_image::KernelModuleSpec,
-    kernel_name: &'static str,
-}
-
-const SEARCH_KERNEL_SPECS: &[SearchKernelSpec] = &[
-    SearchKernelSpec {
-        base_name: "eml",
-        target_vars: 1,
-        module_spec: &SEARCH,
-        kernel_name: crate::kernels::SEARCH_UNARY,
-    },
-    SearchKernelSpec {
-        base_name: "eml",
-        target_vars: 2,
-        module_spec: &SEARCH,
-        kernel_name: crate::kernels::SEARCH_BINARY,
-    },
-    SearchKernelSpec {
-        base_name: "tt",
-        target_vars: 1,
-        module_spec: &TT_SEARCH,
-        kernel_name: crate::kernels::TT_SEARCH_UNARY,
-    },
-    SearchKernelSpec {
-        base_name: "tt",
-        target_vars: 2,
-        module_spec: &TT_SEARCH,
-        kernel_name: crate::kernels::TT_SEARCH_BINARY,
-    },
-];
 
 /// Target IDs matching the search-basis target order in
 /// `src/{eml,tt}_search_basis.cuh`. `build.rs` checks those device-side
@@ -71,23 +37,29 @@ pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
     target_name_to_id(name).is_some()
 }
 
+pub fn gpu_search_rewrite_target_vars(name: &str) -> Option<usize> {
+    search_target_expected_vars(name)
+}
+
 fn search_kernel_for(
     base: &dyn Base,
     target_vars: usize,
 ) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
     let base_name = base.name();
-    if let Some(spec) = SEARCH_KERNEL_SPECS
-        .iter()
-        .find(|spec| spec.base_name == base_name && spec.target_vars == target_vars)
-    {
-        return Ok((spec.module_spec, spec.kernel_name));
+    if let Some(spec) = kernel_specialization(KernelWorkload::Search, base_name, target_vars) {
+        let module_spec = search_module_for_base(base_name).ok_or_else(|| {
+            format!(
+                "GPU rewrite search manifest names base '{base_name}', but no module image is mapped"
+            )
+        })?;
+        return Ok((module_spec, spec.kernel_name));
     }
 
-    let supported_for_base: Vec<_> = SEARCH_KERNEL_SPECS
-        .iter()
-        .filter(|spec| spec.base_name == base_name)
-        .map(|spec| spec.target_vars.to_string())
-        .collect();
+    let supported_for_base: Vec<_> =
+        supported_kernel_target_vars(KernelWorkload::Search, base_name)
+            .into_iter()
+            .map(|vars| vars.to_string())
+            .collect();
     if supported_for_base.is_empty() {
         return Err(format!(
             "GPU rewrite search has no kernel image for base '{base_name}'. \
@@ -99,6 +71,16 @@ fn search_kernel_for(
         "GPU rewrite search for base '{base_name}' supports target_vars={}; got {target_vars}",
         supported_for_base.join(", ")
     ))
+}
+
+fn search_module_for_base(
+    base_name: &str,
+) -> Option<&'static crate::module_image::KernelModuleSpec> {
+    match base_name {
+        "eml" => Some(&SEARCH),
+        "tt" => Some(&TT_SEARCH),
+        _ => None,
+    }
 }
 
 fn format_tree_sexp_from_bytecode(
@@ -119,7 +101,7 @@ fn format_tree_sexp_from_bytecode(
             let leaf = leaves
                 .get(leaf_kind)
                 .ok_or_else(|| format!("leaf kind {leaf_kind} exceeds leaf alphabet length"))?;
-            stack.push(leaf.sexp.to_string());
+            stack.push(leaf.sexp.as_ref().to_string());
             continue;
         }
 

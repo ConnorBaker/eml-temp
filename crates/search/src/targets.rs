@@ -3,12 +3,17 @@
 //! Targets are base-independent — they describe what the function
 //! should compute, not how it's decomposed.
 
-use expr_dag::{ExprDag, NodeId};
+use std::borrow::Cow;
+
+use expr_dag::{DagOps, NodeId};
+
+#[cfg(test)]
+use expr_dag::ExprDag;
 
 #[derive(Clone, Copy)]
 pub enum TargetMatch {
     Rat(i64, u64),
-    Dag(fn(&mut ExprDag, &[NodeId]) -> NodeId),
+    Dag(fn(&mut dyn DagOps, &[NodeId]) -> NodeId),
 }
 
 pub struct TargetDef {
@@ -25,20 +30,20 @@ impl TargetDef {
     }
 }
 
-pub fn c_var_name(idx: usize) -> &'static str {
+pub fn c_var_name(idx: usize) -> Cow<'static, str> {
     match idx {
-        0 => "x",
-        1 => "y",
-        2 => "z",
-        3 => "w",
-        _ => panic!("target variable index {idx} is not supported by C codegen"),
+        0 => Cow::Borrowed("x"),
+        1 => Cow::Borrowed("y"),
+        2 => Cow::Borrowed("z"),
+        3 => Cow::Borrowed("w"),
+        _ => Cow::Owned(format!("v{idx}")),
     }
 }
 
 pub fn c_args_for_vars(target_vars: usize) -> String {
     assert!(target_vars > 0, "targets must expose at least one variable");
     (0..target_vars)
-        .map(|idx| format!("double {}", c_var_name(idx)))
+        .map(|idx| format!("double {}", c_var_name(idx).as_ref()))
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -58,7 +63,7 @@ fn rats(values: &[(i64, u64)]) -> Vec<TargetMatch> {
         .collect()
 }
 
-fn dag_targets(count: usize, f: fn(&mut ExprDag, &[NodeId]) -> NodeId) -> Vec<TargetMatch> {
+fn dag_targets(count: usize, f: fn(&mut dyn DagOps, &[NodeId]) -> NodeId) -> Vec<TargetMatch> {
     (0..count).map(|_| TargetMatch::Dag(f)).collect()
 }
 
@@ -91,11 +96,11 @@ fn target(
     }
 }
 
-fn target_exp(dag: &mut ExprDag, vars: &[NodeId]) -> NodeId {
+fn target_exp(dag: &mut dyn DagOps, vars: &[NodeId]) -> NodeId {
     dag.exp(vars[0])
 }
 
-fn target_ln(dag: &mut ExprDag, vars: &[NodeId]) -> NodeId {
+fn target_ln(dag: &mut dyn DagOps, vars: &[NodeId]) -> NodeId {
     dag.ln(vars[0])
 }
 
@@ -245,5 +250,24 @@ mod tests {
         assert_eq!(c_args_for_vars(1), "double x");
         assert_eq!(c_args_for_vars(2), "double x, double y");
         assert_eq!(c_args_for_vars(3), "double x, double y, double z");
+        assert_eq!(
+            c_args_for_vars(5),
+            "double x, double y, double z, double w, double v4"
+        );
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gpu_rewrite_target_manifest_matches_local_targets() {
+        for &name in gpu_search::gpu_search_rewrite_supported_targets() {
+            let target = get_target(name).unwrap_or_else(|e| {
+                panic!("gpu-search exposes target '{name}' missing from tree-search: {e}")
+            });
+            assert_eq!(
+                gpu_search::gpu_search_rewrite_target_vars(name),
+                Some(target.target_vars),
+                "{name}"
+            );
+        }
     }
 }

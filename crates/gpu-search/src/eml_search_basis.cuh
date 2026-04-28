@@ -28,13 +28,14 @@ struct EmlSearchBasis {
     static constexpr int ARITY = 2;
 
     enum class Leaf : uint8_t {
-        ONE, VAR0, VAR1, NEGINF, NUM_LEAVES_,
+        ONE, VAR0, VAR1, NEGINF, ZERO, POSINF, NUM_LEAVES_,
     };
 
-    template <TargetVars VARS>
-    [[nodiscard]] __forceinline__ static constexpr const Leaf* leaf_map();
+    template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
+    [[nodiscard]] __forceinline__ __host__ __device__
+    static constexpr Leaf leaf_at(uint32_t idx);
 
-    template <TargetVars VARS>
+    template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
 
     // --- Target type list ---
@@ -102,14 +103,27 @@ struct EmlSearchBasis {
         return build_target_impl(s, target_id, Targets{});
     }
 
+    template <LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ __device__
     static expr_type leaf_expr(state_type*, Leaf leaf) {
-        switch (leaf) {
-            case Leaf::ONE:    return theory::eml::EXPR_RAT_ONE;
-            case Leaf::VAR0:   return theory::eml::EXPR_VAR0;
-            case Leaf::VAR1:   return theory::eml::EXPR_VAR1;
-            case Leaf::NEGINF: return theory::eml::EXPR_NEGINF;
-            case Leaf::NUM_LEAVES_: break;
+        if constexpr (POLICY == LeafPolicy::Minimal) {
+            switch (leaf) {
+                case Leaf::ONE:    return theory::eml::EXPR_RAT_ONE;
+                case Leaf::VAR0:   return theory::eml::EXPR_VAR0;
+                case Leaf::VAR1:   return theory::eml::EXPR_VAR1;
+                case Leaf::NEGINF: return theory::eml::EXPR_NEGINF;
+                case Leaf::NUM_LEAVES_: break;
+            }
+        } else {
+            switch (leaf) {
+                case Leaf::ONE:    return theory::eml::EXPR_RAT_ONE;
+                case Leaf::VAR0:   return theory::eml::EXPR_VAR0;
+                case Leaf::VAR1:   return theory::eml::EXPR_VAR1;
+                case Leaf::NEGINF: return theory::eml::EXPR_NEGINF;
+                case Leaf::ZERO:   return theory::eml::EXPR_RAT_ZERO;
+                case Leaf::POSINF: return theory::eml::EXPR_POSINF;
+                case Leaf::NUM_LEAVES_: break;
+            }
         }
         __builtin_unreachable();
     }
@@ -132,35 +146,48 @@ constexpr bool all_targets_valid(std::tuple<Ts...>) { return (EmlTargetC<Ts> && 
 static_assert(all_targets_valid(EmlSearchBasis::Targets{}),
               "every Target must implement build(State*) -> Expr");
 
-__device__ static constexpr EmlSearchBasis::Leaf EML_VARS1_LEAVES[] = {
-    EmlSearchBasis::Leaf::ONE,
-    EmlSearchBasis::Leaf::VAR0,
-    EmlSearchBasis::Leaf::NEGINF,
-};
-
-__device__ static constexpr EmlSearchBasis::Leaf EML_VARS2_LEAVES[] = {
-    EmlSearchBasis::Leaf::ONE,
-    EmlSearchBasis::Leaf::VAR0,
-    EmlSearchBasis::Leaf::VAR1,
-    EmlSearchBasis::Leaf::NEGINF,
-};
-
-template <TargetVars VARS>
-[[nodiscard]] __forceinline__ constexpr const EmlSearchBasis::Leaf*
-EmlSearchBasis::leaf_map() {
+template <TargetVars VARS, LeafPolicy POLICY>
+[[nodiscard]] __forceinline__ __host__ __device__ constexpr EmlSearchBasis::Leaf
+EmlSearchBasis::leaf_at(uint32_t idx) {
     static_assert(VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2,
                   "EML search basis supports target_vars in [1, 2]");
-    if constexpr (VARS == TargetVars::Vars1) return EML_VARS1_LEAVES;
-    if constexpr (VARS == TargetVars::Vars2) return EML_VARS2_LEAVES;
+    if constexpr (POLICY == LeafPolicy::Minimal) {
+        if constexpr (VARS == TargetVars::Vars1) {
+            switch (idx) {
+                case 0: return Leaf::ONE;
+                case 1: return Leaf::VAR0;
+                case 2: return Leaf::NEGINF;
+            }
+        } else {
+            switch (idx) {
+                case 0: return Leaf::ONE;
+                case 1: return Leaf::VAR0;
+                case 2: return Leaf::VAR1;
+                case 3: return Leaf::NEGINF;
+            }
+        }
+    } else {
+        switch (idx) {
+            case 0: return Leaf::NEGINF;
+            case 1: return Leaf::ZERO;
+            case 2: return Leaf::ONE;
+            case 3: return Leaf::POSINF;
+            case 4: return Leaf::VAR0;
+            case 5:
+                if constexpr (VARS == TargetVars::Vars2) return Leaf::VAR1;
+                break;
+        }
+    }
+    return Leaf::NUM_LEAVES_;
 }
 
-template <TargetVars VARS>
+template <TargetVars VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ constexpr uint32_t
 EmlSearchBasis::num_leaf_types() {
     static_assert(VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2,
                   "EML search basis supports target_vars in [1, 2]");
-    if constexpr (VARS == TargetVars::Vars1)
-        return static_cast<uint32_t>(sizeof(EML_VARS1_LEAVES) / sizeof(Leaf));
-    if constexpr (VARS == TargetVars::Vars2)
-        return static_cast<uint32_t>(sizeof(EML_VARS2_LEAVES) / sizeof(Leaf));
+    if constexpr (POLICY == LeafPolicy::Minimal) {
+        return VARS == TargetVars::Vars1 ? 3 : 4;
+    }
+    return VARS == TargetVars::Vars1 ? 5 : 6;
 }

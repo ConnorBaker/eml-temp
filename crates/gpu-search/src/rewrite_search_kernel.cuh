@@ -7,7 +7,7 @@
 //   - using runtime
 //   - using Leaf
 //   - static constexpr int ARITY  (operator arity: 2 for EML, 3 for TT, …)
-//   - template <TargetVars> leaf_map()
+//   - template <TargetVars> leaf_at(index)
 //   - template <TargetVars> num_leaf_types()
 //   - max_target_id()
 //   - build_target(state*, target_id)
@@ -37,9 +37,7 @@ __device__ void search_kernel_batched_impl(
     using Runtime = typename Basis::runtime;
     using State = typename Runtime::state_type;
     using Expr  = typename Runtime::expr_type;
-    using Leaf  = typename Basis::Leaf;
 
-    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<VARS>();
     constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<VARS>();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -73,7 +71,7 @@ __device__ void search_kernel_batched_impl(
 
     Expr type_nodes[NUM_TYPES];
     for (uint32_t t = 0; t < NUM_TYPES; t++)
-        type_nodes[t] = Basis::leaf_expr(&state, LEAF_MAP[t]);
+        type_nodes[t] = Basis::leaf_expr(&state, Basis::template leaf_at<VARS>(t));
 
     Expr stack[MAX_LEAVES];
     int sp = 0;

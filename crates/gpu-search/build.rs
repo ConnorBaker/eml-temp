@@ -86,16 +86,139 @@ fn library_primitive_count() -> usize {
     split_top_level_comma_list(body).len()
 }
 
-const SEARCH_TARGETS: &[(&str, &str, usize)] = &[
-    ("exp", "TargetExp", 1),
-    ("ln", "TargetLn", 1),
-    ("neg", "TargetNeg", 1),
-    ("recip", "TargetRecip", 1),
-    ("sub", "TargetSub", 2),
-    ("add", "TargetAdd", 2),
-    ("mul", "TargetMul", 2),
-    ("div", "TargetDiv", 2),
-    ("sqr", "TargetSqr", 1),
+#[derive(Clone, Copy)]
+struct SearchTargetSpec {
+    name: &'static str,
+    device_ty: &'static str,
+    target_vars: usize,
+}
+
+const SEARCH_TARGETS: &[SearchTargetSpec] = &[
+    SearchTargetSpec {
+        name: "exp",
+        device_ty: "TargetExp",
+        target_vars: 1,
+    },
+    SearchTargetSpec {
+        name: "ln",
+        device_ty: "TargetLn",
+        target_vars: 1,
+    },
+    SearchTargetSpec {
+        name: "neg",
+        device_ty: "TargetNeg",
+        target_vars: 1,
+    },
+    SearchTargetSpec {
+        name: "recip",
+        device_ty: "TargetRecip",
+        target_vars: 1,
+    },
+    SearchTargetSpec {
+        name: "sub",
+        device_ty: "TargetSub",
+        target_vars: 2,
+    },
+    SearchTargetSpec {
+        name: "add",
+        device_ty: "TargetAdd",
+        target_vars: 2,
+    },
+    SearchTargetSpec {
+        name: "mul",
+        device_ty: "TargetMul",
+        target_vars: 2,
+    },
+    SearchTargetSpec {
+        name: "div",
+        device_ty: "TargetDiv",
+        target_vars: 2,
+    },
+    SearchTargetSpec {
+        name: "sqr",
+        device_ty: "TargetSqr",
+        target_vars: 1,
+    },
+];
+
+#[derive(Clone, Copy)]
+enum KernelWorkloadSpec {
+    Search,
+    Pilot,
+}
+
+impl KernelWorkloadSpec {
+    fn variant(self) -> &'static str {
+        match self {
+            Self::Search => "Search",
+            Self::Pilot => "Pilot",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct KernelSpecializationSpec {
+    workload: KernelWorkloadSpec,
+    base_name: &'static str,
+    target_vars: usize,
+    kernel_const: &'static str,
+}
+
+const KERNEL_SPECIALIZATIONS: &[KernelSpecializationSpec] = &[
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Search,
+        base_name: "eml",
+        target_vars: 1,
+        kernel_const: "SEARCH_VARS1",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Search,
+        base_name: "eml",
+        target_vars: 2,
+        kernel_const: "SEARCH_VARS2",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Search,
+        base_name: "tt",
+        target_vars: 1,
+        kernel_const: "TT_SEARCH_VARS1",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Search,
+        base_name: "tt",
+        target_vars: 2,
+        kernel_const: "TT_SEARCH_VARS2",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Pilot,
+        base_name: "eml",
+        target_vars: 1,
+        kernel_const: "PILOT_VARS1",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Pilot,
+        base_name: "eml",
+        target_vars: 2,
+        kernel_const: "PILOT_VARS2",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Pilot,
+        base_name: "tt",
+        target_vars: 1,
+        kernel_const: "TT_PILOT_VARS1",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Pilot,
+        base_name: "tt",
+        target_vars: 2,
+        kernel_const: "TT_PILOT_VARS2",
+    },
+    KernelSpecializationSpec {
+        workload: KernelWorkloadSpec::Pilot,
+        base_name: "tt",
+        target_vars: 3,
+        kernel_const: "TT_PILOT_VARS3",
+    },
 ];
 
 fn check_search_basis_targets(path: &str) {
@@ -127,7 +250,10 @@ fn check_search_basis_targets(path: &str) {
         "unclosed Targets std::tuple<...> in {path}"
     );
     let actual = split_top_level_comma_list(&compact[start..end]);
-    let expected: Vec<&str> = SEARCH_TARGETS.iter().map(|(_, ty, _)| *ty).collect();
+    let expected: Vec<&str> = SEARCH_TARGETS
+        .iter()
+        .map(|target| target.device_ty)
+        .collect();
     assert_eq!(
         actual, expected,
         "search target tuple drift in {path}; host target-name ids and device Targets order must agree"
@@ -182,19 +308,62 @@ fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32
     let path = std::path::Path::new(out_dir).join("kernel_config.rs");
     let target_names = SEARCH_TARGETS
         .iter()
-        .map(|(name, _, _)| format!("{name:?}"))
+        .map(|target| format!("{:?}", target.name))
         .collect::<Vec<_>>()
         .join(", ");
     let target_vars = SEARCH_TARGETS
         .iter()
-        .map(|(_, _, vars)| vars.to_string())
+        .map(|target| target.target_vars.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let targets = SEARCH_TARGETS
+        .iter()
+        .map(|target| {
+            format!(
+                "SearchTargetSpec {{ name: {:?}, device_ty: {:?}, target_vars: {} }}",
+                target.name, target.device_ty, target.target_vars
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let kernel_specializations = KERNEL_SPECIALIZATIONS
+        .iter()
+        .map(|spec| {
+            format!(
+                "KernelSpecialization {{ workload: KernelWorkload::{}, base_name: {:?}, \
+                 target_vars: {}, kernel_name: crate::kernels::{} }}",
+                spec.workload.variant(),
+                spec.base_name,
+                spec.target_vars,
+                spec.kernel_const
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let contents = format!(
         "pub(crate) const MAX_HITS: usize = {max_hits};\n\
          pub(crate) const MAX_LEAVES: u32 = {max_leaves};\n\
+         #[cfg(test)]\n\
+         #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
+         pub(crate) struct SearchTargetSpec {{\n\
+             pub(crate) name: &'static str,\n\
+             pub(crate) device_ty: &'static str,\n\
+             pub(crate) target_vars: usize,\n\
+         }}\n\
+         #[cfg(test)]\n\
+         pub(crate) const SEARCH_TARGETS: &[SearchTargetSpec] = &[{targets}];\n\
          pub(crate) const SEARCH_TARGET_NAMES: &[&str] = &[{target_names}];\n\
-         pub(crate) const SEARCH_TARGET_VARS: &[usize] = &[{target_vars}];\n"
+         pub(crate) const SEARCH_TARGET_VARS: &[usize] = &[{target_vars}];\n\
+         #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
+         pub(crate) enum KernelWorkload {{ Search, Pilot }}\n\
+         #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
+         pub(crate) struct KernelSpecialization {{\n\
+             pub(crate) workload: KernelWorkload,\n\
+             pub(crate) base_name: &'static str,\n\
+             pub(crate) target_vars: usize,\n\
+             pub(crate) kernel_name: &'static str,\n\
+         }}\n\
+         pub(crate) const KERNEL_SPECIALIZATIONS: &[KernelSpecialization] = &[{kernel_specializations}];\n"
     );
     std::fs::write(&path, contents)
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));

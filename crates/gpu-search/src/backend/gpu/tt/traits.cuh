@@ -38,6 +38,27 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
     using neg_inf_kind = syntax::tt::NegInf;
     using pos_inf_kind = syntax::tt::PosInf;
 
+    // Fast structural-hash discriminator schedule. The generic hash
+    // fallback can derive this from `kinds`, but the pilot/frontier hot
+    // loop needs direct range tests to preserve the old SASS shape.
+    static constexpr bool hash_kinds_contiguous = true;
+    static constexpr uint8_t hash_value_disc =
+        syntax::tt::disc_v<syntax::tt::Rat>;
+    static constexpr uint8_t hash_first_unary_disc =
+        syntax::tt::disc_v<syntax::tt::Exp>;
+    static constexpr uint8_t hash_last_unary_disc =
+        syntax::tt::disc_v<syntax::tt::Recip>;
+    static constexpr uint8_t hash_first_commutative_disc =
+        syntax::tt::disc_v<syntax::tt::Add>;
+    static_assert(hash_value_disc + 1 == hash_first_unary_disc,
+                  "TT hash fast path assumes Rat precedes unary kinds");
+    static_assert(hash_last_unary_disc + 2 == hash_first_commutative_disc,
+                  "TT hash fast path assumes Sub lies between unary and commutative kinds");
+
+    // TT rewrite coverage was landed with canonical commutative operand
+    // order before hylo dispatch; keep that contract explicit.
+    static constexpr bool sort_commutative_before_hylo = true;
+
     struct binary_child_pair { expr lhs; expr rhs; };
 
     [[nodiscard]] __forceinline__ __device__

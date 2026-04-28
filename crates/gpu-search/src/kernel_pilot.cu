@@ -12,7 +12,7 @@
 #include "eml_search_basis.cuh"
 #include "kernel_pilot_fingerprint.cuh"
 
-extern "C" __global__ void pilot_fingerprint_kernel_unary_batched(
+extern "C" __global__ void pilot_fingerprint_kernel_vars1_batched(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
     uint32_t       num_leaves,
@@ -29,7 +29,7 @@ extern "C" __global__ void pilot_fingerprint_kernel_unary_batched(
         fingerprints_lo_out, fingerprints_hi_out, valid_out, overflow_count);
 }
 
-extern "C" __global__ void pilot_fingerprint_kernel_binary_batched(
+extern "C" __global__ void pilot_fingerprint_kernel_vars2_batched(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
     uint32_t       num_leaves,

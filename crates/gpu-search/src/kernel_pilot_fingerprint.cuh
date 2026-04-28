@@ -5,8 +5,8 @@
 // structural hash of the thread's final canonical form (packed as
 // two u64 buffers — lo and hi — plus a validity byte). Host-side
 // dedup produces |R(K)| — the count of distinct canonical forms
-// reachable by a tree of leaf count (K+1)/2 under the current
-// canonicalization theory.
+// reachable by a tree of the requested arity/leaf count under the
+// current canonicalization theory.
 //
 // Output has three parallel buffers:
 //   * `fingerprints_lo_out[global_id]` — low 64 bits of the 128-bit
@@ -63,6 +63,83 @@ struct Fp128 {
     uint64_t hi;
 };
 
+template <class Traits, class = void>
+struct HasContiguousHashKinds : std::false_type {};
+
+template <class Traits>
+struct HasContiguousHashKinds<Traits, std::void_t<
+    decltype(Traits::hash_kinds_contiguous),
+    decltype(Traits::hash_value_disc),
+    decltype(Traits::hash_first_unary_disc),
+    decltype(Traits::hash_last_unary_disc),
+    decltype(Traits::hash_first_commutative_disc)>>
+    : std::bool_constant<Traits::hash_kinds_contiguous> {};
+
+template <class Tag>
+struct PoolHashKindTable {
+    using Traits = BasisTraits<Tag>;
+    using Generic = syntax::RuntimeKindTable<typename Traits::kinds>;
+
+    static constexpr bool use_contiguous =
+        HasContiguousHashKinds<Traits>::value;
+
+    [[nodiscard]] static constexpr bool shape_matches_generic() {
+        if constexpr (!use_contiguous) {
+            return true;
+        } else {
+            for (uint8_t d = 0; d < Generic::count; d++) {
+                const uint8_t fast_arity =
+                    (d < Traits::hash_first_unary_disc ||
+                     d == Traits::hash_value_disc)
+                        ? 0
+                        : (d <= Traits::hash_last_unary_disc ? 1 : 2);
+                const bool fast_value = d == Traits::hash_value_disc;
+                const bool fast_commutative =
+                    d >= Traits::hash_first_commutative_disc;
+                if (fast_arity != Generic::arity(d) ||
+                    fast_value != Generic::is_value(d) ||
+                    fast_commutative != Generic::is_commutative(d)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    static_assert(shape_matches_generic(),
+                  "Basis hash fast path does not match the Kinds tuple");
+
+    [[nodiscard]] __forceinline__ __host__ __device__
+    static constexpr uint8_t arity(uint8_t disc) {
+        if constexpr (use_contiguous) {
+            return (disc < Traits::hash_first_unary_disc ||
+                    disc == Traits::hash_value_disc)
+                ? 0
+                : (disc <= Traits::hash_last_unary_disc ? 1 : 2);
+        } else {
+            return Generic::arity(disc);
+        }
+    }
+
+    [[nodiscard]] __forceinline__ __host__ __device__
+    static constexpr bool is_value(uint8_t disc) {
+        if constexpr (use_contiguous) {
+            return disc == Traits::hash_value_disc;
+        } else {
+            return Generic::is_value(disc);
+        }
+    }
+
+    [[nodiscard]] __forceinline__ __host__ __device__
+    static constexpr bool is_commutative(uint8_t disc) {
+        if constexpr (use_contiguous) {
+            return disc >= Traits::hash_first_commutative_disc;
+        } else {
+            return Generic::is_commutative(disc);
+        }
+    }
+};
+
 // Scheme A (64-bit fingerprint) — see
 // `docs/research/smaller_fingerprints.md` §2A. When this kernel TU is
 // compiled with `-DSCHEME_A` (via the `scheme-a` cargo feature and
@@ -98,7 +175,7 @@ template <class Tag>
 __device__ Fp128 pool_subtree_hash(const node_of_t<Tag>* pool,
                                     uint8_t pool_size,
                                     expr_of_t<Tag> root) {
-    using KindTable = syntax::RuntimeKindTable<typename BasisTraits<Tag>::kinds>;
+    using KindTable = PoolHashKindTable<Tag>;
 
     Fp128 h[POOL_SIZE];
     for (uint8_t i = 0; i < pool_size; i++) {
@@ -161,7 +238,7 @@ template <class Tag>
 __device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
                                         uint8_t pool_size,
                                         expr_of_t<Tag> root) {
-    using KindTable = syntax::RuntimeKindTable<typename BasisTraits<Tag>::kinds>;
+    using KindTable = PoolHashKindTable<Tag>;
 
     Fp64 h[POOL_SIZE];
     for (uint8_t i = 0; i < pool_size; i++) {
@@ -218,9 +295,6 @@ __device__ void pilot_fingerprint_kernel_impl(
     using Runtime = typename Basis::runtime;
     using State = typename Runtime::state_type;
     using Expr  = typename Runtime::expr_type;
-    using Leaf  = typename Basis::Leaf;
-
-    constexpr const Leaf* LEAF_MAP = Basis::template leaf_map<VARS>();
     constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<VARS>();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -252,7 +326,7 @@ __device__ void pilot_fingerprint_kernel_impl(
 
     Expr type_nodes[NUM_TYPES];
     for (uint32_t t = 0; t < NUM_TYPES; t++)
-        type_nodes[t] = Basis::leaf_expr(&state, LEAF_MAP[t]);
+        type_nodes[t] = Basis::leaf_expr(&state, Basis::template leaf_at<VARS>(t));
 
     Expr stack[MAX_LEAVES];
     int sp = 0;

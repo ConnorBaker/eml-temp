@@ -8,7 +8,7 @@
 #include "tt_search_basis.cuh"
 #include "rewrite_search_kernel.cuh"
 
-extern "C" __global__ void search_kernel_tt_unary_batched(
+extern "C" __global__ void search_kernel_tt_vars1_batched(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
     uint32_t       num_leaves,
@@ -25,7 +25,7 @@ extern "C" __global__ void search_kernel_tt_unary_batched(
         hit_global_ids, hit_count, overflow_count);
 }
 
-extern "C" __global__ void search_kernel_tt_binary_batched(
+extern "C" __global__ void search_kernel_tt_vars2_batched(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
     uint32_t       num_leaves,

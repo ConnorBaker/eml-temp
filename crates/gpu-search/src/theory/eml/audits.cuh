@@ -28,6 +28,12 @@ static_assert(backend::gpu::BasisTraitsComplete<backend::gpu::eml::eml_tag>,
               "incomplete — see backend/gpu/basis_traits.cuh for the "
               "required member list.");
 
+static_assert(
+    backend::gpu::BasisTraits<backend::gpu::eml::eml_tag>::sort_commutative_before_hylo,
+    "EML commutative rules are authored in canonical child order; pre-hylo "
+    "sorting must stay enabled unless every operand-order-sensitive rule "
+    "is mirrored.");
+
 // Each audit here is double-asserted: once on `::value` (human-readable
 // pass/fail), once on `std::is_same_v<diagnostic, void>` which, on
 // failure, surfaces the specific named error type (rewrite::errors::X)

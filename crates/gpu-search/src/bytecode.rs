@@ -25,54 +25,7 @@
 pub const OP_APPLY: u8 = 255;
 pub const OP_EML: u8 = OP_APPLY;
 
-/// Compute the Fuss-Catalan table for `arity`-ary trees indexed by
-/// internal-node count.
-///
-/// `fc[n]` is the number of distinct `arity`-ary tree shapes with `n`
-/// internal (base-apply) nodes and therefore `(arity - 1) * n + 1`
-/// leaves. For `arity = 2`, this reduces to ordinary Catalan numbers:
-/// fc[0]=1, fc[1]=1, fc[2]=2, fc[3]=5, fc[4]=14, … For `arity = 3`:
-/// fc[0]=1, fc[1]=1, fc[2]=3, fc[3]=12, fc[4]=55, …
-///
-/// The recurrence for arity `m`:
-///   `fc[n] = sum_{(k_1, …, k_m) with sum = n-1} fc[k_1] * … * fc[k_m]`
-///
-/// `fc[0] = 1` (the single-leaf tree).
-pub fn fuss_catalan_table(arity: usize, max_n: usize) -> Vec<u64> {
-    assert!(arity >= 2, "arity must be ≥ 2");
-    let mut fc = vec![0u64; max_n + 1];
-    fc[0] = 1;
-    // The recurrence sum over compositions is O(max_n^(arity-1)) naïvely.
-    // We implement it iteratively via repeated convolution: after `k`
-    // convolutions we have the coefficient of f^(k+1), i.e. the number
-    // of trees with k+1 children chosen. For arity m we need m children,
-    // so we perform m-1 convolutions starting from f itself.
-    for n in 1..=max_n {
-        fc[n] = compositions_product_sum(&fc, n - 1, arity);
-    }
-    fc
-}
-
-/// Sum over (k_1 + … + k_parts = target) of fc[k_1] * … * fc[k_parts].
-/// Uses memoized recursion to avoid the combinatorial explosion.
-fn compositions_product_sum(fc: &[u64], target: usize, parts: usize) -> u64 {
-    if parts == 0 {
-        return if target == 0 { 1 } else { 0 };
-    }
-    if parts == 1 {
-        return *fc.get(target).unwrap_or(&0);
-    }
-    let mut total = 0u64;
-    for k in 0..=target {
-        let head = match fc.get(k) {
-            Some(&v) => v,
-            None => 0,
-        };
-        let tail = compositions_product_sum(fc, target - k, parts - 1);
-        total = total.saturating_add(head.saturating_mul(tail));
-    }
-    total
-}
+pub use expr_dag::shape::fuss_catalan_table;
 
 /// Compile a single tree shape (identified by its rank in the arity-m
 /// enumeration) into bytecode.
@@ -86,7 +39,7 @@ fn compositions_product_sum(fc: &[u64], target: usize, parts: usize) -> u64 {
 /// Returns a Vec<u8> of length `arity * num_internal + 1`.
 pub fn compile_shape(arity: usize, num_leaves: u32, shape_rank: u64, fc: &[u64]) -> Vec<u8> {
     debug_assert!(arity >= 2, "arity must be ≥ 2");
-    let n_internal = num_internal(arity, num_leaves);
+    let n_internal = expr_dag::shape::num_internal(arity, num_leaves);
     let mut bytecode = Vec::with_capacity(arity * n_internal + 1);
     let mut leaf_offset = 0u8;
     compile_shape_inner(
@@ -98,19 +51,6 @@ pub fn compile_shape(arity: usize, num_leaves: u32, shape_rank: u64, fc: &[u64])
         &mut leaf_offset,
     );
     bytecode
-}
-
-/// How many internal nodes does an m-ary tree with `num_leaves` leaves
-/// have? `(num_leaves - 1) / (arity - 1)` — must be exact.
-fn num_internal(arity: usize, num_leaves: u32) -> usize {
-    debug_assert!(arity >= 2);
-    let nl = num_leaves as usize;
-    debug_assert!(nl >= 1);
-    debug_assert!(
-        (nl - 1) % (arity - 1) == 0,
-        "num_leaves {nl} not valid for arity {arity}: (nl - 1) must be divisible by (arity - 1)"
-    );
-    (nl - 1) / (arity - 1)
 }
 
 fn compile_shape_inner(
@@ -127,108 +67,20 @@ fn compile_shape_inner(
         return;
     }
 
-    // After emitting the root Apply, the remaining `n_internal - 1`
-    // internal nodes are partitioned across the `arity` child subtrees
-    // as `(c_0, …, c_{arity-1})` with sum = n_internal - 1 and each
-    // c_i ≥ 0. For each partition, the block size is
-    // `product of fc[c_i]`. Partitions are enumerated lexicographically
-    // with c_0 varying slowest, c_{arity-1} fastest. Within a chosen
-    // partition, the rank decomposes via mixed-radix: child i's rank
-    // is `(r / suffix[i+1]) % fc[c_i]`.
-    let n_internal = num_internal(arity, num_leaves);
-    let remaining_internal = n_internal - 1;
-
-    let mut rank = shape_rank;
-    let mut partition_buf = vec![0usize; arity];
-    let emitted = iterate_partitions(
-        fc,
-        remaining_internal,
-        arity,
-        &mut partition_buf,
-        0,
-        &mut |partition, block| {
-            if rank < block {
-                // Found the partition. Split rank mixed-radix across
-                // the child ranks.
-                let mut suffix = vec![1u64; arity + 1];
-                for i in (0..arity).rev() {
-                    suffix[i] = suffix[i + 1].saturating_mul(fc_saturating(fc, partition[i]));
-                }
-                let mut r = rank;
-                for i in 0..arity {
-                    let block_size = suffix[i + 1];
-                    let this_rank = if block_size > 0 { r / block_size } else { 0 };
-                    r = if block_size > 0 { r % block_size } else { 0 };
-                    let c_i = partition[i];
-                    let child_leaves = (arity as u32 - 1) * (c_i as u32) + 1;
-                    compile_shape_inner(arity, child_leaves, this_rank, fc, bytecode, leaf_offset);
-                }
-                bytecode.push(OP_APPLY);
-                false
-            } else {
-                rank -= block;
-                true
-            }
-        },
-    );
-    debug_assert!(
-        emitted,
-        "shape_rank {shape_rank} out of range for arity={arity}, num_leaves={num_leaves}"
-    );
+    let children = expr_dag::shape::child_plan(arity, num_leaves, shape_rank, fc);
+    for (child_leaves, child_rank) in children.iter() {
+        compile_shape_inner(arity, child_leaves, child_rank, fc, bytecode, leaf_offset);
+    }
+    bytecode.push(OP_APPLY);
 }
 
 fn fc_saturating(fc: &[u64], i: usize) -> u64 {
     fc.get(i).copied().unwrap_or(0)
 }
 
-/// Iterate partitions of `remaining` into `parts_left` non-negative
-/// integers in lex order (first entry varies slowest). For each
-/// complete partition, invoke `callback(partition, block_size)` where
-/// `block_size = product of fc[partition[i]]`. Returns `true` when the
-/// callback never returned false (iteration exhausted); `false` when
-/// the callback requested early termination.
-fn iterate_partitions<F>(
-    fc: &[u64],
-    remaining: usize,
-    parts_left: usize,
-    partition: &mut [usize],
-    depth: usize,
-    callback: &mut F,
-) -> bool
-where
-    F: FnMut(&[usize], u64) -> bool,
-{
-    if parts_left == 1 {
-        partition[depth] = remaining;
-        // Block size for the FULL partition — every child subtree's
-        // fc factor, not just the last one.
-        let mut block: u64 = 1;
-        for i in 0..=depth {
-            block = block.saturating_mul(fc_saturating(fc, partition[i]));
-        }
-        let emitted = !callback(partition, block);
-        return emitted;
-    }
-    for k in 0..=remaining {
-        partition[depth] = k;
-        let terminated = iterate_partitions(
-            fc,
-            remaining - k,
-            parts_left - 1,
-            partition,
-            depth + 1,
-            callback,
-        );
-        if terminated {
-            return true;
-        }
-    }
-    false
-}
-
 /// Compile every shape for a given number of leaves.
 pub fn compile_all_shapes(arity: usize, num_leaves: u32, fc: &[u64]) -> Vec<Vec<u8>> {
-    let n = num_internal(arity, num_leaves);
+    let n = expr_dag::shape::num_internal(arity, num_leaves);
     let num_shapes = fc_saturating(fc, n);
     (0..num_shapes)
         .map(|rank| compile_shape(arity, num_leaves, rank, fc))
@@ -242,7 +94,7 @@ pub fn compile_all_shapes(arity: usize, num_leaves: u32, fc: &[u64]) -> Vec<Vec<
 /// `rank * num_instrs`. This avoids building a `Vec<Vec<u8>>` in
 /// callers that never need to inspect individual shape programs.
 pub fn compile_all_shapes_packed(arity: usize, num_leaves: u32, fc: &[u64]) -> (u32, Vec<u8>) {
-    let n = num_internal(arity, num_leaves);
+    let n = expr_dag::shape::num_internal(arity, num_leaves);
     let num_shapes = fc_saturating(fc, n);
     let num_instrs = (arity * n + 1) as u32;
     let mut packed = Vec::with_capacity(num_shapes as usize * num_instrs as usize);
@@ -511,13 +363,13 @@ mod tests {
         use expr_dag::{Base, Eml, ExprDag};
 
         let catalan = catalan_table(16);
-        let eml_leaves = Eml.leaves(); // 4 types: One, Var0, Var1, NegInf
+        let eml_leaves = Eml.leaves_for(2); // 4 types: One, Var0, Var1, NegInf
 
         let test_points: Vec<(i64, u64, i64, u64)> = vec![(2, 1, 3, 1), (3, 1, 5, 1), (5, 1, 7, 1)];
 
         let leaf_kinds: Vec<u8> = eml_leaves
             .iter()
-            .map(|l| match l.sexp {
+            .map(|l| match l.sexp.as_ref() {
                 "(One)" => 0,
                 "(Var 0)" => 1,
                 "(Var 1)" => 2,

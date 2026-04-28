@@ -1,5 +1,5 @@
 /**
- * search kernel: Catalan-enumeration target matching. Baseline
+ * search kernel: Fuss-Catalan-enumeration target matching. Baseline
  * path for `tree-search search` — no fingerprints, just
  * stack[0] == target_root equality.
  *
@@ -12,7 +12,7 @@
 #include "eml_search_basis.cuh"
 #include "rewrite_search_kernel.cuh"
 
-extern "C" __global__ void search_kernel_rewrite_unary_batched(
+extern "C" __global__ void search_kernel_rewrite_vars1_batched(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
     uint32_t       num_leaves,
@@ -29,7 +29,7 @@ extern "C" __global__ void search_kernel_rewrite_unary_batched(
         hit_global_ids, hit_count, overflow_count);
 }
 
-extern "C" __global__ void search_kernel_rewrite_binary_batched(
+extern "C" __global__ void search_kernel_rewrite_vars2_batched(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
     uint32_t       num_leaves,

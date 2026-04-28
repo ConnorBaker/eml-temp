@@ -40,3 +40,9 @@ static_assert(2u * MAX_LEAVES < 64u,
 // is deliberately separate from Basis::ARITY, which is the search
 // operator arity (2 for EML, 3 for TT, ...).
 enum class TargetVars : uint8_t { Vars1 = 1, Vars2 = 2, Vars3 = 3 };
+
+// Leaf alphabet policy for finite AOT kernel specializations. The
+// production search/pilot entry points currently instantiate Minimal
+// only; the basis templates support FullExtendedReal so adding an
+// opt-in kernel does not require duplicating leaf logic.
+enum class LeafPolicy : uint8_t { Minimal, FullExtendedReal };

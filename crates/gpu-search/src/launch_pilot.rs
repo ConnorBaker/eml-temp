@@ -19,50 +19,12 @@ use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use rustc_hash::FxHashSet;
 
 use crate::bytecode;
-use crate::launch_common::{ensure_num_leaves_supported, k_to_internal_and_leaves};
+use crate::launch_common::{
+    KernelWorkload, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_specialization,
+    supported_kernel_target_vars,
+};
 use crate::module_image::{PILOT, TT_PILOT, load_kernel_module};
 use expr_dag::Base;
-
-#[derive(Clone, Copy)]
-struct PilotKernelSpec {
-    base_name: &'static str,
-    target_vars: usize,
-    module_spec: &'static crate::module_image::KernelModuleSpec,
-    kernel_name: &'static str,
-}
-
-const PILOT_KERNEL_SPECS: &[PilotKernelSpec] = &[
-    PilotKernelSpec {
-        base_name: "eml",
-        target_vars: 1,
-        module_spec: &PILOT,
-        kernel_name: crate::kernels::PILOT_UNARY,
-    },
-    PilotKernelSpec {
-        base_name: "eml",
-        target_vars: 2,
-        module_spec: &PILOT,
-        kernel_name: crate::kernels::PILOT_BINARY,
-    },
-    PilotKernelSpec {
-        base_name: "tt",
-        target_vars: 1,
-        module_spec: &TT_PILOT,
-        kernel_name: crate::kernels::TT_PILOT_UNARY,
-    },
-    PilotKernelSpec {
-        base_name: "tt",
-        target_vars: 2,
-        module_spec: &TT_PILOT,
-        kernel_name: crate::kernels::TT_PILOT_BINARY,
-    },
-    PilotKernelSpec {
-        base_name: "tt",
-        target_vars: 3,
-        module_spec: &TT_PILOT,
-        kernel_name: crate::kernels::TT_PILOT_VARS3,
-    },
-];
 
 /// Result of a single pilot run.
 pub struct PilotResult {
@@ -115,17 +77,16 @@ fn pilot_kernel_for(
     target_vars: usize,
 ) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
     let base_name = base.name();
-    if let Some(spec) = PILOT_KERNEL_SPECS
-        .iter()
-        .find(|spec| spec.base_name == base_name && spec.target_vars == target_vars)
-    {
-        return Ok((spec.module_spec, spec.kernel_name));
+    if let Some(spec) = kernel_specialization(KernelWorkload::Pilot, base_name, target_vars) {
+        let module_spec = pilot_module_for_base(base_name).ok_or_else(|| {
+            format!("pilot manifest names base '{base_name}', but no module image is mapped")
+        })?;
+        return Ok((module_spec, spec.kernel_name));
     }
 
-    let supported_for_base: Vec<_> = PILOT_KERNEL_SPECS
-        .iter()
-        .filter(|spec| spec.base_name == base_name)
-        .map(|spec| spec.target_vars.to_string())
+    let supported_for_base: Vec<_> = supported_kernel_target_vars(KernelWorkload::Pilot, base_name)
+        .into_iter()
+        .map(|vars| vars.to_string())
         .collect();
     if supported_for_base.is_empty() {
         return Err(format!(
@@ -137,6 +98,16 @@ fn pilot_kernel_for(
         "pilot for base '{base_name}' supports target_vars={}; got {target_vars}",
         supported_for_base.join(", ")
     ))
+}
+
+fn pilot_module_for_base(
+    base_name: &str,
+) -> Option<&'static crate::module_image::KernelModuleSpec> {
+    match base_name {
+        "eml" => Some(&PILOT),
+        "tt" => Some(&TT_PILOT),
+        _ => None,
+    }
 }
 
 fn plan_pilot_launch(

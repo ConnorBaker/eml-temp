@@ -11,8 +11,8 @@
 //!
 //! | Mode         | Question                                            | Launcher             | Kernel image      | Kernel entry points                                                    |
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
-//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search` / `kernel_tt` | `search_kernel_rewrite_{unary,binary}_batched`, `search_kernel_tt_{unary,binary}_batched` |
-//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot` / `kernel_tt_pilot` | `pilot_fingerprint_kernel_{unary,binary}_batched`, `pilot_fingerprint_kernel_tt_{unary,binary}_batched` |
+//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search` / `kernel_tt` | `search_kernel_rewrite_vars{1,2}_batched`, `search_kernel_tt_vars{1,2}_batched` |
+//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot` / `kernel_tt_pilot` | `pilot_fingerprint_kernel_vars{1,2}_batched`, `pilot_fingerprint_kernel_tt_vars{1,2,3}_batched` |
 //! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` / `kernel_tt_frontier` | `frontier_join_kernel_binary`, `frontier_join_kernel_tt_ternary`       |
 //! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
@@ -40,7 +40,7 @@
 //! ```text
 //! src/
 //! ├── lib.rs                         — this overview + the Rust entry points re-exported below
-//! ├── bytecode.rs                    — Catalan shape → postfix bytecode compiler (CPU)
+//! ├── bytecode.rs                    — Fuss-Catalan shape unranking → postfix bytecode compiler (CPU)
 //! ├── rule_tracing.rs                — CPU parser for `rule fired: <name>` device-printfs
 //! │
 //! ├── launch_rewrite.rs              — search launcher (CPU)
@@ -128,14 +128,14 @@ pub mod scheme_a;
 /// silent string-literal drift across launchers, profilers, and
 /// the `ptx_invariants` test.
 pub mod kernels {
-    pub const SEARCH_UNARY: &str = "search_kernel_rewrite_unary_batched";
-    pub const SEARCH_BINARY: &str = "search_kernel_rewrite_binary_batched";
-    pub const TT_SEARCH_UNARY: &str = "search_kernel_tt_unary_batched";
-    pub const TT_SEARCH_BINARY: &str = "search_kernel_tt_binary_batched";
-    pub const PILOT_UNARY: &str = "pilot_fingerprint_kernel_unary_batched";
-    pub const PILOT_BINARY: &str = "pilot_fingerprint_kernel_binary_batched";
-    pub const TT_PILOT_UNARY: &str = "pilot_fingerprint_kernel_tt_unary_batched";
-    pub const TT_PILOT_BINARY: &str = "pilot_fingerprint_kernel_tt_binary_batched";
+    pub const SEARCH_VARS1: &str = "search_kernel_rewrite_vars1_batched";
+    pub const SEARCH_VARS2: &str = "search_kernel_rewrite_vars2_batched";
+    pub const TT_SEARCH_VARS1: &str = "search_kernel_tt_vars1_batched";
+    pub const TT_SEARCH_VARS2: &str = "search_kernel_tt_vars2_batched";
+    pub const PILOT_VARS1: &str = "pilot_fingerprint_kernel_vars1_batched";
+    pub const PILOT_VARS2: &str = "pilot_fingerprint_kernel_vars2_batched";
+    pub const TT_PILOT_VARS1: &str = "pilot_fingerprint_kernel_tt_vars1_batched";
+    pub const TT_PILOT_VARS2: &str = "pilot_fingerprint_kernel_tt_vars2_batched";
     pub const TT_PILOT_VARS3: &str = "pilot_fingerprint_kernel_tt_vars3_batched";
     pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
     pub const TT_FRONTIER_TERNARY: &str = "frontier_join_kernel_tt_ternary";
@@ -198,6 +198,7 @@ pub fn gpu_search_rewrite_at_k(
 
 pub use launch_rewrite::{
     gpu_search_rewrite_supported_targets, gpu_search_rewrite_supports_target,
+    gpu_search_rewrite_target_vars,
 };
 
 /// Check if a CUDA device is available.

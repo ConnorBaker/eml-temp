@@ -9,8 +9,11 @@
 //! - 0 - ln(a) → ln(1/a)
 //! - Extended-real: exp(-∞) → 0, ln(0) → -∞
 
+use std::borrow::Cow;
+
 pub mod cost;
 pub mod egglog_runner;
+pub mod shape;
 
 /// A Sheffer-complete base operation: an N-ary function f(a_0, …, a_{N-1})
 /// composed of elementary functions. Different bases produce different
@@ -64,10 +67,10 @@ pub trait Base: Send + Sync {
 
     /// Whether f(Undef, ...) = Undef when the leftmost argument is
     /// Undef. If true, the search can short-circuit the remaining
-    /// subtrees when the left subtree evaluates to Undef. Default:
-    /// true (correct for elementary-function composed bases).
+    /// subtrees when the left subtree evaluates to Undef. Bases opt in
+    /// only after proving that contract; the conservative default is false.
     fn undef_propagates_left(&self) -> bool {
-        true
+        false
     }
 
     /// Leaf alphabet for a target with `num_vars` free variables under
@@ -112,20 +115,6 @@ pub trait Base: Send + Sync {
             }
         }
     }
-
-    /// Leaf alphabet for binary targets (Var0 + Var1). Equivalent to
-    /// `self.leaves_for(2)`. Kept as a legacy accessor for callers
-    /// that hardcode the binary-target assumption.
-    fn leaves(&self) -> Vec<Leaf> {
-        self.leaves_for(2)
-    }
-
-    /// Leaf alphabet for unary targets (Var0 only). Equivalent to
-    /// `self.leaves_for(1)`. Reduces search space by (4/3)^n_leaves
-    /// ≈ 24× at K=21 compared to `leaves()`.
-    fn unary_leaves(&self) -> Vec<Leaf> {
-        self.leaves_for(1)
-    }
 }
 
 /// Semantic leaf category for tree enumeration.
@@ -148,55 +137,56 @@ pub enum LeafPolicy {
 }
 
 /// A leaf type for tree enumeration.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub kind: LeafKind,
-    pub sexp: &'static str,
-    pub c_expr: &'static str,
+    pub sexp: Cow<'static, str>,
+    pub c_expr: Cow<'static, str>,
 }
 
 impl Leaf {
     pub fn neginf() -> Self {
         Self {
             kind: LeafKind::NegInf,
-            sexp: "(NegInf)",
-            c_expr: "(-INFINITY)",
+            sexp: Cow::Borrowed("(NegInf)"),
+            c_expr: Cow::Borrowed("(-INFINITY)"),
         }
     }
 
     pub fn zero() -> Self {
         Self {
             kind: LeafKind::Zero,
-            sexp: "(Num 0)",
-            c_expr: "0.0",
+            sexp: Cow::Borrowed("(Num 0)"),
+            c_expr: Cow::Borrowed("0.0"),
         }
     }
 
     pub fn one() -> Self {
         Self {
             kind: LeafKind::One,
-            sexp: "(One)",
-            c_expr: "1.0",
+            sexp: Cow::Borrowed("(One)"),
+            c_expr: Cow::Borrowed("1.0"),
         }
     }
 
     pub fn posinf() -> Self {
         Self {
             kind: LeafKind::PosInf,
-            sexp: "(PosInf)",
-            c_expr: "(INFINITY)",
+            sexp: Cow::Borrowed("(PosInf)"),
+            c_expr: Cow::Borrowed("(INFINITY)"),
         }
     }
 
     pub fn var(i: usize) -> Self {
         let (sexp, c_expr) = match i {
-            0 => ("(Var 0)", "x"),
-            1 => ("(Var 1)", "y"),
-            2 => ("(Var 2)", "z"),
-            3 => ("(Var 3)", "w"),
-            _ => {
-                panic!("Leaf::var: var index {i} beyond precomputed table (up to 3). Add an entry.")
-            }
+            0 => (Cow::Borrowed("(Var 0)"), Cow::Borrowed("x")),
+            1 => (Cow::Borrowed("(Var 1)"), Cow::Borrowed("y")),
+            2 => (Cow::Borrowed("(Var 2)"), Cow::Borrowed("z")),
+            3 => (Cow::Borrowed("(Var 3)"), Cow::Borrowed("w")),
+            _ => (
+                Cow::Owned(format!("(Var {i})")),
+                Cow::Owned(format!("v{i}")),
+            ),
         };
         Self {
             kind: LeafKind::Var(i),
@@ -209,6 +199,15 @@ impl Leaf {
 /// EML base: eml(a, b) = exp(a) - ln(b)
 pub struct Eml;
 
+impl Eml {
+    #[inline]
+    pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
+        let exp_l = dag.exp(left);
+        let ln_r = dag.ln(right);
+        dag.sub(exp_l, ln_r)
+    }
+}
+
 impl Base for Eml {
     #[inline]
     fn arity(&self) -> usize {
@@ -217,13 +216,11 @@ impl Base for Eml {
     #[inline]
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
         debug_assert_eq!(children.len(), 2, "Eml base has arity 2");
-        self.apply(dag, children[0], children[1])
+        self.apply_to(dag, children[0], children[1])
     }
     #[inline]
     fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
-        let exp_l = dag.exp(left);
-        let ln_r = dag.ln(right);
-        dag.sub(exp_l, ln_r)
+        self.apply_to(dag, left, right)
     }
     #[inline]
     fn name(&self) -> &str {
@@ -248,6 +245,10 @@ impl Base for Eml {
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
         vec![("EML", " Expr Expr")]
     }
+
+    fn undef_propagates_left(&self) -> bool {
+        true
+    }
 }
 
 /// TT base: T(a, b, c) = exp(a) * ln(c) * recip(ln(a)) * recip(exp(b)).
@@ -258,24 +259,24 @@ impl Base for Eml {
 pub struct Tt;
 
 #[inline]
-fn tt_neg(dag: &mut ExprDag, x: NodeId) -> NodeId {
+fn tt_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     let eml = Eml;
     let exp_x = dag.exp(x);
     let neg_inf = dag.neginf();
-    eml.apply(dag, neg_inf, exp_x)
+    eml.apply_to(dag, neg_inf, exp_x)
 }
 
 #[inline]
-fn tt_add(dag: &mut ExprDag, x: NodeId, y: NodeId) -> NodeId {
+fn tt_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     let eml = Eml;
     let ln_x = dag.ln(x);
     let neg_y = tt_neg(dag, y);
     let exp_neg_y = dag.exp(neg_y);
-    eml.apply(dag, ln_x, exp_neg_y)
+    eml.apply_to(dag, ln_x, exp_neg_y)
 }
 
 #[inline]
-fn tt_mul(dag: &mut ExprDag, x: NodeId, y: NodeId) -> NodeId {
+fn tt_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     let ln_x = dag.ln(x);
     let ln_y = dag.ln(y);
     let sum = tt_add(dag, ln_x, ln_y);
@@ -283,7 +284,7 @@ fn tt_mul(dag: &mut ExprDag, x: NodeId, y: NodeId) -> NodeId {
 }
 
 #[inline]
-fn tt_recip(dag: &mut ExprDag, x: NodeId) -> NodeId {
+fn tt_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     let ln_x = dag.ln(x);
     let neg_ln_x = tt_neg(dag, ln_x);
     dag.exp(neg_ln_x)
@@ -297,20 +298,7 @@ impl Base for Tt {
 
     #[inline]
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
-        debug_assert_eq!(children.len(), 3, "TT base has arity 3");
-        let [a, b, c] = children else {
-            unreachable!("TT base has arity 3")
-        };
-
-        let exp_a = dag.exp(*a);
-        let ln_c = dag.ln(*c);
-        let ln_a = dag.ln(*a);
-        let exp_b = dag.exp(*b);
-        let recip_ln_a = tt_recip(dag, ln_a);
-        let recip_exp_b = tt_recip(dag, exp_b);
-        let left = tt_mul(dag, exp_a, ln_c);
-        let right = tt_mul(dag, recip_ln_a, recip_exp_b);
-        tt_mul(dag, left, right)
+        self.apply_n_to(dag, children)
     }
 
     #[inline]
@@ -340,6 +328,40 @@ impl Base for Tt {
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
         vec![("T", " Expr Expr Expr")]
     }
+
+    fn undef_propagates_left(&self) -> bool {
+        true
+    }
+}
+
+impl Tt {
+    #[inline]
+    pub fn apply3_to<D: DagOps + ?Sized>(
+        &self,
+        dag: &mut D,
+        a: NodeId,
+        b: NodeId,
+        c: NodeId,
+    ) -> NodeId {
+        let exp_a = dag.exp(a);
+        let ln_c = dag.ln(c);
+        let ln_a = dag.ln(a);
+        let exp_b = dag.exp(b);
+        let recip_ln_a = tt_recip(dag, ln_a);
+        let recip_exp_b = tt_recip(dag, exp_b);
+        let left = tt_mul(dag, exp_a, ln_c);
+        let right = tt_mul(dag, recip_ln_a, recip_exp_b);
+        tt_mul(dag, left, right)
+    }
+
+    #[inline]
+    pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId {
+        debug_assert_eq!(children.len(), 3, "TT base has arity 3");
+        let [a, b, c] = children else {
+            unreachable!("TT base has arity 3")
+        };
+        self.apply3_to(dag, *a, *b, *c)
+    }
 }
 
 /// A node ID in the expression DAG.
@@ -352,7 +374,7 @@ impl NodeId {
 }
 
 /// The expression a node represents.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Expr {
     Rat(i64, u64),
     Exp(NodeId),
@@ -361,6 +383,20 @@ pub enum Expr {
     NegInf,
     PosInf,
     Undef,
+}
+
+/// Operations shared by the heap-backed DAG and the fixed CPU search pool.
+pub trait DagOps {
+    fn get(&self, id: NodeId) -> &Expr;
+    fn rat(&mut self, p: i64, q: u64) -> NodeId;
+    fn neginf(&mut self) -> NodeId;
+    fn posinf(&mut self) -> NodeId;
+    fn undef(&mut self) -> NodeId;
+    fn exp(&mut self, child: NodeId) -> NodeId;
+    fn ln(&mut self, child: NodeId) -> NodeId;
+    fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId;
+    fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool;
+    fn is_undef(&self, id: NodeId) -> bool;
 }
 
 /// Expression DAG with eager normalization.
@@ -650,6 +686,383 @@ impl ExprDag {
     }
 }
 
+impl DagOps for ExprDag {
+    #[inline]
+    fn get(&self, id: NodeId) -> &Expr {
+        ExprDag::get(self, id)
+    }
+    #[inline]
+    fn rat(&mut self, p: i64, q: u64) -> NodeId {
+        ExprDag::rat(self, p, q)
+    }
+    #[inline]
+    fn neginf(&mut self) -> NodeId {
+        ExprDag::neginf(self)
+    }
+    #[inline]
+    fn posinf(&mut self) -> NodeId {
+        ExprDag::posinf(self)
+    }
+    #[inline]
+    fn undef(&mut self) -> NodeId {
+        ExprDag::undef(self)
+    }
+    #[inline]
+    fn exp(&mut self, child: NodeId) -> NodeId {
+        ExprDag::exp(self, child)
+    }
+    #[inline]
+    fn ln(&mut self, child: NodeId) -> NodeId {
+        ExprDag::ln(self, child)
+    }
+    #[inline]
+    fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        ExprDag::sub(self, a, b)
+    }
+    #[inline]
+    fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
+        ExprDag::is_rat(self, id, p, q)
+    }
+    #[inline]
+    fn is_undef(&self, id: NodeId) -> bool {
+        ExprDag::is_undef(self, id)
+    }
+}
+
+/// Fixed-capacity CPU search pool.
+///
+/// This mirrors the CUDA kernels' bounded per-thread pool discipline: all
+/// intern tables are fixed arrays, `clear()` resets lengths only, and any
+/// capacity miss is an explicit error instead of a hidden allocation.
+pub const CPU_SEARCH_POOL_SIZE: usize = 128;
+pub type SearchDag = FixedExprDag<CPU_SEARCH_POOL_SIZE>;
+
+#[derive(Clone)]
+pub struct FixedExprDag<const CAP: usize> {
+    nodes: [Expr; CAP],
+    nodes_len: usize,
+    rats: [(i64, u64, NodeId); CAP],
+    rats_len: usize,
+    exps: [(NodeId, NodeId); CAP],
+    exps_len: usize,
+    lns: [(NodeId, NodeId); CAP],
+    lns_len: usize,
+    subs: [(NodeId, NodeId, NodeId); CAP],
+    subs_len: usize,
+    neginf_id: Option<NodeId>,
+    posinf_id: Option<NodeId>,
+    undef_id: Option<NodeId>,
+}
+
+impl<const CAP: usize> FixedExprDag<CAP> {
+    pub fn new() -> Self {
+        assert!(
+            CAP <= u32::MAX as usize,
+            "FixedExprDag capacity must fit in NodeId"
+        );
+        Self {
+            nodes: [Expr::Undef; CAP],
+            nodes_len: 0,
+            rats: [(0, 1, NodeId::ZERO); CAP],
+            rats_len: 0,
+            exps: [(NodeId::ZERO, NodeId::ZERO); CAP],
+            exps_len: 0,
+            lns: [(NodeId::ZERO, NodeId::ZERO); CAP],
+            lns_len: 0,
+            subs: [(NodeId::ZERO, NodeId::ZERO, NodeId::ZERO); CAP],
+            subs_len: 0,
+            neginf_id: None,
+            posinf_id: None,
+            undef_id: None,
+        }
+    }
+
+    #[inline]
+    pub fn clear(&mut self) {
+        self.nodes_len = 0;
+        self.rats_len = 0;
+        self.exps_len = 0;
+        self.lns_len = 0;
+        self.subs_len = 0;
+        self.neginf_id = None;
+        self.posinf_id = None;
+        self.undef_id = None;
+    }
+
+    #[inline]
+    fn push_node(&mut self, expr: Expr) -> NodeId {
+        assert!(
+            self.nodes_len < CAP,
+            "FixedExprDag capacity {CAP} exceeded; increase CPU_SEARCH_POOL_SIZE"
+        );
+        let id = NodeId(self.nodes_len as u32);
+        self.nodes[self.nodes_len] = expr;
+        self.nodes_len += 1;
+        id
+    }
+
+    #[inline]
+    fn intern_rat(&mut self, p: i64, q: u64) -> NodeId {
+        for &(rp, rq, id) in &self.rats[..self.rats_len] {
+            if rp == p && rq == q {
+                return id;
+            }
+        }
+        assert!(
+            self.rats_len < CAP,
+            "FixedExprDag rat table capacity {CAP} exceeded"
+        );
+        let id = self.push_node(Expr::Rat(p, q));
+        self.rats[self.rats_len] = (p, q, id);
+        self.rats_len += 1;
+        id
+    }
+
+    #[inline]
+    fn intern_exp(&mut self, child: NodeId) -> NodeId {
+        for &(c, id) in &self.exps[..self.exps_len] {
+            if c == child {
+                return id;
+            }
+        }
+        assert!(
+            self.exps_len < CAP,
+            "FixedExprDag exp table capacity {CAP} exceeded"
+        );
+        let id = self.push_node(Expr::Exp(child));
+        self.exps[self.exps_len] = (child, id);
+        self.exps_len += 1;
+        id
+    }
+
+    #[inline]
+    fn intern_ln(&mut self, child: NodeId) -> NodeId {
+        for &(c, id) in &self.lns[..self.lns_len] {
+            if c == child {
+                return id;
+            }
+        }
+        assert!(
+            self.lns_len < CAP,
+            "FixedExprDag ln table capacity {CAP} exceeded"
+        );
+        let id = self.push_node(Expr::Ln(child));
+        self.lns[self.lns_len] = (child, id);
+        self.lns_len += 1;
+        id
+    }
+
+    #[inline]
+    fn intern_sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        for &(sa, sb, id) in &self.subs[..self.subs_len] {
+            if sa == a && sb == b {
+                return id;
+            }
+        }
+        assert!(
+            self.subs_len < CAP,
+            "FixedExprDag sub table capacity {CAP} exceeded"
+        );
+        let id = self.push_node(Expr::Sub(a, b));
+        self.subs[self.subs_len] = (a, b, id);
+        self.subs_len += 1;
+        id
+    }
+
+    #[inline]
+    pub fn get(&self, id: NodeId) -> &Expr {
+        let idx = id.0 as usize;
+        assert!(idx < self.nodes_len, "invalid FixedExprDag node id {idx}");
+        &self.nodes[idx]
+    }
+
+    #[inline]
+    pub fn rat(&mut self, p: i64, q: u64) -> NodeId {
+        assert!(q > 0);
+        if p == 0 {
+            return self.intern_rat(0, 1);
+        }
+        if q == 1 {
+            return self.intern_rat(p, 1);
+        }
+        let g = gcd(p.unsigned_abs(), q);
+        self.intern_rat(p / g as i64, q / g)
+    }
+
+    #[inline]
+    pub fn neginf(&mut self) -> NodeId {
+        if let Some(id) = self.neginf_id {
+            return id;
+        }
+        let id = self.push_node(Expr::NegInf);
+        self.neginf_id = Some(id);
+        id
+    }
+
+    #[inline]
+    pub fn posinf(&mut self) -> NodeId {
+        if let Some(id) = self.posinf_id {
+            return id;
+        }
+        let id = self.push_node(Expr::PosInf);
+        self.posinf_id = Some(id);
+        id
+    }
+
+    #[inline]
+    pub fn undef(&mut self) -> NodeId {
+        if let Some(id) = self.undef_id {
+            return id;
+        }
+        let id = self.push_node(Expr::Undef);
+        self.undef_id = Some(id);
+        id
+    }
+
+    #[inline]
+    pub fn exp(&mut self, child: NodeId) -> NodeId {
+        match *self.get(child) {
+            Expr::Rat(0, _) => self.rat(1, 1),
+            Expr::Ln(inner) => inner,
+            Expr::NegInf => self.rat(0, 1),
+            Expr::PosInf => self.posinf(),
+            Expr::Undef => self.undef(),
+            _ => self.intern_exp(child),
+        }
+    }
+
+    #[inline]
+    pub fn ln(&mut self, child: NodeId) -> NodeId {
+        match *self.get(child) {
+            Expr::Rat(1, 1) => self.rat(0, 1),
+            Expr::Rat(0, _) => self.neginf(),
+            Expr::Rat(p, _) if p < 0 => self.undef(),
+            Expr::Exp(inner) => inner,
+            Expr::PosInf => self.posinf(),
+            Expr::NegInf | Expr::Undef => self.undef(),
+            _ => self.intern_ln(child),
+        }
+    }
+
+    #[inline]
+    pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        if self.is_undef(a) || self.is_undef(b) {
+            return self.undef();
+        }
+        match (self.get(a), self.get(b)) {
+            (Expr::NegInf, Expr::NegInf) | (Expr::PosInf, Expr::PosInf) => {
+                return self.undef();
+            }
+            _ => {}
+        }
+        if a == b {
+            return self.rat(0, 1);
+        }
+        let a_expr = *self.get(a);
+        let b_expr = *self.get(b);
+        match (&a_expr, &b_expr) {
+            (Expr::Rat(p1, q1), Expr::Rat(p2, q2)) => {
+                let p = *p1 * (*q2 as i64) - *p2 * (*q1 as i64);
+                let q = *q1 * *q2;
+                self.rat(p, q)
+            }
+            (_, Expr::Rat(0, _)) => a,
+            (Expr::Rat(0, _), Expr::Ln(inner)) => {
+                if let Expr::Rat(p, q) = *self.get(*inner) {
+                    if p > 0 {
+                        let recip = self.rat(q as i64, p as u64);
+                        return self.ln(recip);
+                    }
+                }
+                self.intern_sub(a, b)
+            }
+            (_, Expr::Sub(inner_a, inner_b)) if a == *inner_a => *inner_b,
+            (Expr::Sub(inner_a, inner_b), _) if *inner_a == b => {
+                let zero = self.rat(0, 1);
+                self.sub(zero, *inner_b)
+            }
+            (Expr::Sub(a1, b1), Expr::Sub(a2, c1)) if a1 == a2 => self.sub(*c1, *b1),
+            (Expr::Ln(la), Expr::Ln(lb)) => {
+                if let (Expr::Rat(p1, q1), Expr::Rat(p2, q2)) = (*self.get(*la), *self.get(*lb)) {
+                    if p1 > 0 && p2 > 0 {
+                        let num = (p1 as u64) * q2;
+                        let den = q1 * (p2 as u64);
+                        if den > 0 {
+                            let r = self.rat(num as i64, den);
+                            return self.ln(r);
+                        }
+                    }
+                }
+                self.intern_sub(a, b)
+            }
+            (_, Expr::NegInf) => self.posinf(),
+            (_, Expr::PosInf) => self.neginf(),
+            (Expr::PosInf, _) => self.posinf(),
+            (Expr::NegInf, _) => self.neginf(),
+            _ => self.intern_sub(a, b),
+        }
+    }
+
+    #[inline]
+    pub fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
+        matches!(self.get(id), Expr::Rat(rp, rq) if *rp == p && *rq == q)
+    }
+
+    #[inline]
+    pub fn is_undef(&self, id: NodeId) -> bool {
+        matches!(self.get(id), Expr::Undef)
+    }
+}
+
+impl<const CAP: usize> DagOps for FixedExprDag<CAP> {
+    #[inline]
+    fn get(&self, id: NodeId) -> &Expr {
+        FixedExprDag::get(self, id)
+    }
+    #[inline]
+    fn rat(&mut self, p: i64, q: u64) -> NodeId {
+        FixedExprDag::rat(self, p, q)
+    }
+    #[inline]
+    fn neginf(&mut self) -> NodeId {
+        FixedExprDag::neginf(self)
+    }
+    #[inline]
+    fn posinf(&mut self) -> NodeId {
+        FixedExprDag::posinf(self)
+    }
+    #[inline]
+    fn undef(&mut self) -> NodeId {
+        FixedExprDag::undef(self)
+    }
+    #[inline]
+    fn exp(&mut self, child: NodeId) -> NodeId {
+        FixedExprDag::exp(self, child)
+    }
+    #[inline]
+    fn ln(&mut self, child: NodeId) -> NodeId {
+        FixedExprDag::ln(self, child)
+    }
+    #[inline]
+    fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
+        FixedExprDag::sub(self, a, b)
+    }
+    #[inline]
+    fn is_rat(&self, id: NodeId, p: i64, q: u64) -> bool {
+        FixedExprDag::is_rat(self, id, p, q)
+    }
+    #[inline]
+    fn is_undef(&self, id: NodeId) -> bool {
+        FixedExprDag::is_undef(self, id)
+    }
+}
+
+impl<const CAP: usize> Default for FixedExprDag<CAP> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Default for ExprDag {
     fn default() -> Self {
         Self::new()
@@ -674,16 +1087,24 @@ mod tests {
     fn tt_leaf_alphabets_match_search_contract() {
         let tt = Tt;
         let unary: Vec<_> = tt
-            .unary_leaves()
+            .leaves_for(1)
             .into_iter()
-            .map(|leaf| leaf.sexp)
+            .map(|leaf| leaf.sexp.to_string())
             .collect();
-        let binary: Vec<_> = tt.leaves().into_iter().map(|leaf| leaf.sexp).collect();
-        let ternary: Vec<_> = tt.leaves_for(3).into_iter().map(|leaf| leaf.sexp).collect();
+        let binary: Vec<_> = tt
+            .leaves_for(2)
+            .into_iter()
+            .map(|leaf| leaf.sexp.to_string())
+            .collect();
+        let ternary: Vec<_> = tt
+            .leaves_for(3)
+            .into_iter()
+            .map(|leaf| leaf.sexp.to_string())
+            .collect();
         let full: Vec<_> = tt
             .leaves_for_policy(3, LeafPolicy::FullExtendedReal)
             .into_iter()
-            .map(|leaf| leaf.sexp)
+            .map(|leaf| leaf.sexp.to_string())
             .collect();
 
         assert_eq!(unary, ["(One)", "(Var 0)", "(NegInf)"]);

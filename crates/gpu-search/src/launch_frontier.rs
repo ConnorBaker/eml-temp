@@ -16,7 +16,7 @@
 //! TT binary frontier: 0=One, 1=Var0, 2=Var1, 4=NegInf), and 255 is
 //! the basis combine opcode.
 //! This differs from `crate::bytecode`'s position-indexed encoding used
-//! by the Catalan-enumeration search kernel; a single witness byte
+//! by the Fuss-Catalan shape-enumeration search kernel; a single witness byte
 //! sequence is reconstructable on its own without an assignment vector.
 //!
 //! ### Dedup architecture

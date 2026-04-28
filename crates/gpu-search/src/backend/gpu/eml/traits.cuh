@@ -48,6 +48,29 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
     using neg_inf_kind = syntax::eml::NegInf;
     using pos_inf_kind = syntax::eml::PosInf;
 
+    // Fast structural-hash discriminator schedule. The generic hash
+    // fallback can derive this from `kinds`, but the pilot/frontier hot
+    // loop needs direct range tests to preserve the old SASS shape.
+    static constexpr bool hash_kinds_contiguous = true;
+    static constexpr uint8_t hash_value_disc =
+        syntax::eml::disc_v<syntax::eml::Rat>;
+    static constexpr uint8_t hash_first_unary_disc =
+        syntax::eml::disc_v<syntax::eml::Exp>;
+    static constexpr uint8_t hash_last_unary_disc =
+        syntax::eml::disc_v<syntax::eml::Recip>;
+    static constexpr uint8_t hash_first_commutative_disc =
+        syntax::eml::disc_v<syntax::eml::Add>;
+    static_assert(hash_value_disc + 1 == hash_first_unary_disc,
+                  "EML hash fast path assumes Rat precedes unary kinds");
+    static_assert(hash_last_unary_disc + 2 == hash_first_commutative_disc,
+                  "EML hash fast path assumes Sub lies between unary and commutative kinds");
+
+    // Rules for commutative operators are authored in canonical child
+    // order. Intern-time canonicalization keeps storage canonical, but
+    // pre-hylo canonicalization is what makes one-sided rules like
+    // Mul(1, x) and Add(0, x) fire for either caller order.
+    static constexpr bool sort_commutative_before_hylo = true;
+
     // Pair-of-Expr returned by `binary_children_for<Op>`. A small
     // basis-local struct so the generic walker doesn't need to know
     // the basis's pool-index type. Both EML and TT return `{lhs, rhs}`

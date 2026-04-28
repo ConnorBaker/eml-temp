@@ -5,6 +5,8 @@
 
 use expr_dag::Base;
 
+use crate::targets::c_var_name;
+
 /// Find boundary between two S-expressions in a string.
 pub fn find_sexp_split(s: &str) -> Result<usize, String> {
     let s = s.trim();
@@ -31,9 +33,16 @@ pub fn sexp_to_c(sexp: &str, base: &dyn Base) -> String {
 
     // Leaves
     for leaf in base.leaves_for(4) {
-        if s == leaf.sexp {
+        if s == leaf.sexp.as_ref() {
             return leaf.c_expr.to_string();
         }
+    }
+    if let Some(var_idx) = s
+        .strip_prefix("(Var ")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|idx| idx.trim().parse::<usize>().ok())
+    {
+        return c_var_name(var_idx).into_owned();
     }
     // Common leaves / constants
     if s == "(PosInf)" {

@@ -1,14 +1,11 @@
 //! K-minimal tree search and benchmark generation.
 
-#[cfg(feature = "gpu")]
-mod bench;
-mod codegen;
-mod enumerate;
-mod generate;
-mod targets;
-
 use clap::{Parser, Subcommand};
-use expr_dag::{Base, Eml, Tt};
+use expr_dag::{Base, Eml, LeafPolicy, Tt};
+use tree_search::{generate, targets};
+
+#[cfg(feature = "gpu")]
+use tree_search::bench;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -19,6 +16,17 @@ fn resolve_base(name: &str) -> Box<dyn Base> {
         "tt" => Box::new(Tt),
         _ => {
             eprintln!("Unknown base: {name}. Available: eml, tt");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn parse_leaf_policy(name: &str) -> LeafPolicy {
+    match name {
+        "minimal" => LeafPolicy::Minimal,
+        "full" | "full-extended-real" => LeafPolicy::FullExtendedReal,
+        _ => {
+            eprintln!("Unknown leaf policy: {name}. Available: minimal, full");
             std::process::exit(1);
         }
     }
@@ -53,6 +61,11 @@ enum Commands {
         /// Use GPU term-rewriting kernel (requires --features gpu)
         #[arg(long)]
         gpu: bool,
+        /// Leaf alphabet: minimal (`One, Vars..., NegInf`) or full
+        /// (`NegInf, Zero, One, PosInf, Vars...`). GPU search currently
+        /// supports only `minimal`.
+        #[arg(long, default_value = "minimal")]
+        leaf_policy: String,
         /// Print per-rule firing counts from device stderr. Requires
         /// the gpu-search crate built with --features rule-tracing;
         /// otherwise prints a hint and runs search normally.
@@ -76,6 +89,12 @@ enum Commands {
         /// Target function (used by search and frontier; ignored by pilot).
         #[arg(default_value = "mul")]
         target: String,
+        /// Target-variable specialization to profile.
+        ///
+        /// Search derives this from the named target and rejects conflicts.
+        /// Pilot defaults to 2; pass 1 or 3 to profile those AOT kernels.
+        #[arg(long)]
+        target_vars: Option<usize>,
         /// Maximum K value. For pilot, this is the single K to profile.
         #[arg(long, default_value = "17")]
         max_k: u32,
@@ -171,11 +190,11 @@ enum Commands {
         /// K values to run (comma-separated). For arity m, valid K satisfy K = m*n + 1.
         #[arg(long, default_value = "3,5,7,9,11,13,15")]
         k_list: String,
-        /// Treat leaves as the unary alphabet (3 leaves) instead of binary (4 leaves).
+        /// Treat leaves as the one-variable alphabet.
         ///
         /// Deprecated alias for `--target-vars 1`.
-        #[arg(long)]
-        unary_leaves: bool,
+        #[arg(long = "vars1-leaves", alias = "unary-leaves")]
+        vars1_leaves: bool,
         /// Number of target variables in the leaf alphabet.
         ///
         /// Defaults to 2 for historical pilot runs; TT also supports 3.
@@ -208,6 +227,11 @@ enum Commands {
         /// Use GPU for search (requires --features gpu)
         #[arg(long)]
         gpu: bool,
+        /// Leaf alphabet: minimal (`One, Vars..., NegInf`) or full
+        /// (`NegInf, Zero, One, PosInf, Vars...`). GPU search currently
+        /// supports only `minimal`.
+        #[arg(long, default_value = "minimal")]
+        leaf_policy: String,
     },
 }
 
@@ -220,6 +244,7 @@ fn main() {
             base,
             output,
             gpu,
+            leaf_policy,
             trace_rules,
         } => {
             if trace_rules {
@@ -240,12 +265,21 @@ fn main() {
                 eprintln!("Error: {e}");
                 std::process::exit(1);
             });
-            generate::cmd_search(base_obj.as_ref(), &target_def, max_k, &output, &target, gpu);
+            generate::cmd_search(
+                base_obj.as_ref(),
+                &target_def,
+                max_k,
+                &output,
+                &target,
+                gpu,
+                parse_leaf_policy(&leaf_policy),
+            );
         }
         Commands::Bench {
             kernel,
             base,
             target,
+            target_vars,
             max_k,
             runs,
             no_profile,
@@ -255,7 +289,15 @@ fn main() {
             #[cfg(not(feature = "gpu"))]
             {
                 let _ = (
-                    kernel, base, target, max_k, runs, no_profile, report, baseline,
+                    kernel,
+                    base,
+                    target,
+                    target_vars,
+                    max_k,
+                    runs,
+                    no_profile,
+                    report,
+                    baseline,
                 );
                 eprintln!("bench requires --features gpu");
                 std::process::exit(1);
@@ -280,6 +322,7 @@ fn main() {
                     base: bench_base,
                     kernel: kernel_kind,
                     target: &target,
+                    target_vars,
                     max_k,
                     runs,
                     profile: !no_profile,
@@ -864,12 +907,12 @@ fn main() {
         Commands::Pilot {
             base,
             k_list,
-            unary_leaves,
+            vars1_leaves,
             target_vars,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (base, k_list, unary_leaves, target_vars);
+                let _ = (base, k_list, vars1_leaves, target_vars);
                 eprintln!("pilot requires --features gpu");
                 std::process::exit(1);
             }
@@ -899,10 +942,10 @@ fn main() {
                     std::process::exit(1);
                 }
                 let base_obj = resolve_base(&base);
-                let target_vars = match (target_vars, unary_leaves) {
+                let target_vars = match (target_vars, vars1_leaves) {
                     (Some(vars), true) if vars != 1 => {
                         eprintln!(
-                            "pilot: --unary-leaves is an alias for --target-vars 1; \
+                            "pilot: --vars1-leaves is an alias for --target-vars 1; \
                              got conflicting --target-vars {vars}"
                         );
                         std::process::exit(1);
@@ -983,6 +1026,7 @@ fn main() {
             targets: target_list,
             max_k,
             gpu,
+            leaf_policy,
         } => {
             let base = resolve_base(&base);
             let cost_model = expr_dag::cost::resolve_cost_model(&cost).unwrap_or_else(|e| {
@@ -998,6 +1042,7 @@ fn main() {
                 &target_list,
                 max_k,
                 gpu,
+                parse_leaf_policy(&leaf_policy),
             );
         }
     }

@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use crate::targets;
+
 /// Metrics we extract from the ncu details CSV. Section / metric
 /// pairs shared across every kernel — if a kernel's profile omits
 /// a metric the table prints `—` rather than failing.
@@ -121,7 +123,7 @@ impl BenchBase {
 ///
 /// NOTE: there is no `PilotSchemeA` variant because there is no
 /// separate Scheme A pilot kernel — the 128-bit pilot kernel
-/// (`pilot_fingerprint_kernel_binary_batched`) is still used under
+/// (`pilot_fingerprint_kernel_vars2_batched`) is still used under
 /// `--features scheme-a`. To profile the pilot under Scheme A, build
 /// with `--features scheme-a` and run the `pilot` kernel; the pilot
 /// kernel's SCHEME_A conditional path in `kernel_pilot_fingerprint.cuh`
@@ -165,22 +167,41 @@ impl KernelKind {
         }
     }
 
-    /// ncu `--kernel-name` argument. Always the binary-leaf alphabet;
-    /// the base controls the theory arity and kernel image.
-    fn ncu_kernel_name(&self, base: BenchBase) -> Result<&'static str, String> {
-        match (self, base) {
-            (Self::Search, BenchBase::Eml) => Ok(gpu_search::kernels::SEARCH_BINARY),
-            (Self::Search, BenchBase::Tt) => Ok(gpu_search::kernels::TT_SEARCH_BINARY),
-            (Self::Pilot, BenchBase::Eml) => Ok(gpu_search::kernels::PILOT_BINARY),
-            (Self::Pilot, BenchBase::Tt) => Ok(gpu_search::kernels::TT_PILOT_BINARY),
-            (Self::Frontier, BenchBase::Eml) => Ok(gpu_search::kernels::FRONTIER_BINARY),
-            (Self::Frontier, BenchBase::Tt) => Ok(gpu_search::kernels::TT_FRONTIER_TERNARY),
+    /// ncu `--kernel-name` argument. For search and pilot this must track
+    /// the target-variable specialization the subcommand launches.
+    fn ncu_kernel_name(
+        &self,
+        base: BenchBase,
+        target_vars: Option<usize>,
+    ) -> Result<&'static str, String> {
+        match (self, base, target_vars) {
+            (Self::Search, BenchBase::Eml, Some(1)) => Ok(gpu_search::kernels::SEARCH_VARS1),
+            (Self::Search, BenchBase::Eml, Some(2)) => Ok(gpu_search::kernels::SEARCH_VARS2),
+            (Self::Search, BenchBase::Tt, Some(1)) => Ok(gpu_search::kernels::TT_SEARCH_VARS1),
+            (Self::Search, BenchBase::Tt, Some(2)) => Ok(gpu_search::kernels::TT_SEARCH_VARS2),
+            (Self::Search, _, Some(vars)) => Err(format!(
+                "search bench has no GPU kernel for base '{}' with target_vars={vars}",
+                base.as_str()
+            )),
+            (Self::Search, _, None) => Err("search bench requires resolved target_vars".into()),
+            (Self::Pilot, BenchBase::Eml, Some(1)) => Ok(gpu_search::kernels::PILOT_VARS1),
+            (Self::Pilot, BenchBase::Eml, Some(2)) => Ok(gpu_search::kernels::PILOT_VARS2),
+            (Self::Pilot, BenchBase::Tt, Some(1)) => Ok(gpu_search::kernels::TT_PILOT_VARS1),
+            (Self::Pilot, BenchBase::Tt, Some(2)) => Ok(gpu_search::kernels::TT_PILOT_VARS2),
+            (Self::Pilot, BenchBase::Tt, Some(3)) => Ok(gpu_search::kernels::TT_PILOT_VARS3),
+            (Self::Pilot, _, Some(vars)) => Err(format!(
+                "pilot bench has no GPU kernel for base '{}' with target_vars={vars}",
+                base.as_str()
+            )),
+            (Self::Pilot, _, None) => Err("pilot bench requires resolved target_vars".into()),
+            (Self::Frontier, BenchBase::Eml, _) => Ok(gpu_search::kernels::FRONTIER_BINARY),
+            (Self::Frontier, BenchBase::Tt, _) => Ok(gpu_search::kernels::TT_FRONTIER_TERNARY),
             #[cfg(feature = "scheme-a")]
-            (Self::FrontierSchemeA, BenchBase::Eml) => {
+            (Self::FrontierSchemeA, BenchBase::Eml, _) => {
                 Ok(gpu_search::kernels::FRONTIER_BINARY_SCHEME_A)
             }
             #[cfg(feature = "scheme-a")]
-            (Self::FrontierSchemeA, BenchBase::Tt) => {
+            (Self::FrontierSchemeA, BenchBase::Tt, _) => {
                 Err("frontier-scheme-a is an EML-only experimental kernel; use --base eml".into())
             }
         }
@@ -203,8 +224,9 @@ impl KernelKind {
         base: BenchBase,
         target: &str,
         max_k: u32,
+        target_vars: Option<usize>,
     ) -> Result<Vec<String>, String> {
-        self.launch_skip(base, max_k)?;
+        self.launch_skip(base, max_k, target_vars)?;
         let base_name = base.as_str();
         Ok(match self {
             Self::Search => vec![
@@ -221,6 +243,10 @@ impl KernelKind {
                 base_name.into(),
                 "--k-list".into(),
                 max_k.to_string(),
+                "--target-vars".into(),
+                target_vars
+                    .ok_or_else(|| "pilot bench requires resolved target_vars".to_string())?
+                    .to_string(),
             ],
             Self::Frontier => vec![
                 "frontier".into(),
@@ -256,8 +282,13 @@ impl KernelKind {
     ///   representative launch to profile.
     /// * FrontierSchemeA — identical decomposition structure to
     ///   `Frontier`; the only difference is fingerprint width.
-    fn launch_skip(&self, base: BenchBase, max_k: u32) -> Result<u32, String> {
-        self.ncu_kernel_name(base)?;
+    fn launch_skip(
+        &self,
+        base: BenchBase,
+        max_k: u32,
+        target_vars: Option<usize>,
+    ) -> Result<u32, String> {
+        self.ncu_kernel_name(base, target_vars)?;
         match self {
             Self::Search => {
                 if max_k == 0 {
@@ -371,6 +402,32 @@ fn frontier_launch_skip_from_total(base: BenchBase, max_k: u32, total: u32) -> R
         ))
     } else {
         Ok(total - 1)
+    }
+}
+
+fn resolve_bench_target_vars(
+    kernel: KernelKind,
+    target: &str,
+    requested: Option<usize>,
+) -> Result<Option<usize>, String> {
+    match kernel {
+        KernelKind::Search => {
+            let expected = targets::get_target(target)
+                .map_err(|e| format!("search bench target resolution failed: {e}"))?
+                .target_vars;
+            if let Some(vars) = requested {
+                if vars != expected {
+                    return Err(format!(
+                        "search target '{target}' expects target_vars={expected}, got {vars}"
+                    ));
+                }
+            }
+            Ok(Some(expected))
+        }
+        KernelKind::Pilot => Ok(Some(requested.unwrap_or(2))),
+        KernelKind::Frontier => Ok(None),
+        #[cfg(feature = "scheme-a")]
+        KernelKind::FrontierSchemeA => Ok(None),
     }
 }
 
@@ -846,6 +903,7 @@ pub struct BenchConfig<'a> {
     pub base: BenchBase,
     pub kernel: KernelKind,
     pub target: &'a str,
+    pub target_vars: Option<usize>,
     pub max_k: u32,
     pub runs: u32,
     pub profile: bool,
@@ -859,9 +917,14 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
     let exe = find_self();
     let kernel_str = cfg.kernel.as_str();
     let base_str = cfg.base.as_str();
+    let target_vars = resolve_bench_target_vars(cfg.kernel, cfg.target, cfg.target_vars)
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(2);
+        });
     let base_args = cfg
         .kernel
-        .subcommand_args(cfg.base, cfg.target, cfg.max_k)
+        .subcommand_args(cfg.base, cfg.target, cfg.max_k, target_vars)
         .unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(2);
@@ -938,13 +1001,16 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
                     ))
                 });
 
-                let kernel_name = cfg.kernel.ncu_kernel_name(cfg.base).unwrap_or_else(|e| {
-                    eprintln!("{e}");
-                    std::process::exit(2);
-                });
+                let kernel_name = cfg
+                    .kernel
+                    .ncu_kernel_name(cfg.base, target_vars)
+                    .unwrap_or_else(|e| {
+                        eprintln!("{e}");
+                        std::process::exit(2);
+                    });
                 let launch_skip = cfg
                     .kernel
-                    .launch_skip(cfg.base, cfg.max_k)
+                    .launch_skip(cfg.base, cfg.max_k, target_vars)
                     .unwrap_or_else(|e| {
                         eprintln!("{e}");
                         std::process::exit(2);
@@ -1288,57 +1354,114 @@ mod tests {
         // constants — if the kernels module renames, the bench's name
         // resolution rename in lockstep (and vice versa).
         assert_eq!(
-            KernelKind::Search.ncu_kernel_name(BenchBase::Eml).unwrap(),
-            gpu_search::kernels::SEARCH_BINARY
+            KernelKind::Search
+                .ncu_kernel_name(BenchBase::Eml, Some(1))
+                .unwrap(),
+            gpu_search::kernels::SEARCH_VARS1
         );
         assert_eq!(
-            KernelKind::Pilot.ncu_kernel_name(BenchBase::Eml).unwrap(),
-            gpu_search::kernels::PILOT_BINARY
+            KernelKind::Search
+                .ncu_kernel_name(BenchBase::Eml, Some(2))
+                .unwrap(),
+            gpu_search::kernels::SEARCH_VARS2
+        );
+        assert_eq!(
+            KernelKind::Pilot
+                .ncu_kernel_name(BenchBase::Eml, Some(2))
+                .unwrap(),
+            gpu_search::kernels::PILOT_VARS2
         );
         assert_eq!(
             KernelKind::Frontier
-                .ncu_kernel_name(BenchBase::Eml)
+                .ncu_kernel_name(BenchBase::Eml, None)
                 .unwrap(),
             gpu_search::kernels::FRONTIER_BINARY
         );
         assert_eq!(
-            KernelKind::Search.ncu_kernel_name(BenchBase::Tt).unwrap(),
-            gpu_search::kernels::TT_SEARCH_BINARY
+            KernelKind::Search
+                .ncu_kernel_name(BenchBase::Tt, Some(2))
+                .unwrap(),
+            gpu_search::kernels::TT_SEARCH_VARS2
         );
         assert_eq!(
-            KernelKind::Pilot.ncu_kernel_name(BenchBase::Tt).unwrap(),
-            gpu_search::kernels::TT_PILOT_BINARY
+            KernelKind::Pilot
+                .ncu_kernel_name(BenchBase::Tt, Some(3))
+                .unwrap(),
+            gpu_search::kernels::TT_PILOT_VARS3
         );
         assert_eq!(
-            KernelKind::Frontier.ncu_kernel_name(BenchBase::Tt).unwrap(),
+            KernelKind::Frontier
+                .ncu_kernel_name(BenchBase::Tt, None)
+                .unwrap(),
             gpu_search::kernels::TT_FRONTIER_TERNARY
         );
         assert_eq!(
-            KernelKind::Search.launch_skip(BenchBase::Eml, 17).unwrap(),
+            KernelKind::Search
+                .launch_skip(BenchBase::Eml, 17, Some(2))
+                .unwrap(),
             8
         );
         assert_eq!(
-            KernelKind::Search.launch_skip(BenchBase::Tt, 13).unwrap(),
+            KernelKind::Search
+                .launch_skip(BenchBase::Tt, 13, Some(2))
+                .unwrap(),
             4
         );
-        assert_eq!(
-            KernelKind::Search.launch_skip(BenchBase::Tt, 14).unwrap(),
-            4
-        );
-        assert!(KernelKind::Pilot.launch_skip(BenchBase::Tt, 14).is_err());
         assert_eq!(
             KernelKind::Search
-                .subcommand_args(BenchBase::Tt, "mul", 13)
+                .launch_skip(BenchBase::Tt, 14, Some(2))
+                .unwrap(),
+            4
+        );
+        assert!(
+            KernelKind::Pilot
+                .launch_skip(BenchBase::Tt, 14, Some(2))
+                .is_err()
+        );
+        assert_eq!(
+            KernelKind::Search
+                .subcommand_args(BenchBase::Tt, "mul", 13, Some(2))
                 .unwrap(),
             vec!["search", "13", "mul", "--base", "tt", "--gpu"]
         );
         assert_eq!(
+            KernelKind::Pilot
+                .subcommand_args(BenchBase::Tt, "mul", 13, Some(3))
+                .unwrap(),
+            vec![
+                "pilot",
+                "--base",
+                "tt",
+                "--k-list",
+                "13",
+                "--target-vars",
+                "3"
+            ]
+        );
+        assert_eq!(
             KernelKind::Frontier
-                .subcommand_args(BenchBase::Tt, "mul", 13)
+                .subcommand_args(BenchBase::Tt, "mul", 13, None)
                 .unwrap(),
             vec!["frontier", "mul", "--max-k", "13", "--base", "tt"]
         );
-        assert!(KernelKind::Frontier.launch_skip(BenchBase::Tt, 14).is_err());
+        assert!(
+            KernelKind::Frontier
+                .launch_skip(BenchBase::Tt, 14, None)
+                .is_err()
+        );
+        assert_eq!(
+            resolve_bench_target_vars(KernelKind::Search, "exp", None).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            resolve_bench_target_vars(KernelKind::Search, "mul", Some(2)).unwrap(),
+            Some(2)
+        );
+        assert!(resolve_bench_target_vars(KernelKind::Search, "exp", Some(2)).is_err());
+        assert_eq!(
+            resolve_bench_target_vars(KernelKind::Pilot, "mul", None).unwrap(),
+            Some(2)
+        );
     }
 
     #[cfg(feature = "scheme-a")]
@@ -1353,22 +1476,22 @@ mod tests {
         let k = KernelKind::parse("frontier-scheme-a").unwrap();
         assert!(matches!(k, KernelKind::FrontierSchemeA));
         assert_eq!(
-            k.ncu_kernel_name(BenchBase::Eml).unwrap(),
+            k.ncu_kernel_name(BenchBase::Eml, None).unwrap(),
             gpu_search::kernels::FRONTIER_BINARY_SCHEME_A
         );
-        assert!(k.ncu_kernel_name(BenchBase::Tt).is_err());
+        assert!(k.ncu_kernel_name(BenchBase::Tt, None).is_err());
         assert_eq!(k.as_str(), "frontier-scheme-a");
         // launch_skip and subcommand_args mirror the 128-bit frontier.
         assert_eq!(
-            k.launch_skip(BenchBase::Eml, 17),
-            KernelKind::Frontier.launch_skip(BenchBase::Eml, 17),
+            k.launch_skip(BenchBase::Eml, 17, None),
+            KernelKind::Frontier.launch_skip(BenchBase::Eml, 17, None),
             "Scheme A frontier must track the default frontier's \
              launch-enumeration so a single --launch-skip derivation \
              hits the final decomposition"
         );
         assert_eq!(
-            k.subcommand_args(BenchBase::Eml, "mul", 17),
-            KernelKind::Frontier.subcommand_args(BenchBase::Eml, "mul", 17),
+            k.subcommand_args(BenchBase::Eml, "mul", 17, None),
+            KernelKind::Frontier.subcommand_args(BenchBase::Eml, "mul", 17, None),
             "Scheme A frontier reuses the `frontier` subcommand; \
              the scheme-a feature switches the dispatch in main.rs"
         );

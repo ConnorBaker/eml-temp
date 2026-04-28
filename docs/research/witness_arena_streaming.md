@@ -1193,10 +1193,11 @@ effective post-decode upload" — it is not a PCIe or kernel
 throughput figure).
 
 **Random-access read latency.** Careful accounting, because the
-Catalan unranking at K=21 is genuinely non-trivial (see
-`crates/gpu-search/src/bytecode.rs` `compile_shape_inner` — each
-level of the recursion iterates `iterate_partitions` over the
-composition space of the remaining internal nodes). The
+Fuss-Catalan shape unranking at K=21 is genuinely non-trivial (see
+`crates/gpu-search/src/bytecode.rs` `compile_shape_inner`, which now
+delegates child-shape unranking to `expr_dag::shape::child_plan`;
+each level still walks the composition space of the remaining internal
+nodes). The
 recursion **depth depends on tree shape**, and this ambiguity is
 important:
 
@@ -1212,9 +1213,9 @@ Per lookup:
 
 1. **Index into the bit-packed array:** ~10 ns on host (u40 load
    from `Vec<u8>` via unaligned read + shift).
-2. **Decode shape_rank to bytecode** via Catalan unranking.
-   Work at each level of recursion: O(n) `iterate_partitions`
-   enumeration + a mixed-radix division.
+2. **Decode shape_rank to bytecode** via Fuss-Catalan unranking
+   (ordinary Catalan for binary EML). Work at each level of recursion:
+   O(n) composition enumeration + a mixed-radix division.
    - **Balanced tree** (depth 3-4): total work ~4 × 10 = 40
      partition-steps ≈ **100-250 ns** CPU work per decode.
    - **Skewed tree** (depth 10): total work ~10 × 10 = 100

@@ -18,6 +18,7 @@
 //   expr   witness_leaf_expr(uint8_t kind)
 //   bool   commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
 //                                 uint8_t b_disc, uint8_t b_idx)
+//   bool   sort_commutative_before_hylo
 //   template <class Op, class... Args>
 //   expr   intern_for(state*, Args...)
 //   template <class Alg> static constexpr uint8_t alg_index_v
@@ -26,7 +27,7 @@
 // correctness is verified at the use sites that instantiate generic
 // lowering/dispatch; it is not folded into a mega-concept on
 // BasisTraits. `BasisTraitsComplete<Tag>`
-// concept-checks the 7 load-bearing member types + static member
+// concept-checks the load-bearing member types + static member
 // functions above.
 
 #include <concepts>
@@ -53,7 +54,7 @@ template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 // ---------- BasisTraitsComplete<Tag> concept + audit ----------
 //
 // Compile-time check that a BasisTraits<Tag> specialization exposes
-// every member the generic runtime expects. Eight load-bearing
+// every member the generic runtime expects. Nine load-bearing
 // clauses per the 2nd adversarial pass:
 //   (1) expr        — trivially copyable handle type
 //   (2) state       — per-thread pool struct, within the soft size cap
@@ -63,6 +64,7 @@ template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 //   (6) init_state(state*) exists (checked via expression validity)
 //   (7) witness_leaf_expr(uint8_t) returns expr
 //   (8) commutative_needs_swap(...) returns bool
+//   (9) sort_commutative_before_hylo is present as a bool flag
 //
 // Per-Op `intern_for<Op>` and per-Alg `alg_index_v<A>` are NOT checked
 // here; they are dependent templates exercised by the generic lowering
@@ -84,6 +86,7 @@ concept BasisTraitsComplete = requires {
     { BasisTraits<Tag>::commutative_needs_swap(
         static_cast<uint8_t>(0), static_cast<uint8_t>(0),
         static_cast<uint8_t>(0), static_cast<uint8_t>(0)) } -> std::same_as<bool>;
+    { BasisTraits<Tag>::sort_commutative_before_hylo } -> std::same_as<const bool&>;
     { BasisTraits<Tag>::init_state(
         static_cast<typename BasisTraits<Tag>::state*>(nullptr)) };
 };

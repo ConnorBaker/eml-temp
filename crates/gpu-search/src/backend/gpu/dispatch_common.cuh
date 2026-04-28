@@ -203,7 +203,8 @@ private:
     template <class Op>
     [[nodiscard]] __forceinline__ __device__
     static Expr hylo_binary(State* s, Expr a, Expr b) {
-        if constexpr (Op::is_commutative) {
+        if constexpr (Op::is_commutative &&
+                      BasisTraits<Tag>::sort_commutative_before_hylo) {
             if (BasisTraits<Tag>::commutative_needs_swap(a.disc(), a.idx(),
                                                          b.disc(), b.idx())) {
                 Expr t = a;
