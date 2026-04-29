@@ -3,6 +3,7 @@
 #include <concepts>
 #include <tuple>
 
+#include "rewrite_kernel_config.cuh"
 #include "syntax/core.cuh"
 
 // Common target construction for search bases. A Basis supplies runtime,
@@ -113,6 +114,68 @@ template <class Basis>
 [[nodiscard]] __forceinline__ __device__
 typename Basis::expr_type build_target(typename Basis::state_type* s, uint32_t target_id) {
     return build_target_impl<Basis>(s, target_id, typename Basis::Targets{});
+}
+
+template <TargetVars VARS>
+[[nodiscard]] __forceinline__ __host__ __device__
+static constexpr uint32_t target_var_count() {
+    return static_cast<uint32_t>(VARS);
+}
+
+template <class Basis, TargetVars VARS>
+[[nodiscard]] __forceinline__ __host__ __device__
+static constexpr bool target_vars_supported() {
+    constexpr uint32_t vars = target_var_count<VARS>();
+    return vars >= 1 && vars <= Basis::MAX_TARGET_VARS;
+}
+
+template <class Basis, TargetVars VARS, LeafPolicy POLICY>
+[[nodiscard]] __forceinline__ __host__ __device__
+static constexpr typename Basis::Leaf standard_leaf_at(uint32_t idx) {
+    static_assert(target_vars_supported<Basis, VARS>(),
+                  "search basis does not support this target-vars specialization");
+    using Leaf = typename Basis::Leaf;
+
+    if constexpr (POLICY == LeafPolicy::Minimal) {
+        switch (idx) {
+            case 0: return Leaf::ONE;
+            case 1: return Leaf::VAR0;
+            case 2:
+                if constexpr (VARS == TargetVars::Vars1) return Leaf::NEGINF;
+                return Leaf::VAR1;
+            case 3:
+                if constexpr (VARS == TargetVars::Vars2) return Leaf::NEGINF;
+                if constexpr (VARS == TargetVars::Vars3) return Leaf::VAR2;
+                break;
+            case 4:
+                if constexpr (VARS == TargetVars::Vars3) return Leaf::NEGINF;
+                break;
+        }
+    } else {
+        switch (idx) {
+            case 0: return Leaf::NEGINF;
+            case 1: return Leaf::ZERO;
+            case 2: return Leaf::ONE;
+            case 3: return Leaf::POSINF;
+            case 4: return Leaf::VAR0;
+            case 5:
+                if constexpr (VARS != TargetVars::Vars1) return Leaf::VAR1;
+                break;
+            case 6:
+                if constexpr (VARS == TargetVars::Vars3) return Leaf::VAR2;
+                break;
+        }
+    }
+    return Leaf::NUM_LEAVES_;
+}
+
+template <class Basis, TargetVars VARS, LeafPolicy POLICY>
+[[nodiscard]] __forceinline__ __host__ __device__
+static constexpr uint32_t standard_num_leaf_types() {
+    static_assert(target_vars_supported<Basis, VARS>(),
+                  "search basis does not support this target-vars specialization");
+    constexpr uint32_t vars = target_var_count<VARS>();
+    return vars + (POLICY == LeafPolicy::Minimal ? 2 : 4);
 }
 
 }  // namespace search_basis

@@ -27,6 +27,7 @@ struct EmlSearchBasis {
     // expose ARITY = 3; the rewrite-search kernel reads this constant
     // at compile time to size its pop-and-combine helper.
     static constexpr int ARITY = 2;
+    static constexpr uint32_t MAX_TARGET_VARS = 2;
 
     enum class Leaf : uint8_t {
         ONE, VAR0, VAR1, NEGINF, ZERO, POSINF, NUM_LEAVES_,
@@ -111,45 +112,11 @@ static_assert(search_basis::all_targets_valid<EmlSearchBasis>(EmlSearchBasis::Ta
 template <TargetVars VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ __host__ __device__ constexpr EmlSearchBasis::Leaf
 EmlSearchBasis::leaf_at(uint32_t idx) {
-    static_assert(VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2,
-                  "EML search basis supports target_vars in [1, 2]");
-    if constexpr (POLICY == LeafPolicy::Minimal) {
-        if constexpr (VARS == TargetVars::Vars1) {
-            switch (idx) {
-                case 0: return Leaf::ONE;
-                case 1: return Leaf::VAR0;
-                case 2: return Leaf::NEGINF;
-            }
-        } else {
-            switch (idx) {
-                case 0: return Leaf::ONE;
-                case 1: return Leaf::VAR0;
-                case 2: return Leaf::VAR1;
-                case 3: return Leaf::NEGINF;
-            }
-        }
-    } else {
-        switch (idx) {
-            case 0: return Leaf::NEGINF;
-            case 1: return Leaf::ZERO;
-            case 2: return Leaf::ONE;
-            case 3: return Leaf::POSINF;
-            case 4: return Leaf::VAR0;
-            case 5:
-                if constexpr (VARS == TargetVars::Vars2) return Leaf::VAR1;
-                break;
-        }
-    }
-    return Leaf::NUM_LEAVES_;
+    return search_basis::standard_leaf_at<EmlSearchBasis, VARS, POLICY>(idx);
 }
 
 template <TargetVars VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ constexpr uint32_t
 EmlSearchBasis::num_leaf_types() {
-    static_assert(VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2,
-                  "EML search basis supports target_vars in [1, 2]");
-    if constexpr (POLICY == LeafPolicy::Minimal) {
-        return VARS == TargetVars::Vars1 ? 3 : 4;
-    }
-    return VARS == TargetVars::Vars1 ? 5 : 6;
+    return search_basis::standard_num_leaf_types<EmlSearchBasis, VARS, POLICY>();
 }

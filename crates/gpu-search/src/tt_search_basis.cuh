@@ -24,6 +24,7 @@ struct TtSearchBasis {
     using tag        = backend::gpu::tt::tt_tag;
 
     static constexpr int ARITY = 3;
+    static constexpr uint32_t MAX_TARGET_VARS = 3;
 
     enum class Leaf : uint8_t {
         ONE, VAR0, VAR1, VAR2, NEGINF, ZERO, POSINF, NUM_LEAVES_,
@@ -111,54 +112,11 @@ static_assert(search_basis::all_targets_valid<TtSearchBasis>(TtSearchBasis::Targ
 template <TargetVars VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ __host__ __device__ constexpr TtSearchBasis::Leaf
 TtSearchBasis::leaf_at(uint32_t idx) {
-    static_assert(
-        VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2 || VARS == TargetVars::Vars3,
-                  "TT search basis supports target_vars in [1, 3]");
-    if constexpr (POLICY == LeafPolicy::Minimal) {
-        switch (idx) {
-            case 0: return Leaf::ONE;
-            case 1: return Leaf::VAR0;
-            case 2:
-                if constexpr (VARS == TargetVars::Vars1) return Leaf::NEGINF;
-                return Leaf::VAR1;
-            case 3:
-                if constexpr (VARS == TargetVars::Vars2) return Leaf::NEGINF;
-                if constexpr (VARS == TargetVars::Vars3) return Leaf::VAR2;
-                break;
-            case 4:
-                if constexpr (VARS == TargetVars::Vars3) return Leaf::NEGINF;
-                break;
-        }
-    } else {
-        switch (idx) {
-            case 0: return Leaf::NEGINF;
-            case 1: return Leaf::ZERO;
-            case 2: return Leaf::ONE;
-            case 3: return Leaf::POSINF;
-            case 4: return Leaf::VAR0;
-            case 5:
-                if constexpr (VARS != TargetVars::Vars1) return Leaf::VAR1;
-                break;
-            case 6:
-                if constexpr (VARS == TargetVars::Vars3) return Leaf::VAR2;
-                break;
-        }
-    }
-    return Leaf::NUM_LEAVES_;
+    return search_basis::standard_leaf_at<TtSearchBasis, VARS, POLICY>(idx);
 }
 
 template <TargetVars VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ constexpr uint32_t
 TtSearchBasis::num_leaf_types() {
-    static_assert(
-        VARS == TargetVars::Vars1 || VARS == TargetVars::Vars2 || VARS == TargetVars::Vars3,
-                  "TT search basis supports target_vars in [1, 3]");
-    if constexpr (POLICY == LeafPolicy::Minimal) {
-        if constexpr (VARS == TargetVars::Vars1) return 3;
-        if constexpr (VARS == TargetVars::Vars2) return 4;
-        return 5;
-    }
-    if constexpr (VARS == TargetVars::Vars1) return 5;
-    if constexpr (VARS == TargetVars::Vars2) return 6;
-    return 7;
+    return search_basis::standard_num_leaf_types<TtSearchBasis, VARS, POLICY>();
 }
