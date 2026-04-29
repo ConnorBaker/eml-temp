@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cudarc::driver::{CudaContext, CudaModule};
 use cudarc::nvrtc::Ptx;
 
+use crate::launch_common::KernelWorkload;
+
 pub(crate) struct KernelModuleSpec {
     pub name: &'static str,
     pub cubin_env: &'static str,
@@ -12,62 +14,20 @@ pub(crate) struct KernelModuleSpec {
     pub embedded_cubin: &'static [u8],
 }
 
-pub(crate) static SEARCH: KernelModuleSpec = KernelModuleSpec {
-    name: "search",
-    cubin_env: "KERNEL_CUBIN_SEARCH",
-    ptx_env: "KERNEL_PTX_SEARCH",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_SEARCH_CUBIN")),
-};
+include!(concat!(env!("OUT_DIR"), "/kernel_modules.rs"));
 
-pub(crate) static TT_SEARCH: KernelModuleSpec = KernelModuleSpec {
-    name: "tt-search",
-    cubin_env: "KERNEL_CUBIN_TT_SEARCH",
-    ptx_env: "KERNEL_PTX_TT_SEARCH",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN")),
-};
-
-pub(crate) static PILOT: KernelModuleSpec = KernelModuleSpec {
-    name: "pilot",
-    cubin_env: "KERNEL_CUBIN_PILOT",
-    ptx_env: "KERNEL_PTX_PILOT",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_PILOT_CUBIN")),
-};
-
-pub(crate) static TT_PILOT: KernelModuleSpec = KernelModuleSpec {
-    name: "tt-pilot",
-    cubin_env: "KERNEL_CUBIN_TT_PILOT",
-    ptx_env: "KERNEL_PTX_TT_PILOT",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_TT_PILOT_CUBIN")),
-};
-
-pub(crate) static FRONTIER: KernelModuleSpec = KernelModuleSpec {
-    name: "frontier",
-    cubin_env: "KERNEL_CUBIN_FRONTIER",
-    ptx_env: "KERNEL_PTX_FRONTIER",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_FRONTIER_CUBIN")),
-};
-
-pub(crate) static TT_FRONTIER: KernelModuleSpec = KernelModuleSpec {
-    name: "tt-frontier",
-    cubin_env: "KERNEL_CUBIN_TT_FRONTIER",
-    ptx_env: "KERNEL_PTX_TT_FRONTIER",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN")),
-};
-
-pub(crate) static SCATTER: KernelModuleSpec = KernelModuleSpec {
-    name: "scatter",
-    cubin_env: "KERNEL_CUBIN_SCATTER",
-    ptx_env: "KERNEL_PTX_SCATTER",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_SCATTER_CUBIN")),
-};
-
-#[cfg(feature = "scheme-a")]
-pub(crate) static SCHEME_A: KernelModuleSpec = KernelModuleSpec {
-    name: "scheme-a",
-    cubin_env: "KERNEL_CUBIN_SCHEME_A",
-    ptx_env: "KERNEL_PTX_SCHEME_A",
-    embedded_cubin: include_bytes!(env!("GPU_SEARCH_KERNEL_SCHEME_A_CUBIN")),
-};
+pub(crate) fn rewrite_module_for_base(
+    workload: KernelWorkload,
+    base_name: &str,
+) -> Option<&'static KernelModuleSpec> {
+    match (workload, base_name) {
+        (KernelWorkload::Search, "eml") => Some(&SEARCH),
+        (KernelWorkload::Search, "tt") => Some(&TT_SEARCH),
+        (KernelWorkload::Pilot, "eml") => Some(&PILOT),
+        (KernelWorkload::Pilot, "tt") => Some(&TT_PILOT),
+        _ => None,
+    }
+}
 
 static CUBIN_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -122,4 +82,30 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch_common::{KERNEL_SPECIALIZATIONS, KernelWorkload};
+
+    #[test]
+    fn generated_rewrite_manifest_bases_have_module_images() {
+        for spec in KERNEL_SPECIALIZATIONS {
+            let module = rewrite_module_for_base(spec.workload, spec.base_name)
+                .unwrap_or_else(|| panic!("missing module for {spec:?}"));
+            match spec.workload {
+                KernelWorkload::Search => assert!(
+                    module.name.contains("search"),
+                    "search specialization routed to {}",
+                    module.name
+                ),
+                KernelWorkload::Pilot => assert!(
+                    module.name.contains("pilot"),
+                    "pilot specialization routed to {}",
+                    module.name
+                ),
+            }
+        }
+    }
 }

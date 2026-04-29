@@ -23,7 +23,7 @@ use crate::launch_common::{
     KernelWorkload, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_specialization,
     supported_kernel_target_vars,
 };
-use crate::module_image::{PILOT, TT_PILOT, load_kernel_module};
+use crate::module_image::{load_kernel_module, rewrite_module_for_base};
 use expr_dag::Base;
 
 /// Result of a single pilot run.
@@ -78,9 +78,10 @@ fn pilot_kernel_for(
 ) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
     let base_name = base.name();
     if let Some(spec) = kernel_specialization(KernelWorkload::Pilot, base_name, target_vars) {
-        let module_spec = pilot_module_for_base(base_name).ok_or_else(|| {
-            format!("pilot manifest names base '{base_name}', but no module image is mapped")
-        })?;
+        let module_spec =
+            rewrite_module_for_base(KernelWorkload::Pilot, base_name).ok_or_else(|| {
+                format!("pilot manifest names base '{base_name}', but no module image is mapped")
+            })?;
         return Ok((module_spec, spec.kernel_name));
     }
 
@@ -98,16 +99,6 @@ fn pilot_kernel_for(
         "pilot for base '{base_name}' supports target_vars={}; got {target_vars}",
         supported_for_base.join(", ")
     ))
-}
-
-fn pilot_module_for_base(
-    base_name: &str,
-) -> Option<&'static crate::module_image::KernelModuleSpec> {
-    match base_name {
-        "eml" => Some(&PILOT),
-        "tt" => Some(&TT_PILOT),
-        _ => None,
-    }
 }
 
 fn plan_pilot_launch(

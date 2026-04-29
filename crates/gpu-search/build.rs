@@ -371,6 +371,8 @@ fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32
 
 #[derive(Clone, Copy)]
 struct KernelBuildSpec {
+    module_ident: &'static str,
+    module_name: &'static str,
     src: &'static str,
     ptx_name: &'static str,
     cubin_name: &'static str,
@@ -386,6 +388,29 @@ impl KernelBuildSpec {
     fn cubin_env_var(self) -> String {
         format!("GPU_SEARCH_KERNEL_{}_CUBIN", self.env_suffix)
     }
+}
+
+fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
+    let path = std::path::Path::new(out_dir).join("kernel_modules.rs");
+    let modules = kernels
+        .iter()
+        .map(|kernel| {
+            format!(
+                "pub(crate) static {ident}: KernelModuleSpec = KernelModuleSpec {{\n\
+                    name: {name:?},\n\
+                    cubin_env: \"KERNEL_CUBIN_{suffix}\",\n\
+                    ptx_env: \"KERNEL_PTX_{suffix}\",\n\
+                    embedded_cubin: include_bytes!(env!(\"GPU_SEARCH_KERNEL_{suffix}_CUBIN\")),\n\
+                }};\n",
+                ident = kernel.module_ident,
+                name = kernel.module_name,
+                suffix = kernel.env_suffix,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, modules)
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
 fn main() {
@@ -443,6 +468,8 @@ fn main() {
     // `pool_subtree_hash_fp64` helper.
     let mut kernel_sources = vec![
         KernelBuildSpec {
+            module_ident: "SEARCH",
+            module_name: "search",
             src: "src/kernel_search.cu",
             ptx_name: "kernel_search.ptx",
             cubin_name: "kernel_search.cubin",
@@ -450,6 +477,8 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            module_ident: "TT_SEARCH",
+            module_name: "tt-search",
             src: "src/kernel_tt.cu",
             ptx_name: "kernel_tt.ptx",
             cubin_name: "kernel_tt.cubin",
@@ -457,6 +486,8 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            module_ident: "PILOT",
+            module_name: "pilot",
             src: "src/kernel_pilot.cu",
             ptx_name: "kernel_pilot.ptx",
             cubin_name: "kernel_pilot.cubin",
@@ -464,6 +495,8 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            module_ident: "TT_PILOT",
+            module_name: "tt-pilot",
             src: "src/kernel_tt_pilot.cu",
             ptx_name: "kernel_tt_pilot.ptx",
             cubin_name: "kernel_tt_pilot.cubin",
@@ -471,6 +504,8 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            module_ident: "FRONTIER",
+            module_name: "frontier",
             src: "src/kernel_frontier_ep.cu",
             ptx_name: "kernel_frontier.ptx",
             cubin_name: "kernel_frontier.cubin",
@@ -478,6 +513,8 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            module_ident: "TT_FRONTIER",
+            module_name: "tt-frontier",
             src: "src/kernel_tt_frontier_ep.cu",
             ptx_name: "kernel_tt_frontier.ptx",
             cubin_name: "kernel_tt_frontier.cubin",
@@ -485,6 +522,8 @@ fn main() {
             scheme_a: false,
         },
         KernelBuildSpec {
+            module_ident: "SCATTER",
+            module_name: "scatter",
             src: "src/kernel_scatter_ep.cu",
             ptx_name: "kernel_scatter.ptx",
             cubin_name: "kernel_scatter.cubin",
@@ -494,6 +533,8 @@ fn main() {
     ];
     if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
         kernel_sources.push(KernelBuildSpec {
+            module_ident: "SCHEME_A",
+            module_name: "scheme-a",
             src: "src/kernel_scheme_a.cu",
             ptx_name: "kernel_scheme_a.ptx",
             cubin_name: "kernel_scheme_a.cubin",
@@ -501,6 +542,7 @@ fn main() {
             scheme_a: true,
         });
     }
+    write_generated_kernel_modules(&out_dir, &kernel_sources);
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_SCHEME_A");
     // Integration tests read the PTX paths via rustc-env vars
     // rather than re-deriving OUT_DIR at test time. One var per

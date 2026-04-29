@@ -19,7 +19,7 @@ use crate::launch_common::{
     kernel_specialization, search_target_expected_vars, search_target_name_to_id,
     supported_kernel_target_vars,
 };
-use crate::module_image::{SEARCH, TT_SEARCH, load_kernel_module};
+use crate::module_image::{load_kernel_module, rewrite_module_for_base};
 use expr_dag::Base;
 
 /// Target IDs matching the search-basis target order in
@@ -47,7 +47,7 @@ fn search_kernel_for(
 ) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
     let base_name = base.name();
     if let Some(spec) = kernel_specialization(KernelWorkload::Search, base_name, target_vars) {
-        let module_spec = search_module_for_base(base_name).ok_or_else(|| {
+        let module_spec = rewrite_module_for_base(KernelWorkload::Search, base_name).ok_or_else(|| {
             format!(
                 "GPU rewrite search manifest names base '{base_name}', but no module image is mapped"
             )
@@ -71,16 +71,6 @@ fn search_kernel_for(
         "GPU rewrite search for base '{base_name}' supports target_vars={}; got {target_vars}",
         supported_for_base.join(", ")
     ))
-}
-
-fn search_module_for_base(
-    base_name: &str,
-) -> Option<&'static crate::module_image::KernelModuleSpec> {
-    match base_name {
-        "eml" => Some(&SEARCH),
-        "tt" => Some(&TT_SEARCH),
-        _ => None,
-    }
 }
 
 fn format_tree_sexp_from_bytecode(
