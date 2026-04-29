@@ -14,6 +14,12 @@
 //
 // Required static member functions (all __device__):
 //   expr   undef_expr()
+//   expr   rat_zero_expr()
+//   expr   rat_one_expr()
+//   expr   neg_inf_expr()
+//   expr   pos_inf_expr()
+//   template <uint8_t I>
+//   expr   var_expr()
 //   void   init_state(state*)
 //   expr   witness_leaf_expr(uint8_t kind)
 //   bool   commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
@@ -54,17 +60,20 @@ template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 // ---------- BasisTraitsComplete<Tag> concept + audit ----------
 //
 // Compile-time check that a BasisTraits<Tag> specialization exposes
-// every member the generic runtime expects. Nine load-bearing
-// clauses per the 2nd adversarial pass:
+// every member the generic runtime expects. Seed accessors are included
+// here so search-basis target/leaf construction can stay basis-generic:
 //   (1) expr        — trivially copyable handle type
 //   (2) state       — per-thread pool struct, within the soft size cap
 //   (3) node        — pool element type
 //   (4) kinds       — std::tuple of the basis's kind universe
 //   (5) undef_expr() returns expr
-//   (6) init_state(state*) exists (checked via expression validity)
-//   (7) witness_leaf_expr(uint8_t) returns expr
-//   (8) commutative_needs_swap(...) returns bool
-//   (9) sort_commutative_before_hylo is present as a bool flag
+//   (6) rat_zero_expr(), rat_one_expr(), neg_inf_expr(), pos_inf_expr()
+//       return expr
+//   (7) var_expr<0>() and var_expr<1>() return expr
+//   (8) init_state(state*) exists (checked via expression validity)
+//   (9) witness_leaf_expr(uint8_t) returns expr
+//   (10) commutative_needs_swap(...) returns bool
+//   (11) sort_commutative_before_hylo is present as a bool flag
 //
 // Per-Op `intern_for<Op>` and per-Alg `alg_index_v<A>` are NOT checked
 // here; they are dependent templates exercised by the generic lowering
@@ -81,6 +90,14 @@ concept BasisTraitsComplete = requires {
     typename BasisTraits<Tag>::kinds;
     typename BasisTraits<Tag>::algs;
     { BasisTraits<Tag>::undef_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::rat_zero_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::rat_one_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::neg_inf_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::pos_inf_expr() } -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::template var_expr<0>() }
+        -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::template var_expr<1>() }
+        -> std::same_as<typename BasisTraits<Tag>::expr>;
     { BasisTraits<Tag>::witness_leaf_expr(static_cast<uint8_t>(0)) }
         -> std::same_as<typename BasisTraits<Tag>::expr>;
     { BasisTraits<Tag>::commutative_needs_swap(

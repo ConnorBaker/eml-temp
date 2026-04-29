@@ -81,6 +81,28 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
     [[nodiscard]] __forceinline__ __device__
     static expr undef_expr() { return theory::eml::EXPR_UNDEF; }
 
+    [[nodiscard]] __forceinline__ __device__
+    static expr rat_zero_expr() { return theory::eml::EXPR_RAT_ZERO; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr rat_one_expr() { return theory::eml::EXPR_RAT_ONE; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr neg_inf_expr() { return theory::eml::EXPR_NEGINF; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr pos_inf_expr() { return theory::eml::EXPR_POSINF; }
+
+    template <uint8_t I>
+    [[nodiscard]] __forceinline__ __device__
+    static expr var_expr() {
+        if constexpr (I == 0) {
+            return theory::eml::EXPR_VAR0;
+        } else if constexpr (I == 1) {
+            return theory::eml::EXPR_VAR1;
+        } else {
+            static_assert(I < 2, "EML only exposes Var0 and Var1");
+            return theory::eml::EXPR_UNDEF;
+        }
+    }
+
     __forceinline__ __device__
     static void init_state(state* s) { backend::gpu::eml::init_state(s); }
 

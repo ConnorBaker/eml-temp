@@ -1,5 +1,6 @@
 #pragma once
 
+#include "backend/gpu/eml/traits.cuh"
 #include "backend/gpu/eml/handlers.cuh"
 #include "theory/eml/theory.cuh"
 #include "theory/eml/audits.cuh"
@@ -23,7 +24,7 @@ struct EmlSearchBasis {
     using tag        = backend::gpu::eml::eml_tag;
 
     // Arity of the search-basis operator. EML's `eml(x, y)` is binary,
-    // so children arrive in an `expr_type[2]`. Future ternary bases (TT)
+    // so children arrive in an `expr_type[2]`. Ternary bases like TT
     // expose ARITY = 3; the rewrite-search kernel reads this constant
     // at compile time to size its pop-and-combine helper.
     static constexpr int ARITY = 2;
@@ -39,19 +40,6 @@ struct EmlSearchBasis {
 
     template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
-
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type zero() { return theory::eml::EXPR_RAT_ZERO; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type one() { return theory::eml::EXPR_RAT_ONE; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type neginf() { return theory::eml::EXPR_NEGINF; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type posinf() { return theory::eml::EXPR_POSINF; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type var0() { return theory::eml::EXPR_VAR0; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type var1() { return theory::eml::EXPR_VAR1; }
 
     // StandardTargets is generated from the same build.rs manifest that
     // emits the Rust target-name mapping.

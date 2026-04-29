@@ -274,7 +274,9 @@ struct BasisTraitsMissingMember {
         "BASIS TRAITS ERROR: the BasisTraits<Tag> specialization is "
         "missing a required member. See Tag and MemberMarker in the "
         "trace. Required members: expr, node, state, kinds, algs, "
-        "undef_expr(), init_state(state*), witness_leaf_expr(uint8_t).");
+        "undef_expr(), rat_zero_expr(), rat_one_expr(), neg_inf_expr(), "
+        "pos_inf_expr(), var_expr<I>(), init_state(state*), "
+        "witness_leaf_expr(uint8_t).");
 };
 
 }  // namespace rewrite::errors

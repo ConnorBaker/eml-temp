@@ -3,21 +3,55 @@
 #include <concepts>
 #include <tuple>
 
+#include "backend/gpu/basis_traits.cuh"
 #include "rewrite_kernel_config.cuh"
 #include "syntax/core.cuh"
 
 // Common target construction for search bases. A Basis supplies runtime,
-// state_type, expr_type, and small seed accessors (`var0`, `var1`, `zero`).
-// The target list is generated from build.rs SEARCH_TARGETS so host target
-// names/vars and device target order share one source.
+// state_type, expr_type, and a backend::gpu::BasisTraits tag. The target
+// list is generated from build.rs SEARCH_TARGETS so host target names/vars
+// and device target order share one source.
 
 namespace search_basis {
+
+template <class Basis>
+using Traits = backend::gpu::BasisTraits<typename Basis::tag>;
+
+template <class Basis>
+[[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type zero() {
+    return Traits<Basis>::rat_zero_expr();
+}
+
+template <class Basis>
+[[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type one() {
+    return Traits<Basis>::rat_one_expr();
+}
+
+template <class Basis>
+[[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type neginf() {
+    return Traits<Basis>::neg_inf_expr();
+}
+
+template <class Basis>
+[[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type posinf() {
+    return Traits<Basis>::pos_inf_expr();
+}
+
+template <class Basis, uint8_t I>
+[[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type var() {
+    return Traits<Basis>::template var_expr<I>();
+}
 
 template <class Basis>
 struct TargetExp {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::exp(s, Basis::var0());
+        return Basis::runtime::exp(s, var<Basis, 0>());
     }
 };
 
@@ -25,7 +59,7 @@ template <class Basis>
 struct TargetLn {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::ln(s, Basis::var0());
+        return Basis::runtime::ln(s, var<Basis, 0>());
     }
 };
 
@@ -33,7 +67,7 @@ template <class Basis>
 struct TargetNeg {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::sub(s, Basis::zero(), Basis::var0());
+        return Basis::runtime::sub(s, zero<Basis>(), var<Basis, 0>());
     }
 };
 
@@ -41,7 +75,7 @@ template <class Basis>
 struct TargetRecip {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::recip(s, Basis::var0());
+        return Basis::runtime::recip(s, var<Basis, 0>());
     }
 };
 
@@ -49,7 +83,7 @@ template <class Basis>
 struct TargetSub {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::sub(s, Basis::var0(), Basis::var1());
+        return Basis::runtime::sub(s, var<Basis, 0>(), var<Basis, 1>());
     }
 };
 
@@ -57,7 +91,7 @@ template <class Basis>
 struct TargetAdd {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::add(s, Basis::var0(), Basis::var1());
+        return Basis::runtime::add(s, var<Basis, 0>(), var<Basis, 1>());
     }
 };
 
@@ -65,7 +99,7 @@ template <class Basis>
 struct TargetMul {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::mul(s, Basis::var0(), Basis::var1());
+        return Basis::runtime::mul(s, var<Basis, 0>(), var<Basis, 1>());
     }
 };
 
@@ -75,8 +109,8 @@ struct TargetDiv {
     static typename Basis::expr_type build(typename Basis::state_type* s) {
         return Basis::runtime::mul(
             s,
-            Basis::var0(),
-            Basis::runtime::recip(s, Basis::var1()));
+            var<Basis, 0>(),
+            Basis::runtime::recip(s, var<Basis, 1>()));
     }
 };
 
@@ -84,7 +118,7 @@ template <class Basis>
 struct TargetSqr {
     [[nodiscard]] __forceinline__ __device__
     static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::mul(s, Basis::var0(), Basis::var0());
+        return Basis::runtime::mul(s, var<Basis, 0>(), var<Basis, 0>());
     }
 };
 
@@ -194,22 +228,22 @@ static typename Basis::expr_type standard_leaf_expr(
     using Leaf = typename Basis::Leaf;
 
     switch (leaf) {
-        case Leaf::ONE:    return Basis::one();
-        case Leaf::VAR0:   return Basis::var0();
-        case Leaf::VAR1:   return Basis::var1();
-        case Leaf::NEGINF: return Basis::neginf();
+        case Leaf::ONE:    return one<Basis>();
+        case Leaf::VAR0:   return var<Basis, 0>();
+        case Leaf::VAR1:   return var<Basis, 1>();
+        case Leaf::NEGINF: return neginf<Basis>();
         case Leaf::NUM_LEAVES_: break;
         default: break;
     }
 
     if constexpr (Basis::MAX_TARGET_VARS >= 3) {
-        if (leaf == Leaf::VAR2) return Basis::var2();
+        if (leaf == Leaf::VAR2) return var<Basis, 2>();
     }
 
     if constexpr (POLICY == LeafPolicy::FullExtendedReal) {
         switch (leaf) {
-            case Leaf::ZERO:   return Basis::zero();
-            case Leaf::POSINF: return Basis::posinf();
+            case Leaf::ZERO:   return zero<Basis>();
+            case Leaf::POSINF: return posinf<Basis>();
             default: break;
         }
     }

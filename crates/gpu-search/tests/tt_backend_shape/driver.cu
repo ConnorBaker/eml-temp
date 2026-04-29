@@ -4,9 +4,9 @@
 // generic decision / hylo / konts / alg_entry templates can all be
 // instantiated against `tt_tag` without errors.
 //
-// Does NOT build a full TT search kernel — tree enumeration,
-// tt_search_basis.cuh, and Rust launcher wiring are separate follow-up
-// work (see DESIGN.md §"Active multi-basis workstream").
+// Does NOT build the full TT search kernel; that is covered by
+// tt_search_basis.cuh and the Rust launcher tests. This scaffold keeps
+// the lower backend contract cheap to diagnose in isolation.
 
 #include <tuple>
 #include <type_traits>
@@ -24,7 +24,7 @@
 
 // ---------- Trait completeness ----------
 //
-// The BasisTraitsComplete concept fires each of the 7 member-existence
+// The BasisTraitsComplete concept fires the member-existence
 // clauses against BasisTraits<tt_tag>. A missing member surfaces a
 // concept-constraint error identifying which clause failed.
 static_assert(backend::gpu::BasisTraitsComplete<backend::gpu::tt::tt_tag>,

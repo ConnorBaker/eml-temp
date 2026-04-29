@@ -64,6 +64,30 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
     [[nodiscard]] __forceinline__ __device__
     static expr undef_expr() { return theory::tt::EXPR_UNDEF; }
 
+    [[nodiscard]] __forceinline__ __device__
+    static expr rat_zero_expr() { return theory::tt::EXPR_RAT_ZERO; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr rat_one_expr() { return theory::tt::EXPR_RAT_ONE; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr neg_inf_expr() { return theory::tt::EXPR_NEGINF; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr pos_inf_expr() { return theory::tt::EXPR_POSINF; }
+
+    template <uint8_t I>
+    [[nodiscard]] __forceinline__ __device__
+    static expr var_expr() {
+        if constexpr (I == 0) {
+            return theory::tt::EXPR_VAR0;
+        } else if constexpr (I == 1) {
+            return theory::tt::EXPR_VAR1;
+        } else if constexpr (I == 2) {
+            return theory::tt::EXPR_VAR2;
+        } else {
+            static_assert(I < 3, "TT only exposes Var0, Var1, and Var2");
+            return theory::tt::EXPR_UNDEF;
+        }
+    }
+
     __forceinline__ __device__
     static void init_state(state* s) { backend::gpu::tt::init_state(s); }
 

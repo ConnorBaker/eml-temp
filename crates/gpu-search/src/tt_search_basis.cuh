@@ -2,6 +2,7 @@
 
 #include <concepts>
 
+#include "backend/gpu/tt/traits.cuh"
 #include "backend/gpu/tt/handlers.cuh"
 #include "theory/tt/theory.cuh"
 #include "theory/tt/audits.cuh"
@@ -36,21 +37,6 @@ struct TtSearchBasis {
 
     template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
-
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type zero() { return theory::tt::EXPR_RAT_ZERO; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type one() { return theory::tt::EXPR_RAT_ONE; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type neginf() { return theory::tt::EXPR_NEGINF; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type posinf() { return theory::tt::EXPR_POSINF; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type var0() { return theory::tt::EXPR_VAR0; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type var1() { return theory::tt::EXPR_VAR1; }
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type var2() { return theory::tt::EXPR_VAR2; }
 
     // StandardTargets is generated from the same build.rs manifest that
     // emits the Rust target-name mapping.
