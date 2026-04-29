@@ -1,5 +1,6 @@
 //! Search + reduce + emit: the full pipeline.
 
+use crate::basis::SearchBasis;
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
     FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_STACK_LEAVES, MinimalLeaves,
@@ -318,6 +319,41 @@ impl TreeEval<Tt, 3> for TtTreeEval {
     }
 }
 
+macro_rules! dispatch_fixed_leaf_count {
+    ($num_leaves:expr, $with_leaves:ident, $fallback:expr) => {
+        match $num_leaves {
+            1 => $with_leaves!(1),
+            2 => $with_leaves!(2),
+            3 => $with_leaves!(3),
+            4 => $with_leaves!(4),
+            5 => $with_leaves!(5),
+            6 => $with_leaves!(6),
+            7 => $with_leaves!(7),
+            8 => $with_leaves!(8),
+            9 => $with_leaves!(9),
+            10 => $with_leaves!(10),
+            11 => $with_leaves!(11),
+            12 => $with_leaves!(12),
+            13 => $with_leaves!(13),
+            14 => $with_leaves!(14),
+            15 => $with_leaves!(15),
+            16 => $with_leaves!(16),
+            _ => $fallback,
+        }
+    };
+}
+
+macro_rules! dispatch_static_target_vars {
+    ($target_vars:expr, $with_vars:ident, $fallback:expr) => {
+        match $target_vars {
+            1 => $with_vars!(1),
+            2 => $with_vars!(2),
+            3 => $with_vars!(3),
+            _ => $fallback,
+        }
+    };
+}
+
 /// Run the search for a single target.
 fn search_at_k_core_fixed_leaves<B, M, T, E, const ARITY: usize, const NUM_LEAVES: usize>(
     k: u32,
@@ -496,28 +532,13 @@ where
             )
         };
     }
-    match num_leaves {
-        1 => fixed!(1),
-        2 => fixed!(2),
-        3 => fixed!(3),
-        4 => fixed!(4),
-        5 => fixed!(5),
-        6 => fixed!(6),
-        7 => fixed!(7),
-        8 => fixed!(8),
-        9 => fixed!(9),
-        10 => fixed!(10),
-        11 => fixed!(11),
-        12 => fixed!(12),
-        13 => fixed!(13),
-        14 => fixed!(14),
-        15 => fixed!(15),
-        16 => fixed!(16),
-        _ => panic!(
+
+    dispatch_fixed_leaf_count!(num_leaves, fixed, {
+        panic!(
             "CPU search has no fixed leaf-count specialization for {num_leaves} leaves; \
              add a search_at_k_core_fixed_leaves dispatch arm"
-        ),
-    }
+        )
+    })
 }
 
 fn search_at_k_with_leaf_map<B, M, E, const ARITY: usize>(
@@ -533,22 +554,59 @@ where
     M: LeafMap,
     E: TreeEval<B, ARITY>,
 {
-    if let Some(target) = StaticRatTarget::<1, 3>::from_target(target) {
-        search_at_k_core(k, base, shape_counts, leaf_map, target, evaluator)
-    } else if let Some(target) = StaticRatTarget::<2, 3>::from_target(target) {
-        search_at_k_core(k, base, shape_counts, leaf_map, target, evaluator)
-    } else if let Some(target) = StaticRatTarget::<3, 3>::from_target(target) {
-        search_at_k_core(k, base, shape_counts, leaf_map, target, evaluator)
-    } else {
-        search_at_k_core(
-            k,
-            base,
-            shape_counts,
-            leaf_map,
-            DynamicTarget { target },
-            evaluator,
-        )
+    macro_rules! try_static_rat_targets {
+        ($($target_vars:literal),+ $(,)?) => {
+            $(
+                if let Some(static_target) =
+                    StaticRatTarget::<$target_vars, 3>::from_target(target)
+                {
+                    return search_at_k_core(
+                        k,
+                        base,
+                        shape_counts,
+                        leaf_map,
+                        static_target,
+                        evaluator,
+                    );
+                }
+            )+
+        };
     }
+
+    try_static_rat_targets!(1, 2, 3);
+    search_at_k_core(
+        k,
+        base,
+        shape_counts,
+        leaf_map,
+        DynamicTarget { target },
+        evaluator,
+    )
+}
+
+fn search_at_k_dynamic_leaf_map<B, E, const ARITY: usize>(
+    k: u32,
+    base: &B,
+    target: &targets::TargetDef,
+    shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
+    evaluator: E,
+) -> Vec<(String, u32)>
+where
+    B: FixedSearchBase<ARITY>,
+    E: TreeEval<B, ARITY>,
+{
+    search_at_k_with_leaf_map::<B, DynamicLeafMap, E, ARITY>(
+        k,
+        base,
+        target,
+        shape_counts,
+        DynamicLeafMap {
+            target_vars: target.target_vars,
+            policy: leaf_policy,
+        },
+        evaluator,
+    )
 }
 
 fn search_at_k_specialized<B, E, const ARITY: usize>(
@@ -563,87 +621,39 @@ where
     B: FixedSearchBase<ARITY>,
     E: TreeEval<B, ARITY>,
 {
+    macro_rules! with_leaf_policy {
+        ($policy:ty) => {{
+            macro_rules! with_vars {
+                ($target_vars:literal) => {
+                    search_at_k_with_leaf_map::<B, StaticLeafMap<$policy, $target_vars>, E, ARITY>(
+                        k,
+                        base,
+                        target,
+                        shape_counts,
+                        StaticLeafMap::new(),
+                        evaluator,
+                    )
+                };
+            }
+
+            dispatch_static_target_vars!(
+                target.target_vars,
+                with_vars,
+                search_at_k_dynamic_leaf_map::<B, E, ARITY>(
+                    k,
+                    base,
+                    target,
+                    shape_counts,
+                    leaf_policy,
+                    evaluator,
+                )
+            )
+        }};
+    }
+
     match leaf_policy {
-        LeafPolicy::Minimal => match target.target_vars {
-            1 => search_at_k_with_leaf_map::<B, StaticLeafMap<MinimalLeaves, 1>, E, ARITY>(
-                k,
-                base,
-                target,
-                shape_counts,
-                StaticLeafMap::new(),
-                evaluator,
-            ),
-            2 => search_at_k_with_leaf_map::<B, StaticLeafMap<MinimalLeaves, 2>, E, ARITY>(
-                k,
-                base,
-                target,
-                shape_counts,
-                StaticLeafMap::new(),
-                evaluator,
-            ),
-            3 => search_at_k_with_leaf_map::<B, StaticLeafMap<MinimalLeaves, 3>, E, ARITY>(
-                k,
-                base,
-                target,
-                shape_counts,
-                StaticLeafMap::new(),
-                evaluator,
-            ),
-            _ => search_at_k_with_leaf_map::<B, DynamicLeafMap, E, ARITY>(
-                k,
-                base,
-                target,
-                shape_counts,
-                DynamicLeafMap {
-                    target_vars: target.target_vars,
-                    policy: leaf_policy,
-                },
-                evaluator,
-            ),
-        },
-        LeafPolicy::FullExtendedReal => match target.target_vars {
-            1 => {
-                search_at_k_with_leaf_map::<B, StaticLeafMap<FullExtendedRealLeaves, 1>, E, ARITY>(
-                    k,
-                    base,
-                    target,
-                    shape_counts,
-                    StaticLeafMap::new(),
-                    evaluator,
-                )
-            }
-            2 => {
-                search_at_k_with_leaf_map::<B, StaticLeafMap<FullExtendedRealLeaves, 2>, E, ARITY>(
-                    k,
-                    base,
-                    target,
-                    shape_counts,
-                    StaticLeafMap::new(),
-                    evaluator,
-                )
-            }
-            3 => {
-                search_at_k_with_leaf_map::<B, StaticLeafMap<FullExtendedRealLeaves, 3>, E, ARITY>(
-                    k,
-                    base,
-                    target,
-                    shape_counts,
-                    StaticLeafMap::new(),
-                    evaluator,
-                )
-            }
-            _ => search_at_k_with_leaf_map::<B, DynamicLeafMap, E, ARITY>(
-                k,
-                base,
-                target,
-                shape_counts,
-                DynamicLeafMap {
-                    target_vars: target.target_vars,
-                    policy: leaf_policy,
-                },
-                evaluator,
-            ),
-        },
+        LeafPolicy::Minimal => with_leaf_policy!(MinimalLeaves),
+        LeafPolicy::FullExtendedReal => with_leaf_policy!(FullExtendedRealLeaves),
     }
 }
 
@@ -654,8 +664,10 @@ fn search_at_k(
     shape_counts: &[u64],
     leaf_policy: LeafPolicy,
 ) -> Vec<(String, u32)> {
-    match base.name() {
-        "eml" => search_at_k_specialized::<Eml, GenericTreeEval, 2>(
+    match SearchBasis::parse(base.name()).unwrap_or_else(|e| {
+        panic!("{e}; CPU search also needs a FixedSearchBase impl and search_at_k specialization")
+    }) {
+        SearchBasis::Eml => search_at_k_specialized::<Eml, GenericTreeEval, 2>(
             k,
             &Eml,
             target,
@@ -663,17 +675,13 @@ fn search_at_k(
             leaf_policy,
             GenericTreeEval,
         ),
-        "tt" => search_at_k_specialized::<Tt, TtTreeEval, 3>(
+        SearchBasis::Tt => search_at_k_specialized::<Tt, TtTreeEval, 3>(
             k,
             &Tt,
             target,
             shape_counts,
             leaf_policy,
             TtTreeEval,
-        ),
-        name => panic!(
-            "CPU search has no compile-time specialization for base '{name}'; \
-             add a FixedSearchBase impl and search_at_k dispatch arm"
         ),
     }
 }

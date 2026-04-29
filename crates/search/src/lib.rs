@@ -1,3 +1,4 @@
+pub mod basis;
 pub mod codegen;
 pub mod enumerate;
 pub mod generate;

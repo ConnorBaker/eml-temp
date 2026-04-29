@@ -1,8 +1,8 @@
 //! K-minimal tree search and benchmark generation.
 
 use clap::{Parser, Subcommand};
-use expr_dag::{Base, Eml, LeafPolicy, Tt};
-use tree_search::{generate, targets};
+use expr_dag::{Base, LeafPolicy};
+use tree_search::{basis::SearchBasis, generate, targets};
 
 #[cfg(feature = "gpu")]
 use tree_search::bench;
@@ -11,14 +11,17 @@ use tree_search::bench;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn resolve_base(name: &str) -> Box<dyn Base> {
-    match name {
-        "eml" => Box::new(Eml),
-        "tt" => Box::new(Tt),
-        _ => {
-            eprintln!("Unknown base: {name}. Available: eml, tt");
-            std::process::exit(1);
-        }
-    }
+    tree_search::basis::resolve_base(name).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    })
+}
+
+fn resolve_basis(name: &str) -> SearchBasis {
+    SearchBasis::parse(name).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    })
 }
 
 fn parse_leaf_policy(name: &str) -> LeafPolicy {
@@ -375,10 +378,7 @@ fn main() {
                     max_forms: max_audit_size,
                     threads: audit_threads,
                 };
-                if base != "eml" && base != "tt" {
-                    eprintln!("Unknown base: {base}. Available: eml, tt");
-                    std::process::exit(1);
-                }
+                let basis = resolve_basis(&base);
 
                 type AuditFn = fn(
                     u32,
@@ -394,7 +394,7 @@ fn main() {
                 // No target — the audit builds R_k for every k and
                 // analyzes each layer, so early-termination isn't useful.
                 eprintln!("Running {base} frontier up to K={max_k} to build R_k...");
-                let result = if base == "tt" {
+                let result = if basis == SearchBasis::Tt {
                     let seeds = gpu_search::default_binary_seeds_tt();
                     render_witness = tt_witness_to_sexp;
                     audit_one = audit_layer_with_tt;
@@ -601,11 +601,8 @@ fn main() {
             // silent fall-through to the in-memory driver.
             #[cfg(all(feature = "gpu", feature = "candidate-ext", not(feature = "scheme-a")))]
             if driver == "ext" {
-                if base != "eml" && base != "tt" {
-                    eprintln!("Unknown base: {base}. Available: eml, tt");
-                    std::process::exit(1);
-                }
-                let target_fp = (if base == "tt" {
+                let basis = resolve_basis(&base);
+                let target_fp = (if basis == SearchBasis::Tt {
                     gpu_search::tt_target_fingerprint(&target)
                 } else {
                     gpu_search::target_fingerprint(&target)
@@ -621,7 +618,7 @@ fn main() {
                     ..Default::default()
                 };
                 let start = std::time::Instant::now();
-                let result = if base == "tt" {
+                let result = if basis == SearchBasis::Tt {
                     let seeds = gpu_search::default_binary_seeds_tt();
                     gpu_search::candidate_ext::run_candidate_ext_search_tt(
                         &seeds,
@@ -730,12 +727,10 @@ fn main() {
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
-            if base != "eml" && base != "tt" {
-                eprintln!("Unknown base: {base}. Available: eml, tt");
-                std::process::exit(1);
-            }
             #[cfg(feature = "gpu")]
-            if base == "tt" && driver != "memory" && driver != "ext" {
+            let basis = resolve_basis(&base);
+            #[cfg(feature = "gpu")]
+            if basis == SearchBasis::Tt && driver != "memory" && driver != "ext" {
                 eprintln!("TT frontier currently supports --driver memory or ext only");
                 std::process::exit(1);
             }
@@ -749,7 +744,7 @@ fn main() {
             // the measurement context.
             #[cfg(all(feature = "gpu", feature = "scheme-a"))]
             {
-                if base == "tt" {
+                if basis == SearchBasis::Tt {
                     let target_fp = gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
                         eprintln!(
                             "unknown TT target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
@@ -842,8 +837,8 @@ fn main() {
             }
             #[cfg(all(feature = "gpu", not(feature = "scheme-a")))]
             {
-                let (target_fp, seeds, run_tt) = match base.as_str() {
-                    "eml" => {
+                let (target_fp, seeds, run_tt) = match basis {
+                    SearchBasis::Eml => {
                         let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
                             eprintln!(
                                 "unknown EML target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
@@ -852,17 +847,16 @@ fn main() {
                         });
                         (target_fp, gpu_search::default_binary_seeds(), false)
                     }
-                    "tt" => {
+                    SearchBasis::Tt => {
                         let target_fp =
                             gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
                                 eprintln!(
                                     "unknown TT target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
                                 );
                                 std::process::exit(1);
-                            });
+                        });
                         (target_fp, gpu_search::default_binary_seeds_tt(), true)
                     }
-                    _ => unreachable!("base validated above"),
                 };
                 let start = std::time::Instant::now();
                 let result = if run_tt {

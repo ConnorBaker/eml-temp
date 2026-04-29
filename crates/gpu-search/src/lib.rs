@@ -151,6 +151,63 @@ pub mod kernels {
     pub const FRONTIER_BINARY_SCHEME_A: &str = "frontier_join_kernel_binary_scheme_a";
 }
 
+pub mod kernel_manifest {
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    pub enum AotKernelWorkload {
+        Search,
+        Pilot,
+    }
+
+    impl AotKernelWorkload {
+        fn to_launch_workload(self) -> crate::launch_common::KernelWorkload {
+            match self {
+                Self::Search => crate::launch_common::KernelWorkload::Search,
+                Self::Pilot => crate::launch_common::KernelWorkload::Pilot,
+            }
+        }
+    }
+
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+    pub struct AotKernelSpecialization {
+        pub workload: AotKernelWorkload,
+        pub base_name: &'static str,
+        pub target_vars: usize,
+        pub kernel_name: &'static str,
+    }
+
+    pub fn kernel_name(
+        workload: AotKernelWorkload,
+        base_name: &str,
+        target_vars: usize,
+    ) -> Option<&'static str> {
+        crate::launch_common::kernel_specialization(
+            workload.to_launch_workload(),
+            base_name,
+            target_vars,
+        )
+        .map(|spec| spec.kernel_name)
+    }
+
+    pub fn supported_target_vars(workload: AotKernelWorkload, base_name: &str) -> Vec<usize> {
+        crate::launch_common::supported_kernel_target_vars(workload.to_launch_workload(), base_name)
+    }
+
+    pub fn all_kernel_specializations() -> Vec<AotKernelSpecialization> {
+        crate::launch_common::KERNEL_SPECIALIZATIONS
+            .iter()
+            .map(|spec| AotKernelSpecialization {
+                workload: match spec.workload {
+                    crate::launch_common::KernelWorkload::Search => AotKernelWorkload::Search,
+                    crate::launch_common::KernelWorkload::Pilot => AotKernelWorkload::Pilot,
+                },
+                base_name: spec.base_name,
+                target_vars: spec.target_vars,
+                kernel_name: spec.kernel_name,
+            })
+            .collect()
+    }
+}
+
 pub use equiv_audit::{
     AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, DEFAULT_AUDIT_THREADS, EquivalenceClass, FullAudit,
     LayerAudit, WitnessSyntax, audit_all_layers, audit_all_layers_tt, audit_layer, audit_layer_tt,

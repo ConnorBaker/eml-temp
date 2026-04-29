@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use crate::basis::SearchBasis;
 use crate::targets;
 
 /// Metrics we extract from the ncu details CSV. Section / metric
@@ -76,39 +77,7 @@ const SCHEME_A_RAW_METRICS: &[&str] = &[
 /// subcommand. Kept independent of [`KernelKind`] so adding a new
 /// theory requires one arity/name entry plus kernel mappings, not a
 /// separate copy of the whole bench harness.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum BenchBase {
-    Eml,
-    Tt,
-}
-
-impl BenchBase {
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s {
-            "eml" => Ok(Self::Eml),
-            "tt" => Ok(Self::Tt),
-            other => Err(format!("unknown bench base '{other}'; expected eml | tt")),
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Eml => "eml",
-            Self::Tt => "tt",
-        }
-    }
-
-    fn arity(self) -> u32 {
-        match self {
-            Self::Eml => 2,
-            Self::Tt => 3,
-        }
-    }
-
-    fn valid_k(self, k: u32) -> bool {
-        k >= 1 && (k - 1) % self.arity() == 0
-    }
-}
+pub type BenchBase = SearchBasis;
 
 /// Which kernel to profile. Each variant maps to a tree-search
 /// subcommand, an ncu `--kernel-name`, and a launch-selection rule
@@ -128,7 +97,7 @@ impl BenchBase {
 /// with `--features scheme-a` and run the `pilot` kernel; the pilot
 /// kernel's SCHEME_A conditional path in `kernel_pilot_fingerprint.cuh`
 /// is switched on by the cargo-feature propagation alone.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum KernelKind {
     Search,
     Pilot,
@@ -167,6 +136,10 @@ impl KernelKind {
         }
     }
 
+    fn requires_target_vars(self) -> bool {
+        matches!(self, Self::Search | Self::Pilot)
+    }
+
     /// ncu `--kernel-name` argument. For search and pilot this must track
     /// the target-variable specialization the subcommand launches.
     fn ncu_kernel_name(
@@ -174,37 +147,50 @@ impl KernelKind {
         base: BenchBase,
         target_vars: Option<usize>,
     ) -> Result<&'static str, String> {
-        match (self, base, target_vars) {
-            (Self::Search, BenchBase::Eml, Some(1)) => Ok(gpu_search::kernels::SEARCH_VARS1),
-            (Self::Search, BenchBase::Eml, Some(2)) => Ok(gpu_search::kernels::SEARCH_VARS2),
-            (Self::Search, BenchBase::Tt, Some(1)) => Ok(gpu_search::kernels::TT_SEARCH_VARS1),
-            (Self::Search, BenchBase::Tt, Some(2)) => Ok(gpu_search::kernels::TT_SEARCH_VARS2),
-            (Self::Search, _, Some(vars)) => Err(format!(
-                "search bench has no GPU kernel for base '{}' with target_vars={vars}",
-                base.as_str()
-            )),
-            (Self::Search, _, None) => Err("search bench requires resolved target_vars".into()),
-            (Self::Pilot, BenchBase::Eml, Some(1)) => Ok(gpu_search::kernels::PILOT_VARS1),
-            (Self::Pilot, BenchBase::Eml, Some(2)) => Ok(gpu_search::kernels::PILOT_VARS2),
-            (Self::Pilot, BenchBase::Tt, Some(1)) => Ok(gpu_search::kernels::TT_PILOT_VARS1),
-            (Self::Pilot, BenchBase::Tt, Some(2)) => Ok(gpu_search::kernels::TT_PILOT_VARS2),
-            (Self::Pilot, BenchBase::Tt, Some(3)) => Ok(gpu_search::kernels::TT_PILOT_VARS3),
-            (Self::Pilot, _, Some(vars)) => Err(format!(
-                "pilot bench has no GPU kernel for base '{}' with target_vars={vars}",
-                base.as_str()
-            )),
-            (Self::Pilot, _, None) => Err("pilot bench requires resolved target_vars".into()),
-            (Self::Frontier, BenchBase::Eml, _) => Ok(gpu_search::kernels::FRONTIER_BINARY),
-            (Self::Frontier, BenchBase::Tt, _) => Ok(gpu_search::kernels::TT_FRONTIER_TERNARY),
-            #[cfg(feature = "scheme-a")]
-            (Self::FrontierSchemeA, BenchBase::Eml, _) => {
-                Ok(gpu_search::kernels::FRONTIER_BINARY_SCHEME_A)
-            }
-            #[cfg(feature = "scheme-a")]
-            (Self::FrontierSchemeA, BenchBase::Tt, _) => {
-                Err("frontier-scheme-a is an EML-only experimental kernel; use --base eml".into())
-            }
+        if self.requires_target_vars() && target_vars.is_none() {
+            return Err(format!(
+                "{} bench requires resolved target_vars",
+                self.as_str()
+            ));
         }
+
+        let name = match self {
+            Self::Search => gpu_search::kernel_manifest::kernel_name(
+                gpu_search::kernel_manifest::AotKernelWorkload::Search,
+                base.as_str(),
+                target_vars.expect("checked above"),
+            ),
+            Self::Pilot => gpu_search::kernel_manifest::kernel_name(
+                gpu_search::kernel_manifest::AotKernelWorkload::Pilot,
+                base.as_str(),
+                target_vars.expect("checked above"),
+            ),
+            Self::Frontier => match base {
+                BenchBase::Eml => Some(gpu_search::kernels::FRONTIER_BINARY),
+                BenchBase::Tt => Some(gpu_search::kernels::TT_FRONTIER_TERNARY),
+            },
+            #[cfg(feature = "scheme-a")]
+            Self::FrontierSchemeA => match base {
+                BenchBase::Eml => Some(gpu_search::kernels::FRONTIER_BINARY_SCHEME_A),
+                BenchBase::Tt => None,
+            },
+        };
+
+        name.ok_or_else(|| {
+            if let Some(vars) = target_vars {
+                format!(
+                    "{} bench has no GPU kernel for base '{}' with target_vars={vars}",
+                    self.as_str(),
+                    base.as_str()
+                )
+            } else {
+                format!(
+                    "{} bench has no GPU kernel for base '{}'",
+                    self.as_str(),
+                    base.as_str()
+                )
+            }
+        })
     }
 
     /// Build the subcommand + args tree-search invokes for this kernel.
@@ -1462,6 +1448,21 @@ mod tests {
             resolve_bench_target_vars(KernelKind::Pilot, "mul", None).unwrap(),
             Some(2)
         );
+    }
+
+    #[test]
+    fn generated_aot_kernel_manifest_routes_search_and_pilot() {
+        for spec in gpu_search::kernel_manifest::all_kernel_specializations() {
+            let base = BenchBase::parse(spec.base_name).unwrap();
+            let kind = match spec.workload {
+                gpu_search::kernel_manifest::AotKernelWorkload::Search => KernelKind::Search,
+                gpu_search::kernel_manifest::AotKernelWorkload::Pilot => KernelKind::Pilot,
+            };
+            assert_eq!(
+                kind.ncu_kernel_name(base, Some(spec.target_vars)).unwrap(),
+                spec.kernel_name
+            );
+        }
     }
 
     #[cfg(feature = "scheme-a")]
