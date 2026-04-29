@@ -12,7 +12,7 @@
 // `backend::gpu::eml::EmlRuntime` as its runtime; the target structs
 // build their reference expressions through `EmlRuntime`.
 
-struct EmlSearchBasis {
+struct EmlSearchBasis : search_basis::StandardOps<EmlSearchBasis> {
     using runtime    = backend::gpu::eml::EmlRuntime;
     using state_type = typename runtime::state_type;
     using expr_type  = typename runtime::expr_type;
@@ -34,31 +34,9 @@ struct EmlSearchBasis {
         ONE, VAR0, VAR1, NEGINF, ZERO, POSINF, NUM_LEAVES_,
     };
 
-    template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
-    [[nodiscard]] __forceinline__ __host__ __device__
-    static constexpr Leaf leaf_at(uint32_t idx);
-
-    template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
-    [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
-
     // StandardTargets is generated from the same build.rs manifest that
     // emits the Rust target-name mapping.
     using Targets = search_basis::StandardTargets<EmlSearchBasis>;
-
-    [[nodiscard]] __forceinline__ static constexpr uint32_t max_target_id() {
-        return search_basis::max_target_id<EmlSearchBasis>();
-    }
-
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type build_target(state_type* s, uint32_t target_id) {
-        return search_basis::build_target<EmlSearchBasis>(s, target_id);
-    }
-
-    template <LeafPolicy POLICY = LeafPolicy::Minimal>
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type leaf_expr(state_type* s, Leaf leaf) {
-        return search_basis::standard_leaf_expr<EmlSearchBasis, POLICY>(s, leaf);
-    }
 
     [[nodiscard]] __forceinline__ __device__
     static expr_type combine(state_type* s, const expr_type* children) {
@@ -70,15 +48,3 @@ struct EmlSearchBasis {
 
 static_assert(search_basis::all_targets_valid<EmlSearchBasis>(EmlSearchBasis::Targets{}),
               "every Target must implement build(State*) -> Expr");
-
-template <TargetVars VARS, LeafPolicy POLICY>
-[[nodiscard]] __forceinline__ __host__ __device__ constexpr EmlSearchBasis::Leaf
-EmlSearchBasis::leaf_at(uint32_t idx) {
-    return search_basis::standard_leaf_at<EmlSearchBasis, VARS, POLICY>(idx);
-}
-
-template <TargetVars VARS, LeafPolicy POLICY>
-[[nodiscard]] __forceinline__ constexpr uint32_t
-EmlSearchBasis::num_leaf_types() {
-    return search_basis::standard_num_leaf_types<EmlSearchBasis, VARS, POLICY>();
-}

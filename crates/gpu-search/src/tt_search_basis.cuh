@@ -18,7 +18,7 @@
 // TT's operator arity; launchers decide which finite AOT
 // specializations are shipped for each workload.
 
-struct TtSearchBasis {
+struct TtSearchBasis : search_basis::StandardOps<TtSearchBasis> {
     using runtime    = backend::gpu::tt::TtRuntime;
     using state_type = typename runtime::state_type;
     using expr_type  = typename runtime::expr_type;
@@ -31,31 +31,9 @@ struct TtSearchBasis {
         ONE, VAR0, VAR1, VAR2, NEGINF, ZERO, POSINF, NUM_LEAVES_,
     };
 
-    template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
-    [[nodiscard]] __forceinline__ __host__ __device__
-    static constexpr Leaf leaf_at(uint32_t idx);
-
-    template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
-    [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
-
     // StandardTargets is generated from the same build.rs manifest that
     // emits the Rust target-name mapping.
     using Targets = search_basis::StandardTargets<TtSearchBasis>;
-
-    [[nodiscard]] __forceinline__ static constexpr uint32_t max_target_id() {
-        return search_basis::max_target_id<TtSearchBasis>();
-    }
-
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type build_target(state_type* s, uint32_t target_id) {
-        return search_basis::build_target<TtSearchBasis>(s, target_id);
-    }
-
-    template <LeafPolicy POLICY = LeafPolicy::Minimal>
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type leaf_expr(state_type* s, Leaf leaf) {
-        return search_basis::standard_leaf_expr<TtSearchBasis, POLICY>(s, leaf);
-    }
 
     [[nodiscard]] __forceinline__ __device__
     static expr_type combine(state_type* s, const expr_type* children) {
@@ -72,15 +50,3 @@ struct TtSearchBasis {
 
 static_assert(search_basis::all_targets_valid<TtSearchBasis>(TtSearchBasis::Targets{}),
               "every TT Target must implement build(State*) -> Expr");
-
-template <TargetVars VARS, LeafPolicy POLICY>
-[[nodiscard]] __forceinline__ __host__ __device__ constexpr TtSearchBasis::Leaf
-TtSearchBasis::leaf_at(uint32_t idx) {
-    return search_basis::standard_leaf_at<TtSearchBasis, VARS, POLICY>(idx);
-}
-
-template <TargetVars VARS, LeafPolicy POLICY>
-[[nodiscard]] __forceinline__ constexpr uint32_t
-TtSearchBasis::num_leaf_types() {
-    return search_basis::standard_num_leaf_types<TtSearchBasis, VARS, POLICY>();
-}

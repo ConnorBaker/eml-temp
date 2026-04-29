@@ -251,4 +251,43 @@ static typename Basis::expr_type standard_leaf_expr(
     __builtin_unreachable();
 }
 
+template <class Basis>
+struct StandardOps {
+    template <class B = Basis>
+    [[nodiscard]] __forceinline__ static constexpr uint32_t max_target_id() {
+        return search_basis::max_target_id<B>();
+    }
+
+    template <class B = Basis>
+    [[nodiscard]] __forceinline__ __device__
+    static typename B::expr_type build_target(
+        typename B::state_type* s,
+        uint32_t target_id) {
+        return search_basis::build_target<B>(s, target_id);
+    }
+
+    template <LeafPolicy POLICY = LeafPolicy::Minimal, class B = Basis>
+    [[nodiscard]] __forceinline__ __device__
+    static typename B::expr_type leaf_expr(
+        typename B::state_type* s,
+        typename B::Leaf leaf) {
+        return search_basis::standard_leaf_expr<B, POLICY>(s, leaf);
+    }
+
+    template <TargetVars VARS,
+              LeafPolicy POLICY = LeafPolicy::Minimal,
+              class B = Basis>
+    [[nodiscard]] __forceinline__ __host__ __device__
+    static constexpr typename B::Leaf leaf_at(uint32_t idx) {
+        return search_basis::standard_leaf_at<B, VARS, POLICY>(idx);
+    }
+
+    template <TargetVars VARS,
+              LeafPolicy POLICY = LeafPolicy::Minimal,
+              class B = Basis>
+    [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types() {
+        return search_basis::standard_num_leaf_types<B, VARS, POLICY>();
+    }
+};
+
 }  // namespace search_basis
