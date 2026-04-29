@@ -6,6 +6,7 @@
 #include "theory/tt/theory.cuh"
 #include "theory/tt/audits.cuh"
 #include "rewrite_kernel_config.cuh"
+#include "search_basis_common.cuh"
 
 // Search-specific encoding for the TT basis:
 //
@@ -35,55 +36,22 @@ struct TtSearchBasis {
     template <TargetVars VARS, LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types();
 
-    struct TargetExp {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return runtime::exp(s, theory::tt::EXPR_VAR0); }
-    };
-    struct TargetLn {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return runtime::ln(s, theory::tt::EXPR_VAR0); }
-    };
-    struct TargetNeg {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) {
-            return runtime::sub(s, theory::tt::EXPR_RAT_ZERO, theory::tt::EXPR_VAR0);
-        }
-    };
-    struct TargetRecip {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) { return runtime::recip(s, theory::tt::EXPR_VAR0); }
-    };
-    struct TargetSub {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) {
-            return runtime::sub(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1);
-        }
-    };
-    struct TargetAdd {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) {
-            return runtime::add(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1);
-        }
-    };
-    struct TargetMul {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) {
-            return runtime::mul(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1);
-        }
-    };
-    struct TargetDiv {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) {
-            return runtime::mul(s, theory::tt::EXPR_VAR0,
-                                runtime::recip(s, theory::tt::EXPR_VAR1));
-        }
-    };
-    struct TargetSqr {
-        [[nodiscard]] __forceinline__ __device__
-        static expr_type build(state_type* s) {
-            return runtime::mul(s, theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR0);
-        }
-    };
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type zero() { return theory::tt::EXPR_RAT_ZERO; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type var0() { return theory::tt::EXPR_VAR0; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type var1() { return theory::tt::EXPR_VAR1; }
+
+    using TargetExp   = search_basis::TargetExp<TtSearchBasis>;
+    using TargetLn    = search_basis::TargetLn<TtSearchBasis>;
+    using TargetNeg   = search_basis::TargetNeg<TtSearchBasis>;
+    using TargetRecip = search_basis::TargetRecip<TtSearchBasis>;
+    using TargetSub   = search_basis::TargetSub<TtSearchBasis>;
+    using TargetAdd   = search_basis::TargetAdd<TtSearchBasis>;
+    using TargetMul   = search_basis::TargetMul<TtSearchBasis>;
+    using TargetDiv   = search_basis::TargetDiv<TtSearchBasis>;
+    using TargetSqr   = search_basis::TargetSqr<TtSearchBasis>;
 
     using Targets = std::tuple<TargetExp, TargetLn, TargetNeg, TargetRecip,
                                TargetSub, TargetAdd, TargetMul, TargetDiv, TargetSqr>;
@@ -92,18 +60,9 @@ struct TtSearchBasis {
         return static_cast<uint32_t>(std::tuple_size_v<Targets> - 1);
     }
 
-    template <class Head, class... Tail>
-    [[nodiscard]] __forceinline__ __device__
-    static expr_type build_target_impl(state_type* s, uint32_t id, std::tuple<Head, Tail...>) {
-        if (id == index_of_v<Head, Targets>) return Head::build(s);
-        if constexpr (sizeof...(Tail) > 0)
-            return build_target_impl(s, id, std::tuple<Tail...>{});
-        __builtin_unreachable();
-    }
-
     [[nodiscard]] __forceinline__ __device__
     static expr_type build_target(state_type* s, uint32_t target_id) {
-        return build_target_impl(s, target_id, Targets{});
+        return search_basis::build_target<TtSearchBasis>(s, target_id);
     }
 
     template <LeafPolicy POLICY = LeafPolicy::Minimal>
@@ -146,14 +105,7 @@ struct TtSearchBasis {
     }
 };
 
-template <class T>
-concept TtTargetC = requires (TtSearchBasis::state_type* s) {
-    { T::build(s) } -> std::same_as<TtSearchBasis::expr_type>;
-};
-
-template <class... Ts>
-constexpr bool all_tt_targets_valid(std::tuple<Ts...>) { return (TtTargetC<Ts> && ...); }
-static_assert(all_tt_targets_valid(TtSearchBasis::Targets{}),
+static_assert(search_basis::all_targets_valid<TtSearchBasis>(TtSearchBasis::Targets{}),
               "every TT Target must implement build(State*) -> Expr");
 
 template <TargetVars VARS, LeafPolicy POLICY>
