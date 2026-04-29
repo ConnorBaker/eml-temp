@@ -178,4 +178,35 @@ static constexpr uint32_t standard_num_leaf_types() {
     return vars + (POLICY == LeafPolicy::Minimal ? 2 : 4);
 }
 
+template <class Basis, LeafPolicy POLICY>
+[[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type standard_leaf_expr(
+    typename Basis::state_type*,
+    typename Basis::Leaf leaf) {
+    using Leaf = typename Basis::Leaf;
+
+    switch (leaf) {
+        case Leaf::ONE:    return Basis::one();
+        case Leaf::VAR0:   return Basis::var0();
+        case Leaf::VAR1:   return Basis::var1();
+        case Leaf::NEGINF: return Basis::neginf();
+        case Leaf::NUM_LEAVES_: break;
+        default: break;
+    }
+
+    if constexpr (Basis::MAX_TARGET_VARS >= 3) {
+        if (leaf == Leaf::VAR2) return Basis::var2();
+    }
+
+    if constexpr (POLICY == LeafPolicy::FullExtendedReal) {
+        switch (leaf) {
+            case Leaf::ZERO:   return Basis::zero();
+            case Leaf::POSINF: return Basis::posinf();
+            default: break;
+        }
+    }
+
+    __builtin_unreachable();
+}
+
 }  // namespace search_basis

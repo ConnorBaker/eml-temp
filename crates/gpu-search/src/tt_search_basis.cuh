@@ -40,9 +40,17 @@ struct TtSearchBasis {
     [[nodiscard]] __forceinline__ __device__
     static expr_type zero() { return theory::tt::EXPR_RAT_ZERO; }
     [[nodiscard]] __forceinline__ __device__
+    static expr_type one() { return theory::tt::EXPR_RAT_ONE; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type neginf() { return theory::tt::EXPR_NEGINF; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type posinf() { return theory::tt::EXPR_POSINF; }
+    [[nodiscard]] __forceinline__ __device__
     static expr_type var0() { return theory::tt::EXPR_VAR0; }
     [[nodiscard]] __forceinline__ __device__
     static expr_type var1() { return theory::tt::EXPR_VAR1; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type var2() { return theory::tt::EXPR_VAR2; }
 
     using TargetExp   = search_basis::TargetExp<TtSearchBasis>;
     using TargetLn    = search_basis::TargetLn<TtSearchBasis>;
@@ -68,29 +76,8 @@ struct TtSearchBasis {
 
     template <LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ __device__
-    static expr_type leaf_expr(state_type*, Leaf leaf) {
-        if constexpr (POLICY == LeafPolicy::Minimal) {
-            switch (leaf) {
-                case Leaf::ONE:    return theory::tt::EXPR_RAT_ONE;
-                case Leaf::VAR0:   return theory::tt::EXPR_VAR0;
-                case Leaf::VAR1:   return theory::tt::EXPR_VAR1;
-                case Leaf::VAR2:   return theory::tt::EXPR_VAR2;
-                case Leaf::NEGINF: return theory::tt::EXPR_NEGINF;
-                case Leaf::NUM_LEAVES_: break;
-            }
-        } else {
-            switch (leaf) {
-                case Leaf::ONE:    return theory::tt::EXPR_RAT_ONE;
-                case Leaf::VAR0:   return theory::tt::EXPR_VAR0;
-                case Leaf::VAR1:   return theory::tt::EXPR_VAR1;
-                case Leaf::VAR2:   return theory::tt::EXPR_VAR2;
-                case Leaf::NEGINF: return theory::tt::EXPR_NEGINF;
-                case Leaf::ZERO:   return theory::tt::EXPR_RAT_ZERO;
-                case Leaf::POSINF: return theory::tt::EXPR_POSINF;
-                case Leaf::NUM_LEAVES_: break;
-            }
-        }
-        __builtin_unreachable();
+    static expr_type leaf_expr(state_type* s, Leaf leaf) {
+        return search_basis::standard_leaf_expr<TtSearchBasis, POLICY>(s, leaf);
     }
 
     [[nodiscard]] __forceinline__ __device__

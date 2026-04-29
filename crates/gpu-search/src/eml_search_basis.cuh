@@ -43,6 +43,12 @@ struct EmlSearchBasis {
     [[nodiscard]] __forceinline__ __device__
     static expr_type zero() { return theory::eml::EXPR_RAT_ZERO; }
     [[nodiscard]] __forceinline__ __device__
+    static expr_type one() { return theory::eml::EXPR_RAT_ONE; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type neginf() { return theory::eml::EXPR_NEGINF; }
+    [[nodiscard]] __forceinline__ __device__
+    static expr_type posinf() { return theory::eml::EXPR_POSINF; }
+    [[nodiscard]] __forceinline__ __device__
     static expr_type var0() { return theory::eml::EXPR_VAR0; }
     [[nodiscard]] __forceinline__ __device__
     static expr_type var1() { return theory::eml::EXPR_VAR1; }
@@ -75,27 +81,8 @@ struct EmlSearchBasis {
 
     template <LeafPolicy POLICY = LeafPolicy::Minimal>
     [[nodiscard]] __forceinline__ __device__
-    static expr_type leaf_expr(state_type*, Leaf leaf) {
-        if constexpr (POLICY == LeafPolicy::Minimal) {
-            switch (leaf) {
-                case Leaf::ONE:    return theory::eml::EXPR_RAT_ONE;
-                case Leaf::VAR0:   return theory::eml::EXPR_VAR0;
-                case Leaf::VAR1:   return theory::eml::EXPR_VAR1;
-                case Leaf::NEGINF: return theory::eml::EXPR_NEGINF;
-                case Leaf::NUM_LEAVES_: break;
-            }
-        } else {
-            switch (leaf) {
-                case Leaf::ONE:    return theory::eml::EXPR_RAT_ONE;
-                case Leaf::VAR0:   return theory::eml::EXPR_VAR0;
-                case Leaf::VAR1:   return theory::eml::EXPR_VAR1;
-                case Leaf::NEGINF: return theory::eml::EXPR_NEGINF;
-                case Leaf::ZERO:   return theory::eml::EXPR_RAT_ZERO;
-                case Leaf::POSINF: return theory::eml::EXPR_POSINF;
-                case Leaf::NUM_LEAVES_: break;
-            }
-        }
-        __builtin_unreachable();
+    static expr_type leaf_expr(state_type* s, Leaf leaf) {
+        return search_basis::standard_leaf_expr<EmlSearchBasis, POLICY>(s, leaf);
     }
 
     [[nodiscard]] __forceinline__ __device__
