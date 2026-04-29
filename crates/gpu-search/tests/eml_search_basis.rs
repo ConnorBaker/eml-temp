@@ -56,7 +56,7 @@ fn eml_search_basis_runtime_commutative_orders_hold() {
     let func = module
         .load_function("eml_search_basis_correctness")
         .expect("load eml_search_basis_correctness");
-    const CHECK_COUNT: usize = 16;
+    const CHECK_COUNT: usize = 17;
     let mut out = stream
         .alloc_zeros::<u32>(CHECK_COUNT)
         .expect("alloc output");

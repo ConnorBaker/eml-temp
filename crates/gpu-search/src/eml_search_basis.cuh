@@ -7,10 +7,10 @@
 #include "rewrite_kernel_config.cuh"
 #include "search_basis_common.cuh"
 
-// Search-specific encoding for the current EML basis: target selection,
-// leaf alphabets, and internal-node expansion. The basis names
-// `backend::gpu::eml::EmlRuntime` as its runtime; the target structs
-// build their reference expressions through `EmlRuntime`.
+// Search-specific encoding for the current EML basis: target selection
+// and internal-node expansion. The basis names
+// `backend::gpu::eml::EmlRuntime` as its runtime; shared target/leaf
+// helpers build their reference expressions through `EmlRuntime`.
 
 struct EmlSearchBasis : search_basis::StandardOps<EmlSearchBasis> {
     using runtime    = backend::gpu::eml::EmlRuntime;

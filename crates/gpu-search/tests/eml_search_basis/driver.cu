@@ -6,6 +6,7 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
     using State = typename Runtime::state_type;
     using Expr = typename Runtime::expr_type;
     using Leaf = typename Basis::Leaf;
+    using Traits = backend::gpu::BasisTraits<typename Basis::tag>;
 
     State s;
     uint32_t i = 0;
@@ -29,6 +30,12 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
                 && Basis::template leaf_at<TargetVars::Vars2>(1) == Leaf::VAR0
                 && Basis::template leaf_at<TargetVars::Vars2>(2) == Leaf::VAR1
                 && Basis::template leaf_at<TargetVars::Vars2>(3) == Leaf::NEGINF);
+
+    out[i++] = (Traits::witness_leaf_expr(0) == theory::eml::EXPR_RAT_ONE
+                && Traits::witness_leaf_expr(1) == theory::eml::EXPR_VAR0
+                && Traits::witness_leaf_expr(2) == theory::eml::EXPR_VAR1
+                && Traits::witness_leaf_expr(3) == theory::eml::EXPR_NEGINF
+                && Traits::witness_leaf_expr(4) == theory::eml::EXPR_UNDEF);
 
     out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2, LeafPolicy::FullExtendedReal>()
                     == 6

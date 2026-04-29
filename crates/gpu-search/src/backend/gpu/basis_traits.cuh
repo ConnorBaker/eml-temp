@@ -20,6 +20,7 @@
 //   expr   pos_inf_expr()
 //   template <uint8_t I>
 //   expr   var_expr()
+//   uint8_t witness_leaf_vars
 //   void   init_state(state*)
 //   expr   witness_leaf_expr(uint8_t kind)
 //   bool   commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,
@@ -57,6 +58,37 @@ template <class Tag> using expr_of_t  = typename BasisTraits<Tag>::expr;
 template <class Tag> using node_of_t  = typename BasisTraits<Tag>::node;
 template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 
+template <class Tag, uint8_t I, uint8_t MaxVars>
+[[nodiscard]] __forceinline__ __device__
+expr_of_t<Tag> standard_witness_var_leaf_expr(uint8_t kind) {
+    if constexpr (I < MaxVars) {
+        if (kind == static_cast<uint8_t>(I + 1))
+            return BasisTraits<Tag>::template var_expr<I>();
+        return standard_witness_var_leaf_expr<Tag, static_cast<uint8_t>(I + 1), MaxVars>(kind);
+    } else {
+        return BasisTraits<Tag>::undef_expr();
+    }
+}
+
+// Standard concrete witness alphabet used by frontier witnesses:
+//
+//   0               = One
+//   1..MaxVars      = Var0..Var(MaxVars-1)
+//   MaxVars + 1     = NegInf
+//   OP_BASIS (255)  = basis apply opcode, handled by callers
+//
+// This is deliberately separate from search_basis::Leaf. Search/pilot
+// assignment kernels use position-indexed shape bytecode plus a semantic
+// leaf table, while frontier witnesses persist these concrete bytes.
+template <class Tag, uint8_t MaxVars>
+[[nodiscard]] __forceinline__ __device__
+expr_of_t<Tag> standard_witness_leaf_expr(uint8_t kind) {
+    if (kind == 0) return BasisTraits<Tag>::rat_one_expr();
+    if (kind == static_cast<uint8_t>(MaxVars + 1))
+        return BasisTraits<Tag>::neg_inf_expr();
+    return standard_witness_var_leaf_expr<Tag, 0, MaxVars>(kind);
+}
+
 // ---------- BasisTraitsComplete<Tag> concept + audit ----------
 //
 // Compile-time check that a BasisTraits<Tag> specialization exposes
@@ -70,10 +102,11 @@ template <class Tag> using state_of_t = typename BasisTraits<Tag>::state;
 //   (6) rat_zero_expr(), rat_one_expr(), neg_inf_expr(), pos_inf_expr()
 //       return expr
 //   (7) var_expr<0>() and var_expr<1>() return expr
-//   (8) init_state(state*) exists (checked via expression validity)
-//   (9) witness_leaf_expr(uint8_t) returns expr
-//   (10) commutative_needs_swap(...) returns bool
-//   (11) sort_commutative_before_hylo is present as a bool flag
+//   (8) witness_leaf_vars is present as a uint8_t flag
+//   (9) init_state(state*) exists (checked via expression validity)
+//   (10) witness_leaf_expr(uint8_t) returns expr
+//   (11) commutative_needs_swap(...) returns bool
+//   (12) sort_commutative_before_hylo is present as a bool flag
 //
 // Per-Op `intern_for<Op>` and per-Alg `alg_index_v<A>` are NOT checked
 // here; they are dependent templates exercised by the generic lowering
@@ -98,6 +131,7 @@ concept BasisTraitsComplete = requires {
         -> std::same_as<typename BasisTraits<Tag>::expr>;
     { BasisTraits<Tag>::template var_expr<1>() }
         -> std::same_as<typename BasisTraits<Tag>::expr>;
+    { BasisTraits<Tag>::witness_leaf_vars } -> std::same_as<const uint8_t&>;
     { BasisTraits<Tag>::witness_leaf_expr(static_cast<uint8_t>(0)) }
         -> std::same_as<typename BasisTraits<Tag>::expr>;
     { BasisTraits<Tag>::commutative_needs_swap(

@@ -10,7 +10,7 @@
 #include <tuple>
 #include <utility>
 
-#include "../../../flat_pool_machine.cuh"       // backend::gpu::eml::State, intern_for, init_state, witness_leaf_expr
+#include "../../../flat_pool_machine.cuh"       // backend::gpu::eml::State, intern_for, init_state
 #include "../../../syntax/eml/dispatch.cuh"     // visit_expr, Id<K>
 #include "../../../syntax/eml/expr.cuh"
 #include "../../../syntax/eml/kinds.cuh"
@@ -70,6 +70,7 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
     // pre-hylo canonicalization is what makes one-sided rules like
     // Mul(1, x) and Add(0, x) fire for either caller order.
     static constexpr bool sort_commutative_before_hylo = true;
+    static constexpr uint8_t witness_leaf_vars = 2;
 
     // Pair-of-Expr returned by `binary_children_for<Op>`. A small
     // basis-local struct so the generic walker doesn't need to know
@@ -108,7 +109,8 @@ struct BasisTraits<backend::gpu::eml::eml_tag> {
 
     [[nodiscard]] __forceinline__ __device__
     static expr witness_leaf_expr(uint8_t kind) {
-        return backend::gpu::eml::witness_leaf_expr(kind);
+        return standard_witness_leaf_expr<
+            backend::gpu::eml::eml_tag, witness_leaf_vars>(kind);
     }
 
     [[nodiscard]] __forceinline__ __host__ __device__

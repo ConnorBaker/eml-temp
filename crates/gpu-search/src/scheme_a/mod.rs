@@ -239,7 +239,7 @@ pub fn scheme_a_target_fingerprint(name: &str) -> Option<SchemeAFingerprint> {
 /// `launch_frontier::default_binary_seeds`. Returned as `(leaf_byte,
 /// SchemeAFingerprint)` tuples.
 pub fn default_binary_seeds_scheme_a() -> Vec<(u8, SchemeAFingerprint)> {
-    use crate::launch_frontier::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
+    use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
     vec![
         (LEAF_ONE, fp64_rat(1)),
         (LEAF_VAR0, fp64_nullary(3)),

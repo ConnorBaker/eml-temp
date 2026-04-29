@@ -58,6 +58,7 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
     // TT rewrite coverage was landed with canonical commutative operand
     // order before hylo dispatch; keep that contract explicit.
     static constexpr bool sort_commutative_before_hylo = true;
+    static constexpr uint8_t witness_leaf_vars = 3;
 
     struct binary_child_pair { expr lhs; expr rhs; };
 
@@ -93,7 +94,8 @@ struct BasisTraits<backend::gpu::tt::tt_tag> {
 
     [[nodiscard]] __forceinline__ __device__
     static expr witness_leaf_expr(uint8_t kind) {
-        return backend::gpu::tt::witness_leaf_expr(kind);
+        return standard_witness_leaf_expr<
+            backend::gpu::tt::tt_tag, witness_leaf_vars>(kind);
     }
 
     [[nodiscard]] __forceinline__ __host__ __device__

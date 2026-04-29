@@ -12,9 +12,8 @@
 //! form itself, is what later joins consume.
 //!
 //! The witness bytecode encoding is *concrete-leaf*: each leaf byte is
-//! the basis-local leaf kind (EML: 0=One, 1=Var0, 2=Var1, 3=NegInf;
-//! TT binary frontier: 0=One, 1=Var0, 2=Var1, 4=NegInf), and 255 is
-//! the basis combine opcode.
+//! the basis-local leaf kind (`crate::witness` is the single source for
+//! those bytes), and 255 is the basis combine opcode.
 //! This differs from `crate::bytecode`'s position-indexed encoding used
 //! by the Fuss-Catalan shape-enumeration search kernel; a single witness byte
 //! sequence is reconstructable on its own without an assignment vector.
@@ -121,22 +120,10 @@ use rayon::prelude::*;
 #[cfg(feature = "scheme-a")]
 use crate::module_image::SCHEME_A;
 use crate::module_image::{FRONTIER, KernelModuleSpec, TT_FRONTIER, load_kernel_module};
-
-/// Leaf-kind byte in a witness bytecode.
-pub const LEAF_ONE: u8 = 0;
-pub const LEAF_VAR0: u8 = 1;
-pub const LEAF_VAR1: u8 = 2;
-pub const LEAF_NEGINF: u8 = 3;
-/// TT-only leaf-kind bytes. TT has a third variable, so NegInf shifts
-/// from EML's byte 3 to byte 4.
-pub const LEAF_TT_VAR2: u8 = 3;
-pub const LEAF_TT_NEGINF: u8 = 4;
-/// Basis witness opcode: pop `basis_arity` children, combine.
-pub const OP_BASIS_WITNESS: u8 = 255;
-/// OP_EML: pop two, combine.
-pub const OP_EML_WITNESS: u8 = OP_BASIS_WITNESS;
-/// OP_TT: pop three, combine.
-pub const OP_TT_WITNESS: u8 = OP_BASIS_WITNESS;
+pub use crate::witness::{
+    LEAF_NEGINF, LEAF_ONE, LEAF_TT_NEGINF, LEAF_TT_VAR2, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS,
+    OP_EML_WITNESS, OP_TT_WITNESS,
+};
 
 /// Decomposition index inside a layer's `(ka, kb)` list.
 pub type DecompIndex = u16;

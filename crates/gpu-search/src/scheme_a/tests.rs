@@ -134,7 +134,7 @@ fn scheme_a_target_fingerprint_matches_fp128_lo() {
 fn default_binary_seeds_scheme_a_has_all_four_leaves() {
     let seeds = default_binary_seeds_scheme_a();
     assert_eq!(seeds.len(), 4, "EML has four binary-pipeline seeds");
-    use crate::launch_frontier::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
+    use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
     let leaves: std::collections::HashSet<u8> = seeds.iter().map(|(b, _)| *b).collect();
     assert!(leaves.contains(&LEAF_ONE));
     assert!(leaves.contains(&LEAF_VAR0));

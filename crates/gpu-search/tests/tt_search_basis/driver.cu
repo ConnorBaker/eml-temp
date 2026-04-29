@@ -6,6 +6,7 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
     using State = typename Runtime::state_type;
     using Expr = typename Runtime::expr_type;
     using Leaf = typename Basis::Leaf;
+    using Traits = backend::gpu::BasisTraits<typename Basis::tag>;
 
     State s;
     Expr children[3];
@@ -118,8 +119,8 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
     Runtime::init(&s);
     out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars2>(3))
                     == theory::tt::EXPR_NEGINF
-                && backend::gpu::tt::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
-                && backend::gpu::tt::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF)
+                && Traits::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
+                && Traits::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
     out[i++] = (Basis::template num_leaf_types<TargetVars::Vars3>() == 5
@@ -154,12 +155,12 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                     == theory::tt::EXPR_POSINF)
                && !Runtime::overflowed(s);
 
-    out[i++] = (backend::gpu::tt::witness_leaf_expr(0) == theory::tt::EXPR_RAT_ONE
-                && backend::gpu::tt::witness_leaf_expr(1) == theory::tt::EXPR_VAR0
-                && backend::gpu::tt::witness_leaf_expr(2) == theory::tt::EXPR_VAR1
-                && backend::gpu::tt::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
-                && backend::gpu::tt::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF
-                && backend::gpu::tt::witness_leaf_expr(5) == theory::tt::EXPR_UNDEF);
+    out[i++] = (Traits::witness_leaf_expr(0) == theory::tt::EXPR_RAT_ONE
+                && Traits::witness_leaf_expr(1) == theory::tt::EXPR_VAR0
+                && Traits::witness_leaf_expr(2) == theory::tt::EXPR_VAR1
+                && Traits::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
+                && Traits::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF
+                && Traits::witness_leaf_expr(5) == theory::tt::EXPR_UNDEF);
 
     Runtime::init(&s);
     Expr exp_x = Runtime::exp(&s, theory::tt::EXPR_VAR0);

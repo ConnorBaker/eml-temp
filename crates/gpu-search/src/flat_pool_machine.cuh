@@ -2,8 +2,8 @@
 
 // Flat-pool execution machine.
 //
-// EML's basis-specific PoolPolicy + init_state + witness_leaf_expr.
-// State-bearing generic machinery lives in `backend/gpu/pool_machine.cuh`
+// EML's basis-specific PoolPolicy + init_state. State-bearing generic
+// machinery lives in `backend/gpu/pool_machine.cuh`
 // parameterized on a per-basis `PoolPolicy`; this file supplies EML's
 // policy and re-exports the library helpers into the
 // `backend::gpu::eml` namespace so existing call sites keep their
@@ -74,21 +74,5 @@ using backend::gpu::intern_unary;
 using backend::gpu::intern_binary;
 using backend::gpu::intern_for;
 using ChildPair = backend::gpu::ChildPair;
-
-// Map a witness leaf-kind byte to the kernel's Expr handle for that
-// leaf. Must stay in sync with the host-side LeafKind encoding and
-// EmlSearchBasis::leaf_expr. EML-specific — the mapping encodes the
-// EML leaf alphabet (ONE/VAR0/VAR1/NEGINF).
-[[nodiscard]] __forceinline__ __device__
-syntax::eml::Expr witness_leaf_expr(uint8_t kind) {
-    // Matches EmlSearchBasis::Leaf: ONE=0, VAR0=1, VAR1=2, NEGINF=3.
-    switch (kind) {
-        case 0: return theory::eml::EXPR_RAT_ONE;
-        case 1: return theory::eml::EXPR_VAR0;
-        case 2: return theory::eml::EXPR_VAR1;
-        case 3: return theory::eml::EXPR_NEGINF;
-        default: return theory::eml::EXPR_UNDEF;
-    }
-}
 
 }  // namespace backend::gpu::eml

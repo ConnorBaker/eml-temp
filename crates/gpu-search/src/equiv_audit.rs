@@ -66,7 +66,9 @@ use expr_dag::egglog_runner::reduce;
 use expr_dag::egglog_runner::{assemble_preamble, reduce_kernel};
 use rayon::prelude::*;
 
-use crate::launch_frontier::{FrontierIndex, FrontierLevel, OP_BASIS_WITNESS, OP_EML_WITNESS};
+use crate::launch_frontier::{FrontierIndex, FrontierLevel};
+pub use crate::witness::WitnessSyntax;
+use crate::witness::{OP_BASIS_WITNESS, OP_EML_WITNESS, WitnessLeaf};
 
 /// Default safety threshold in [`AuditConfig::max_forms`]. Layers
 /// with more than this many forms are rejected unless the caller
@@ -246,56 +248,6 @@ fn workspace_root() -> Result<PathBuf, String> {
         .ok_or_else(|| "CARGO_MANIFEST_DIR has no grandparent".to_string())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WitnessSyntax {
-    Eml,
-    Tt,
-}
-
-impl WitnessSyntax {
-    fn op_name(self) -> &'static str {
-        match self {
-            WitnessSyntax::Eml => "EML",
-            WitnessSyntax::Tt => "T",
-        }
-    }
-
-    fn arity(self) -> usize {
-        match self {
-            WitnessSyntax::Eml => 2,
-            WitnessSyntax::Tt => 3,
-        }
-    }
-
-    fn leaf_to_sexp(self, leaf: u8) -> &'static str {
-        match (self, leaf) {
-            (_, 0) => "(One)",
-            (_, 1) => "(Var 0)",
-            (_, 2) => "(Var 1)",
-            (WitnessSyntax::Eml, 3) => "(NegInf)",
-            (WitnessSyntax::Tt, 3) => "(Var 2)",
-            (WitnessSyntax::Tt, 4) => "(NegInf)",
-            _ => "(?)",
-        }
-    }
-
-    fn var_to_leaf(self, idx: u32) -> Option<u8> {
-        match (self, idx) {
-            (_, 0) => Some(1),
-            (_, 1) => Some(2),
-            (WitnessSyntax::Tt, 2) => Some(3),
-            _ => None,
-        }
-    }
-
-    fn neginf_leaf(self) -> u8 {
-        match self {
-            WitnessSyntax::Eml => 3,
-            WitnessSyntax::Tt => 4,
-        }
-    }
-}
-
 /// Convert a witness bytecode to an egglog-ready S-expression.
 ///
 /// EML bytecode alphabet: 0=One, 1=Var0, 2=Var1, 3=NegInf,
@@ -316,12 +268,15 @@ fn kernel_rat_literal(n: i64, d: i64) -> String {
 }
 
 fn eml_leaf_to_kernel_sexp(leaf: u8) -> String {
-    match leaf {
-        0 => kernel_rat_literal(1, 1),
-        1 => "(Var0)".to_string(),
-        2 => "(Var1)".to_string(),
-        3 => "(NegInf)".to_string(),
-        _ => "(?)".to_string(),
+    kernel_leaf_to_sexp(WitnessSyntax::Eml, leaf)
+}
+
+fn kernel_leaf_to_sexp(syntax: WitnessSyntax, leaf: u8) -> String {
+    match syntax.decode_leaf(leaf) {
+        Some(WitnessLeaf::One) => kernel_rat_literal(1, 1),
+        Some(WitnessLeaf::Var(idx)) => format!("(Var{idx})"),
+        Some(WitnessLeaf::NegInf) => "(NegInf)".to_string(),
+        None => "(?)".to_string(),
     }
 }
 
@@ -375,15 +330,7 @@ pub fn tt_witness_to_kernel_sexp(w: &[u8]) -> String {
             );
             stack.push(out);
         } else {
-            let leaf = match op {
-                0 => kernel_rat_literal(1, 1),
-                1 => "(Var0)".to_string(),
-                2 => "(Var1)".to_string(),
-                3 => "(Var2)".to_string(),
-                4 => "(NegInf)".to_string(),
-                _ => "(?)".to_string(),
-            };
-            stack.push(leaf);
+            stack.push(kernel_leaf_to_sexp(WitnessSyntax::Tt, op));
         }
     }
     stack.pop().unwrap_or_else(|| "(?)".to_string())
@@ -407,7 +354,7 @@ pub fn witness_to_sexp_for_syntax(w: &[u8], syntax: WitnessSyntax) -> String {
             sexp.push(')');
             stack.push(sexp);
         } else {
-            stack.push(syntax.leaf_to_sexp(op).to_string());
+            stack.push(syntax.leaf_to_sexp(op));
         }
     }
     stack.pop().unwrap_or_else(|| "(?)".to_string())

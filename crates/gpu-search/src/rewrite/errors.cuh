@@ -275,7 +275,7 @@ struct BasisTraitsMissingMember {
         "missing a required member. See Tag and MemberMarker in the "
         "trace. Required members: expr, node, state, kinds, algs, "
         "undef_expr(), rat_zero_expr(), rat_one_expr(), neg_inf_expr(), "
-        "pos_inf_expr(), var_expr<I>(), init_state(state*), "
+        "pos_inf_expr(), var_expr<I>(), witness_leaf_vars, init_state(state*), "
         "witness_leaf_expr(uint8_t).");
 };
 

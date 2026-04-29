@@ -79,7 +79,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::launch_frontier::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS};
+use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS};
 
 /// Process-lifetime counter of recheck invocations. Incremented iff
 /// `SchemeAConfig::trace_collisions` is true at the call site.
@@ -783,7 +783,7 @@ impl CanonPool {
     }
 
     /// Push a witness leaf byte onto the pool's evaluation stack.
-    /// Mirrors `backend::gpu::eml::witness_leaf_expr` from the kernel.
+    /// Mirrors `BasisTraits<eml_tag>::witness_leaf_expr` from the kernel.
     fn leaf(&mut self, byte: u8) -> CanonId {
         match byte {
             LEAF_ONE => self.rat(1, 1),

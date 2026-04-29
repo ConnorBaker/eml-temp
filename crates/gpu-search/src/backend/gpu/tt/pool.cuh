@@ -4,8 +4,8 @@
 // The pool data structure + intern helpers are the generic
 // `backend::gpu::FlatPool<Policy>` + free-function suite from
 // `backend/gpu/pool_machine.cuh`; this file supplies the TT-specific
-// `PoolPolicy`, `init_state`, and `witness_leaf_expr`, then re-exports
-// the library helpers into the TT namespace.
+// `PoolPolicy` and `init_state`, then re-exports the library helpers
+// into the TT namespace.
 
 #include <cstdint>
 
@@ -57,20 +57,5 @@ using backend::gpu::intern_unary;
 using backend::gpu::intern_binary;
 using backend::gpu::intern_for;
 using ChildPair = backend::gpu::ChildPair;
-
-// Witness leaf mapping for a ternary-variable base. Matches
-// EmlSearchBasis's witness encoding but adds Var2 at index 3
-// (NEGINF shifts to index 4).
-[[nodiscard]] __forceinline__ __device__
-syntax::tt::Expr witness_leaf_expr(uint8_t kind) {
-    switch (kind) {
-        case 0: return theory::tt::EXPR_RAT_ONE;
-        case 1: return theory::tt::EXPR_VAR0;
-        case 2: return theory::tt::EXPR_VAR1;
-        case 3: return theory::tt::EXPR_VAR2;
-        case 4: return theory::tt::EXPR_NEGINF;
-        default: return theory::tt::EXPR_UNDEF;
-    }
-}
 
 }  // namespace backend::gpu::tt

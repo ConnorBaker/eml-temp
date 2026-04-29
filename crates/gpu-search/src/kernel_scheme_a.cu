@@ -73,7 +73,7 @@ extern "C" __global__ void frontier_join_kernel_binary_scheme_a(
     for (uint32_t p = 0; p < witness_len_a; p++) {
         uint8_t op = __ldg(&a_bytes[p]);
         if (op < 128) {
-            stack[sp++] = backend::gpu::eml::witness_leaf_expr(op);
+            stack[sp++] = backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
         } else {
             Expr children[K_ARITY];
             #pragma unroll
@@ -86,7 +86,7 @@ extern "C" __global__ void frontier_join_kernel_binary_scheme_a(
     for (uint32_t p = 0; p < witness_len_b; p++) {
         uint8_t op = __ldg(&b_bytes[p]);
         if (op < 128) {
-            stack[sp++] = backend::gpu::eml::witness_leaf_expr(op);
+            stack[sp++] = backend::gpu::BasisTraits<typename Basis::tag>::witness_leaf_expr(op);
         } else {
             Expr children[K_ARITY];
             #pragma unroll

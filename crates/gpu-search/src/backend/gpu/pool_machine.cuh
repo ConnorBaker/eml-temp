@@ -7,11 +7,12 @@
 // the basis-neutral pool primitives each backend's State wraps.
 //
 // Per-basis parts stay in backend/gpu/<basis>/pool.cuh or the legacy
-// backend/gpu/<basis>/pool.cuh or the legacy flat_pool_machine.cuh:
+// flat_pool_machine.cuh:
 //   * a `PoolPolicy` struct exposing `Kinds`, `undef_expr()`, and
 //     `commutative_needs_swap()` — the three basis-specific bits;
-//   * `init_state()` (copies the basis's CANONICAL_NODES array);
-//   * `witness_leaf_expr()` (basis's leaf-kind -> Expr mapping).
+//   * `init_state()` (copies the basis's CANONICAL_NODES array).
+// Concrete witness leaf decoding is centralized in
+// `BasisTraits<Tag>::witness_leaf_expr`.
 //
 // The data layout used to be duplicated verbatim between
 // `flat_pool_machine.cuh` (EML) and `tt/pool.cuh` (TT); the only real
