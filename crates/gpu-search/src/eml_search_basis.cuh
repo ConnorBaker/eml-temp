@@ -53,25 +53,12 @@ struct EmlSearchBasis {
     [[nodiscard]] __forceinline__ __device__
     static expr_type var1() { return theory::eml::EXPR_VAR1; }
 
-    // --- Target type list ---
-    // Each target is a struct with a static build(State*) -> Expr. The
-    // order in Targets defines the runtime target_id; the Rust-side
-    // target_name_to_id mapping must agree with this order.
-    using TargetExp   = search_basis::TargetExp<EmlSearchBasis>;
-    using TargetLn    = search_basis::TargetLn<EmlSearchBasis>;
-    using TargetNeg   = search_basis::TargetNeg<EmlSearchBasis>;
-    using TargetRecip = search_basis::TargetRecip<EmlSearchBasis>;
-    using TargetSub   = search_basis::TargetSub<EmlSearchBasis>;
-    using TargetAdd   = search_basis::TargetAdd<EmlSearchBasis>;
-    using TargetMul   = search_basis::TargetMul<EmlSearchBasis>;
-    using TargetDiv   = search_basis::TargetDiv<EmlSearchBasis>;
-    using TargetSqr   = search_basis::TargetSqr<EmlSearchBasis>;
-
-    using Targets = std::tuple<TargetExp, TargetLn, TargetNeg, TargetRecip,
-                               TargetSub, TargetAdd, TargetMul, TargetDiv, TargetSqr>;
+    // StandardTargets is generated from the same build.rs manifest that
+    // emits the Rust target-name mapping.
+    using Targets = search_basis::StandardTargets<EmlSearchBasis>;
 
     [[nodiscard]] __forceinline__ static constexpr uint32_t max_target_id() {
-        return static_cast<uint32_t>(std::tuple_size_v<Targets> - 1);
+        return search_basis::max_target_id<EmlSearchBasis>();
     }
 
     [[nodiscard]] __forceinline__ __device__

@@ -22,9 +22,9 @@ use crate::launch_common::{
 use crate::module_image::{load_kernel_module, rewrite_module_for_base};
 use expr_dag::Base;
 
-/// Target IDs matching the search-basis target order in
-/// `src/{eml,tt}_search_basis.cuh`. `build.rs` checks those device-side
-/// tuples against the generated manifest used here.
+/// Target IDs matching the generated `search_basis::StandardTargets` order.
+/// `build.rs` emits the Rust target manifest and CUDA target tuple from the
+/// same `SEARCH_TARGETS` list.
 fn target_name_to_id(name: &str) -> Option<u32> {
     search_target_name_to_id(name)
 }

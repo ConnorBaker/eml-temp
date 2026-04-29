@@ -52,21 +52,12 @@ struct TtSearchBasis {
     [[nodiscard]] __forceinline__ __device__
     static expr_type var2() { return theory::tt::EXPR_VAR2; }
 
-    using TargetExp   = search_basis::TargetExp<TtSearchBasis>;
-    using TargetLn    = search_basis::TargetLn<TtSearchBasis>;
-    using TargetNeg   = search_basis::TargetNeg<TtSearchBasis>;
-    using TargetRecip = search_basis::TargetRecip<TtSearchBasis>;
-    using TargetSub   = search_basis::TargetSub<TtSearchBasis>;
-    using TargetAdd   = search_basis::TargetAdd<TtSearchBasis>;
-    using TargetMul   = search_basis::TargetMul<TtSearchBasis>;
-    using TargetDiv   = search_basis::TargetDiv<TtSearchBasis>;
-    using TargetSqr   = search_basis::TargetSqr<TtSearchBasis>;
-
-    using Targets = std::tuple<TargetExp, TargetLn, TargetNeg, TargetRecip,
-                               TargetSub, TargetAdd, TargetMul, TargetDiv, TargetSqr>;
+    // StandardTargets is generated from the same build.rs manifest that
+    // emits the Rust target-name mapping.
+    using Targets = search_basis::StandardTargets<TtSearchBasis>;
 
     [[nodiscard]] __forceinline__ static constexpr uint32_t max_target_id() {
-        return static_cast<uint32_t>(std::tuple_size_v<Targets> - 1);
+        return search_basis::max_target_id<TtSearchBasis>();
     }
 
     [[nodiscard]] __forceinline__ __device__

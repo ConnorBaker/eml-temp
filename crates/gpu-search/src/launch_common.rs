@@ -116,6 +116,32 @@ mod tests {
     }
 
     #[test]
+    fn generated_cuda_target_tuple_stays_aligned() {
+        let path = std::path::Path::new(env!("GPU_SEARCH_GENERATED_INCLUDE_DIR"))
+            .join("generated_search_targets.cuh");
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let actual = src
+            .lines()
+            .filter_map(|line| {
+                let ty = line
+                    .trim()
+                    .strip_suffix("<Basis>,")
+                    .or_else(|| line.trim().strip_suffix("<Basis>>;"))?;
+                Some(ty.to_string())
+            })
+            .collect::<Vec<_>>();
+        let expected = kernel_config::SEARCH_TARGETS
+            .iter()
+            .map(|target| target.device_ty.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual, expected,
+            "generated CUDA StandardTargets order must match SEARCH_TARGETS"
+        );
+    }
+
+    #[test]
     fn generated_kernel_manifest_covers_expected_aot_shapes() {
         assert!(kernel_specialization(KernelWorkload::Search, "eml", 1).is_some());
         assert!(kernel_specialization(KernelWorkload::Search, "eml", 2).is_some());

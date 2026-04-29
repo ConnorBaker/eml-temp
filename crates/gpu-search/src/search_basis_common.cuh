@@ -8,8 +8,8 @@
 
 // Common target construction for search bases. A Basis supplies runtime,
 // state_type, expr_type, and small seed accessors (`var0`, `var1`, `zero`).
-// The target list remains basis-local via type aliases so build.rs can keep
-// checking the public Targets tuple for drift against the Rust target manifest.
+// The target list is generated from build.rs SEARCH_TARGETS so host target
+// names/vars and device target order share one source.
 
 namespace search_basis {
 
@@ -88,6 +88,8 @@ struct TargetSqr {
     }
 };
 
+#include "generated_search_targets.cuh"
+
 template <class Basis, class T>
 concept TargetC = requires(typename Basis::state_type* s) {
     { T::build(s) } -> std::same_as<typename Basis::expr_type>;
@@ -114,6 +116,12 @@ template <class Basis>
 [[nodiscard]] __forceinline__ __device__
 typename Basis::expr_type build_target(typename Basis::state_type* s, uint32_t target_id) {
     return build_target_impl<Basis>(s, target_id, typename Basis::Targets{});
+}
+
+template <class Basis>
+[[nodiscard]] __forceinline__ __host__ __device__
+static constexpr uint32_t max_target_id() {
+    return static_cast<uint32_t>(std::tuple_size_v<typename Basis::Targets> - 1);
 }
 
 template <TargetVars VARS>
