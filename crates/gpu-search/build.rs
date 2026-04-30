@@ -93,6 +93,24 @@ fn search_targets() -> impl Iterator<Item = TargetKind> {
     target_catalog::gpu_rewrite_targets()
 }
 
+struct SearchTargetBuildSpec {
+    kind: TargetKind,
+    name: &'static str,
+    device_ty: String,
+    target_vars: usize,
+}
+
+fn search_target_specs() -> Vec<SearchTargetBuildSpec> {
+    search_targets()
+        .map(|kind| SearchTargetBuildSpec {
+            kind,
+            name: kind.name(),
+            device_ty: device_ty(kind),
+            target_vars: kind.target_vars(),
+        })
+        .collect()
+}
+
 fn device_ty(target: TargetKind) -> String {
     target
         .kernel_expr()
@@ -307,23 +325,24 @@ fn rewrite_kernel_max_leaves() -> u32 {
         .expect("MAX_LEAVES is not a u32 literal")
 }
 
-fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32) {
+fn write_generated_kernel_config(
+    out_dir: &str,
+    max_hits: usize,
+    max_leaves: u32,
+    search_targets: &[SearchTargetBuildSpec],
+) {
     let path = std::path::Path::new(out_dir).join("kernel_config.rs");
-    let target_names = search_targets()
-        .map(|target| format!("{:?}", target.name()))
+    let target_names = search_targets
+        .iter()
+        .map(|target| format!("{:?}", target.name))
         .collect::<Vec<_>>()
         .join(", ");
-    let target_vars = search_targets()
-        .map(|target| target.target_vars().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let targets = search_targets()
+    let targets = search_targets
+        .iter()
         .map(|target| {
             format!(
                 "SearchTargetSpec {{ name: {:?}, device_ty: {:?}, target_vars: {} }}",
-                target.name(),
-                device_ty(target),
-                target.target_vars()
+                target.name, target.device_ty, target.target_vars
             )
         })
         .collect::<Vec<_>>()
@@ -344,17 +363,14 @@ fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32
     let contents = format!(
         "pub(crate) const MAX_HITS: usize = {max_hits};\n\
          pub(crate) const MAX_LEAVES: u32 = {max_leaves};\n\
-         #[cfg(test)]\n\
          #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
          pub(crate) struct SearchTargetSpec {{\n\
              pub(crate) name: &'static str,\n\
              pub(crate) device_ty: &'static str,\n\
              pub(crate) target_vars: usize,\n\
          }}\n\
-         #[cfg(test)]\n\
          pub(crate) const SEARCH_TARGETS: &[SearchTargetSpec] = &[{targets}];\n\
          pub(crate) const SEARCH_TARGET_NAMES: &[&str] = &[{target_names}];\n\
-         pub(crate) const SEARCH_TARGET_VARS: &[usize] = &[{target_vars}];\n\
          #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
          pub(crate) enum KernelWorkload {{ Search, Pilot }}\n\
          #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
@@ -370,14 +386,16 @@ fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
-fn write_generated_search_targets(out_dir: &str) {
+fn write_generated_search_targets(out_dir: &str, search_targets: &[SearchTargetBuildSpec]) {
     let path = std::path::Path::new(out_dir).join("generated_search_targets.cuh");
-    let target_builders = search_targets()
-        .map(render_target_builder)
+    let target_builders = search_targets
+        .iter()
+        .map(|target| render_target_builder(target.kind))
         .collect::<Vec<_>>()
         .join("\n\n");
-    let target_types = search_targets()
-        .map(|target| format!("    {}<Basis>", device_ty(target)))
+    let target_types = search_targets
+        .iter()
+        .map(|target| format!("    {}<Basis>", target.device_ty))
         .collect::<Vec<_>>()
         .join(",\n");
     let contents = format!(
@@ -471,8 +489,9 @@ fn main() {
     let max_hits_flag = format!("-DKERNEL_MAX_HITS={max_hits}");
 
     let max_leaves = rewrite_kernel_max_leaves();
-    write_generated_kernel_config(&out_dir, max_hits_value, max_leaves);
-    write_generated_search_targets(&out_dir);
+    let search_targets = search_target_specs();
+    write_generated_kernel_config(&out_dir, max_hits_value, max_leaves, &search_targets);
+    write_generated_search_targets(&out_dir, &search_targets);
     println!("cargo:rustc-env=GPU_SEARCH_GENERATED_INCLUDE_DIR={out_dir}");
     println!("cargo:rerun-if-changed=src/rewrite_kernel_config.cuh");
 

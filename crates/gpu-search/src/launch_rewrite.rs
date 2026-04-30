@@ -16,7 +16,7 @@ use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use crate::bytecode;
 use crate::launch_common::{
     KernelWorkload, MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_for,
-    search_target_expected_vars, search_target_name_to_id,
+    search_target_expected_vars, search_target_name_to_id, search_target_spec,
 };
 use crate::module_image::load_kernel_module;
 use expr_dag::Base;
@@ -101,10 +101,9 @@ pub fn gpu_search_rewrite_at_k(
     target_vars: usize,
     shape_counts: &[u64],
 ) -> Result<Vec<(String, u32)>, String> {
-    let target_id = target_name_to_id(target_name)
+    let (target_id, target_spec) = search_target_spec(target_name)
         .ok_or_else(|| format!("Target '{target_name}' not supported by rewrite kernel"))?;
-    let expected_vars = search_target_expected_vars(target_name)
-        .ok_or_else(|| format!("Target '{target_name}' not supported by rewrite kernel"))?;
+    let expected_vars = target_spec.target_vars;
     if target_vars != expected_vars {
         return Err(format!(
             "Target '{target_name}' expects target_vars={expected_vars}, got {target_vars}"
@@ -305,10 +304,14 @@ mod tests {
         );
         assert_eq!(
             crate::launch_common::SEARCH_TARGET_NAMES.len(),
-            crate::launch_common::SEARCH_TARGET_VARS.len()
+            crate::launch_common::SEARCH_TARGETS.len()
         );
         for (id, target) in expected.iter().enumerate() {
             assert_eq!(target_name_to_id(target.name()), Some(id as u32));
+            assert_eq!(
+                search_target_spec(target.name()).map(|(id, spec)| (id, spec.target_vars)),
+                Some((id as u32, target.target_vars()))
+            );
             assert_eq!(
                 search_target_expected_vars(target.name()),
                 Some(target.target_vars())

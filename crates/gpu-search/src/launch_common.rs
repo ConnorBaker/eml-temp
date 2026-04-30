@@ -11,7 +11,7 @@ mod kernel_config {
 
 pub(crate) use kernel_config::{
     KERNEL_SPECIALIZATIONS, KernelSpecialization, KernelWorkload, MAX_HITS, MAX_LEAVES,
-    SEARCH_TARGET_NAMES, SEARCH_TARGET_VARS,
+    SEARCH_TARGET_NAMES, SEARCH_TARGETS, SearchTargetSpec,
 };
 
 use crate::module_image::{KernelModuleSpec, rewrite_module_for_base};
@@ -21,18 +21,20 @@ pub(crate) struct KernelLaunchSpec {
     pub kernel_name: &'static str,
 }
 
-pub(crate) fn search_target_name_to_id(name: &str) -> Option<u32> {
-    SEARCH_TARGET_NAMES
+pub(crate) fn search_target_spec(name: &str) -> Option<(u32, &'static SearchTargetSpec)> {
+    SEARCH_TARGETS
         .iter()
-        .position(|candidate| *candidate == name)
-        .map(|id| id as u32)
+        .enumerate()
+        .find(|(_, target)| target.name == name)
+        .map(|(id, target)| (id as u32, target))
+}
+
+pub(crate) fn search_target_name_to_id(name: &str) -> Option<u32> {
+    search_target_spec(name).map(|(id, _)| id)
 }
 
 pub(crate) fn search_target_expected_vars(name: &str) -> Option<usize> {
-    SEARCH_TARGET_NAMES
-        .iter()
-        .position(|candidate| *candidate == name)
-        .map(|id| SEARCH_TARGET_VARS[id])
+    search_target_spec(name).map(|(_, target)| target.target_vars)
 }
 
 pub(crate) fn kernel_specialization(
@@ -140,12 +142,16 @@ mod tests {
 
     #[test]
     fn generated_search_target_views_stay_aligned() {
-        let search_targets = kernel_config::SEARCH_TARGETS;
-        assert_eq!(SEARCH_TARGET_NAMES.len(), search_targets.len());
-        assert_eq!(SEARCH_TARGET_VARS.len(), search_targets.len());
-        for (idx, target) in search_targets.iter().enumerate() {
+        assert_eq!(SEARCH_TARGET_NAMES.len(), SEARCH_TARGETS.len());
+        for (idx, target) in SEARCH_TARGETS.iter().enumerate() {
             assert_eq!(SEARCH_TARGET_NAMES[idx], target.name);
-            assert_eq!(SEARCH_TARGET_VARS[idx], target.target_vars);
+            assert_eq!(
+                search_target_spec(target.name),
+                Some((idx as u32, target)),
+                "structured target lookup drifted for {}",
+                target.name
+            );
+            assert!(target.target_vars > 0, "{}", target.name);
             assert!(
                 target.device_ty.starts_with("Target"),
                 "unexpected device target type name {}",

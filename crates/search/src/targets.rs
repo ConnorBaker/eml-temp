@@ -8,6 +8,21 @@ use std::borrow::Cow;
 use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind};
 use expr_dag::{Expr, ExprDag};
 
+type RatPoint = (i64, u64);
+type EvalPoint = Vec<RatPoint>;
+
+const UNARY_KERNEL_POINTS: &[RatPoint] = &[(2, 1), (3, 1), (5, 1)];
+const HALF_POINTS: &[RatPoint] = &[(4, 1), (6, 1), (10, 1)];
+const SQRT_POINTS: &[RatPoint] = &[(4, 1), (9, 1), (25, 1)];
+const ADD_MUL_POINTS: &[(RatPoint, RatPoint)] =
+    &[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))];
+const SUB_POINTS: &[(RatPoint, RatPoint)] =
+    &[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))];
+const DIV_POINTS: &[(RatPoint, RatPoint)] =
+    &[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))];
+const HALF_TARGETS: &[RatPoint] = &[(2, 1), (3, 1), (5, 1)];
+const SQRT_TARGETS: &[RatPoint] = &[(2, 1), (3, 1), (5, 1)];
+
 #[derive(Clone, Copy)]
 pub enum TargetMatch {
     Rat(i64, u64),
@@ -18,7 +33,7 @@ pub struct TargetDef {
     pub desc: &'static str,
     pub c_expr: &'static str,
     pub target_vars: usize,
-    pub eval_points: Vec<Vec<(i64, u64)>>,
+    pub eval_points: Vec<EvalPoint>,
     pub targets: Vec<TargetMatch>,
 }
 
@@ -46,26 +61,45 @@ pub fn c_args_for_vars(target_vars: usize) -> String {
         .join(", ")
 }
 
-fn points1(points: &[(i64, u64)]) -> Vec<Vec<(i64, u64)>> {
+fn points1(points: &[RatPoint]) -> Vec<EvalPoint> {
     points.iter().map(|&x| vec![x]).collect()
 }
 
-fn points2(points: &[((i64, u64), (i64, u64))]) -> Vec<Vec<(i64, u64)>> {
+fn points2(points: &[(RatPoint, RatPoint)]) -> Vec<EvalPoint> {
     points.iter().map(|&(x, y)| vec![x, y]).collect()
 }
 
-fn rats(values: &[(i64, u64)]) -> Vec<TargetMatch> {
+fn rats(values: &[RatPoint]) -> Vec<TargetMatch> {
     values
         .iter()
         .map(|&(p, q)| TargetMatch::Rat(p, q))
         .collect()
 }
 
-fn target(
-    kind: TargetKind,
-    eval_points: Vec<Vec<(i64, u64)>>,
-    targets: Vec<TargetMatch>,
-) -> TargetDef {
+fn eval_points(kind: TargetKind) -> Vec<EvalPoint> {
+    match kind {
+        TargetKind::Add | TargetKind::Mul => points2(ADD_MUL_POINTS),
+        TargetKind::Sub => points2(SUB_POINTS),
+        TargetKind::Div => points2(DIV_POINTS),
+        TargetKind::Neg
+        | TargetKind::Recip
+        | TargetKind::Sqr
+        | TargetKind::Exp
+        | TargetKind::Ln => points1(UNARY_KERNEL_POINTS),
+        TargetKind::Half => points1(HALF_POINTS),
+        TargetKind::Sqrt => points1(SQRT_POINTS),
+    }
+}
+
+fn cpu_target_matches(kind: TargetKind) -> Option<Vec<TargetMatch>> {
+    match kind {
+        TargetKind::Half => Some(rats(HALF_TARGETS)),
+        TargetKind::Sqrt => Some(rats(SQRT_TARGETS)),
+        _ => None,
+    }
+}
+
+fn target(kind: TargetKind, eval_points: Vec<EvalPoint>, targets: Vec<TargetMatch>) -> TargetDef {
     let target_vars = kind.target_vars();
     assert!(
         target_vars > 0,
@@ -92,12 +126,7 @@ fn target(
     }
 }
 
-fn kernel_target(kind: TargetKind, eval_points: Vec<Vec<(i64, u64)>>) -> TargetDef {
-    let targets = kernel_target_matches(kind, &eval_points);
-    target(kind, eval_points, targets)
-}
-
-fn kernel_target_matches(kind: TargetKind, eval_points: &[Vec<(i64, u64)>]) -> Vec<TargetMatch> {
+fn kernel_target_matches(kind: TargetKind, eval_points: &[EvalPoint]) -> Vec<TargetMatch> {
     let expr = kind
         .kernel_expr()
         .unwrap_or_else(|| panic!("GPU target {} missing kernel expression", kind.name()));
@@ -125,39 +154,12 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
             target_catalog::names_csv()
         )
     })?;
-    match kind {
-        TargetKind::Add => Ok(kernel_target(
-            kind,
-            points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
-        )),
-        TargetKind::Sub => Ok(kernel_target(
-            kind,
-            points2(&[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))]),
-        )),
-        TargetKind::Mul => Ok(kernel_target(
-            kind,
-            points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
-        )),
-        TargetKind::Div => Ok(kernel_target(
-            kind,
-            points2(&[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))]),
-        )),
-        TargetKind::Neg => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
-        TargetKind::Recip => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
-        TargetKind::Sqr => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
-        TargetKind::Half => Ok(target(
-            kind,
-            points1(&[(4, 1), (6, 1), (10, 1)]),
-            rats(&[(2, 1), (3, 1), (5, 1)]),
-        )),
-        TargetKind::Sqrt => Ok(target(
-            kind,
-            points1(&[(4, 1), (9, 1), (25, 1)]),
-            rats(&[(2, 1), (3, 1), (5, 1)]),
-        )),
-        TargetKind::Exp => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
-        TargetKind::Ln => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
-    }
+    let eval_points = eval_points(kind);
+    let targets = match cpu_target_matches(kind) {
+        Some(targets) => targets,
+        None => kernel_target_matches(kind, &eval_points),
+    };
+    Ok(target(kind, eval_points, targets))
 }
 
 #[cfg(test)]
