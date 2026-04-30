@@ -8,12 +8,13 @@ use expr_dag::kernel_syntax::KernelBasis;
 use expr_dag::{Base, Eml, Tt};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum SearchBasis {
-    Eml,
-    Tt,
-}
+pub struct SearchBasis(KernelBasis);
 
 impl SearchBasis {
+    #[allow(non_upper_case_globals)]
+    pub const Eml: Self = Self(KernelBasis::Eml);
+    #[allow(non_upper_case_globals)]
+    pub const Tt: Self = Self(KernelBasis::Tt);
     pub const ALL: [Self; 2] = [Self::Eml, Self::Tt];
     pub const EXPECTED: &'static str = KernelBasis::EXPECTED;
 
@@ -24,10 +25,7 @@ impl SearchBasis {
     }
 
     pub fn from_kernel_basis(basis: KernelBasis) -> Self {
-        match basis {
-            KernelBasis::Eml => Self::Eml,
-            KernelBasis::Tt => Self::Tt,
-        }
+        Self(basis)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -43,9 +41,9 @@ impl SearchBasis {
     }
 
     pub fn boxed_base(self) -> Box<dyn Base> {
-        match self {
-            Self::Eml => Box::new(Eml),
-            Self::Tt => Box::new(Tt),
+        match self.kernel_basis() {
+            KernelBasis::Eml => Box::new(Eml),
+            KernelBasis::Tt => Box::new(Tt),
         }
     }
 
@@ -62,10 +60,7 @@ impl SearchBasis {
     }
 
     pub fn kernel_basis(self) -> KernelBasis {
-        match self {
-            Self::Eml => Eml::BASIS,
-            Self::Tt => Tt::BASIS,
-        }
+        self.0
     }
 
     pub fn kernel_rule_rel(self) -> &'static str {
