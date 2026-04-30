@@ -1,16 +1,17 @@
 //! Search + reduce + emit: the full pipeline.
 
-use crate::basis::SearchBasis;
+use crate::basis::{SearchBasis, search_basis_items};
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
     FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_FIXED_LEAVES, MAX_LEAF_VALUES,
     MinimalLeaves, evaluate_tree_specialized, fill_leaf_values_for_policy, format_tree_sexp_nary,
-    fuss_catalan_table, leaf_code_to_stack, num_leaf_types,
+    fuss_catalan_table, increment_leaf_code_stack, leaf_code_to_stack, num_leaf_types,
+    pow_u64_runtime,
 };
 use crate::kernel_rules::{ReductionCacheMeta, ReductionMode, build_reduction_preamble};
 use crate::targets::{self, TargetMatch};
 use expr_dag::cost::CostModel;
-use expr_dag::{Base, Eml, LeafPolicy, NodeId, SearchDag, Tt, target_catalog};
+use expr_dag::{Base, LeafPolicy, NodeId, SearchDag, target_catalog};
 use rayon::prelude::*;
 use std::fs;
 use std::marker::PhantomData;
@@ -317,32 +318,6 @@ macro_rules! dispatch_static_target_vars {
     };
 }
 
-#[inline(always)]
-fn pow_u64_runtime(base: u64, exp: usize) -> u64 {
-    let mut out = 1u64;
-    for _ in 0..exp {
-        out = out.saturating_mul(base);
-    }
-    out
-}
-
-#[inline(always)]
-fn increment_leaf_code_stack(
-    leaves: &mut [u8; MAX_FIXED_LEAVES],
-    len: usize,
-    num_types: u8,
-) -> bool {
-    for idx in (0..len).rev() {
-        let next = leaves[idx] + 1;
-        if next < num_types {
-            leaves[idx] = next;
-            return false;
-        }
-        leaves[idx] = 0;
-    }
-    true
-}
-
 /// Run the search for a single target.
 fn search_at_k_core<B, M, T, const ARITY: usize>(
     k: u32,
@@ -647,16 +622,27 @@ fn search_at_k(
     shape_counts: &[u64],
     leaf_policy: LeafPolicy,
 ) -> Vec<(String, u32)> {
-    match SearchBasis::parse(base.name()).unwrap_or_else(|e| {
+    let basis = SearchBasis::parse(base.name()).unwrap_or_else(|e| {
         panic!("{e}; CPU search also needs a FixedSearchBase impl and search_at_k specialization")
-    }) {
-        SearchBasis::Eml => {
-            search_at_k_specialized::<Eml, 2>(k, &Eml, target, shape_counts, leaf_policy)
-        }
-        SearchBasis::Tt => {
-            search_at_k_specialized::<Tt, 3>(k, &Tt, target, shape_counts, leaf_policy)
-        }
+    });
+
+    macro_rules! dispatch {
+        ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+            match basis {
+                $(SearchBasis::$variant => {
+                    search_at_k_specialized::<$base_ty, $arity>(
+                        k,
+                        &$base_expr,
+                        target,
+                        shape_counts,
+                        leaf_policy,
+                    )
+                },)+
+            }
+        };
     }
+
+    search_basis_items!(dispatch)
 }
 
 /// The `search` subcommand.

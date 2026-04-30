@@ -3,7 +3,8 @@
 //! Enumerates full N-ary trees via Fuss-Catalan unranking, evaluates through
 //! the DAG using a configurable base operation, and formats as S-expressions.
 
-use expr_dag::{Base, Eml, Leaf, LeafPolicy, NodeId, SearchDag, Tt, shape};
+use crate::basis::search_basis_items;
+use expr_dag::{Base, Leaf, LeafPolicy, NodeId, SearchDag, shape};
 
 pub use expr_dag::shape::fuss_catalan_table;
 
@@ -79,12 +80,39 @@ pub fn increment_leaf_code<const NUM_LEAVES: usize>(
 }
 
 #[inline(always)]
+pub fn increment_leaf_code_stack(
+    leaves: &mut [u8; MAX_FIXED_LEAVES],
+    len: usize,
+    num_types: u8,
+) -> bool {
+    debug_assert!(len <= MAX_FIXED_LEAVES);
+    for idx in (0..len).rev() {
+        let next = leaves[idx] + 1;
+        if next < num_types {
+            leaves[idx] = next;
+            return false;
+        }
+        leaves[idx] = 0;
+    }
+    true
+}
+
+#[inline(always)]
 pub fn pow_u64_const<const EXP: usize>(base: u64) -> u64 {
     let mut out = 1u64;
     let mut idx = 0usize;
     while idx < EXP {
         out = out.saturating_mul(base);
         idx += 1;
+    }
+    out
+}
+
+#[inline(always)]
+pub fn pow_u64_runtime(base: u64, exp: usize) -> u64 {
+    let mut out = 1u64;
+    for _ in 0..exp {
+        out = out.saturating_mul(base);
     }
     out
 }
@@ -101,23 +129,36 @@ pub trait FixedSearchBase<const ARITY: usize>: Base {
     fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; ARITY]) -> NodeId;
 }
 
-impl FixedSearchBase<2> for Eml {
-    const UNDEF_PROPAGATES_LEFT: bool = true;
+macro_rules! impl_fixed_search_base_for_arity {
+    ($base_ty:ty, 2, $undef_left:literal) => {
+        impl FixedSearchBase<2> for $base_ty {
+            const UNDEF_PROPAGATES_LEFT: bool = $undef_left;
 
-    #[inline]
-    fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; 2]) -> NodeId {
-        self.apply_to(dag, children[0], children[1])
-    }
+            #[inline]
+            fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; 2]) -> NodeId {
+                self.apply_to(dag, children[0], children[1])
+            }
+        }
+    };
+    ($base_ty:ty, 3, $undef_left:literal) => {
+        impl FixedSearchBase<3> for $base_ty {
+            const UNDEF_PROPAGATES_LEFT: bool = $undef_left;
+
+            #[inline]
+            fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; 3]) -> NodeId {
+                self.apply3_to(dag, children[0], children[1], children[2])
+            }
+        }
+    };
 }
 
-impl FixedSearchBase<3> for Tt {
-    const UNDEF_PROPAGATES_LEFT: bool = true;
-
-    #[inline]
-    fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; 3]) -> NodeId {
-        self.apply3_to(dag, children[0], children[1], children[2])
-    }
+macro_rules! impl_fixed_search_bases {
+    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:tt, $undef_left:literal)),+ $(,)?) => {
+        $(impl_fixed_search_base_for_arity!($base_ty, $arity, $undef_left);)+
+    };
 }
+
+search_basis_items!(impl_fixed_search_bases);
 
 pub trait LeafValuePolicy {
     const POLICY: LeafPolicy;
@@ -351,7 +392,8 @@ pub fn format_tree_sexp_nary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use expr_dag::{Base, Expr, LeafKind, Tt};
+    use crate::basis::search_basis_items;
+    use expr_dag::{Base, Eml, Expr, LeafKind, Tt};
 
     #[test]
     fn fuss_catalan_binary_and_ternary_known_values() {
@@ -415,6 +457,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn fixed_search_base_manifest_matches_base_metadata() {
+        macro_rules! assert_basis {
+            ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+                $(
+                    assert_fixed_base_metadata::<$base_ty, $arity>($base_expr, $undef_left);
+                )+
+            };
+        }
+
+        search_basis_items!(assert_basis);
+    }
+
     fn expected_leaf_expr(kind: LeafKind, eval_point: &[(i64, u64)]) -> Expr {
         match kind {
             LeafKind::NegInf => Expr::NegInf,
@@ -463,5 +518,14 @@ mod tests {
                 *dynamic_dag.get(dynamic_values[idx])
             );
         }
+    }
+
+    fn assert_fixed_base_metadata<B, const ARITY: usize>(base: B, undef_left: bool)
+    where
+        B: FixedSearchBase<ARITY>,
+    {
+        assert_eq!(base.arity(), ARITY);
+        assert_eq!(base.undef_propagates_left(), undef_left);
+        assert_eq!(B::UNDEF_PROPAGATES_LEFT, undef_left);
     }
 }

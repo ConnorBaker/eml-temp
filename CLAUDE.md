@@ -299,7 +299,7 @@ differs — names drift between CUDA releases.
 # Batched kernel: one launch per K, K=1,3,5,...,17 → skip 8.
 ncu --target-processes application-only \
     --kernel-name-base function \
-    --kernel-name search_kernel_rewrite_binary_batched \
+    --kernel-name search_kernel_rewrite_vars2_batched \
     --launch-skip 8 --launch-count 1 \
     --set full \
     -f -o /tmp/eml_mul_k17 \
@@ -308,7 +308,7 @@ ncu --target-processes application-only \
 # Profile TT K=13 (5th valid launch: K=1,4,7,10,13 -> skip 4).
 ncu --target-processes application-only \
     --kernel-name-base function \
-    --kernel-name search_kernel_tt_binary_batched \
+    --kernel-name search_kernel_tt_vars2_batched \
     --launch-skip 4 --launch-count 1 \
     --set full \
     -f -o /tmp/tt_mul_k13 \
@@ -321,8 +321,11 @@ ncu --import /tmp/eml_mul_k17.ncu-rep --details-all
 ncu --import /tmp/eml_mul_k17.ncu-rep --csv --page details > details.csv
 ```
 
-Known profile (K=17 mul, sm_89, hybrid type-safe kernel):
-- Duration: ~77ms, IPC: 2.77, Registers: 38, Occupancy: 82%
+Known profile (K=17 mul, sm_89, `search_kernel_rewrite_vars2_batched`):
+- 2026-04-30 spot-check: Duration: 80.20ms, IPC: 2.75,
+  Registers: 40, Occupancy: 82.06%
+- Historical profile: Duration: ~77ms, IPC: 2.77, Registers: 38,
+  Occupancy: 82%
 - L1 hit rate: 74%, L2 hit rate: 100%, local load coalescing: 1.2/32
 - Top stall: L1TEX scoreboard (4.9 cycles)
 - Bottleneck: local memory access patterns from the per-thread State

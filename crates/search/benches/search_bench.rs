@@ -1,6 +1,6 @@
 //! Instruction-level profiling of the tree search hot path.
 //!
-//! Run: PATH="$HOME/.cargo/bin:$PATH" cargo bench -p tree-search
+//! Run: nix develop --command bash -lc 'PATH="$HOME/.cargo/bin:$PATH" cargo bench -p tree-search'
 //! Analyze: callgrind_annotate target/gungraun/.../callgrind.*.out
 
 use gungraun::prelude::*;
@@ -10,7 +10,8 @@ use std::marker::PhantomData;
 use expr_dag::{Base, DagOps, Eml, ExprDag, LeafKind, NodeId, SearchDag, Tt};
 use tree_search::enumerate::{
     FixedLeafPolicy, FixedSearchBase, MAX_FIXED_LEAVES, MAX_LEAF_VALUES, MinimalLeaves,
-    evaluate_tree_specialized, fuss_catalan_table, leaf_code_to_fixed, leaf_code_to_stack,
+    evaluate_tree_specialized, fuss_catalan_table, increment_leaf_code_stack, leaf_code_to_fixed,
+    leaf_code_to_stack, pow_u64_runtime,
 };
 use tree_search::targets::TargetMatch;
 
@@ -348,6 +349,53 @@ where
     }
 }
 
+fn evaluate_runtime_leaf_loop_case<B, P, const ARITY: usize, const TARGET_VARS: usize>(
+    mut case: EnumerationDecodeCase<B, P, ARITY, TARGET_VARS>,
+) -> NodeId
+where
+    B: FixedSearchBase<ARITY>,
+    P: FixedLeafPolicy<TARGET_VARS>,
+{
+    let num_types = P::num_types();
+    assert!(case.num_leaves as usize <= MAX_FIXED_LEAVES);
+    assert!(TARGET_VARS <= MAX_LEAF_VALUES);
+    assert!(num_types as usize <= MAX_LEAF_VALUES);
+
+    let num_assignments = pow_u64_runtime(num_types, case.num_leaves as usize);
+    let code = case.leaf_code % num_assignments;
+    let (mut leaf_stack, leaf_len) = leaf_code_to_stack(case.num_leaves, code, num_types);
+    assert_eq!(leaf_len, case.num_leaves as usize);
+
+    case.dag.clear();
+    let mut var_stack = [NodeId::ZERO; MAX_LEAF_VALUES];
+    let mut leaf_stack_values = [NodeId::ZERO; MAX_LEAF_VALUES];
+    let leaf_value_len = P::fill_values(
+        case.dag.as_mut(),
+        &case.eval_point,
+        &mut var_stack,
+        &mut leaf_stack_values,
+    );
+    let leaf_values = &leaf_stack_values[..leaf_value_len];
+
+    let result = {
+        let leaf_code = &leaf_stack[..leaf_len];
+        let mut leaf_offset = 0usize;
+        evaluate_tree_specialized::<B, ARITY>(
+            &case.base,
+            case.dag.as_mut(),
+            case.num_leaves,
+            case.shape_rank,
+            leaf_code,
+            &mut leaf_offset,
+            leaf_values,
+            &case.shape_counts,
+        )
+    };
+    let wrapped = increment_leaf_code_stack(&mut leaf_stack, leaf_len, num_types as u8);
+    black_box((wrapped, leaf_stack[leaf_len - 1]));
+    result
+}
+
 fn evaluate_decode_match_static(mut case: EnumerationDecodeMatchCase) -> bool {
     let leaf_stack = leaf_code_to_fixed::<9>(
         case.leaf_code,
@@ -479,6 +527,15 @@ fn bench_nary_enumeration_decode_eval(
 }
 
 #[library_benchmark]
+#[bench::eml_k17_runtime_leaf_loop(args = [0], setup = setup_enumeration_decode_case)]
+#[bench::eml_k31_runtime_leaf_loop(args = [1], setup = setup_enumeration_decode_case)]
+fn bench_nary_enumeration_runtime_leaf_loop(
+    case: EnumerationDecodeCase<Eml, MinimalLeaves, 2, 2>,
+) -> NodeId {
+    black_box(evaluate_runtime_leaf_loop_case(black_box(case)))
+}
+
+#[library_benchmark]
 #[bench::eml_k17_static_match(args = [0], setup = setup_enumeration_decode_match_case)]
 fn bench_nary_enumeration_decode_match_static(case: EnumerationDecodeMatchCase) -> bool {
     black_box(evaluate_decode_match_static(black_box(case)))
@@ -501,6 +558,7 @@ library_benchmark_group!(
         bench_sub_normalization,
         bench_nary_enumeration_eval,
         bench_nary_enumeration_decode_eval,
+        bench_nary_enumeration_runtime_leaf_loop,
         bench_nary_enumeration_decode_match_static,
         bench_nary_enumeration_decode_match_dynamic
 );

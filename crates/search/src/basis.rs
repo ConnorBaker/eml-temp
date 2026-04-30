@@ -4,18 +4,41 @@
 //! user-facing basis registry while callers still dispatch to concrete,
 //! monomorphized CPU/GPU specializations after parsing.
 
+use expr_dag::Base;
 use expr_dag::kernel_syntax::KernelBasis;
-use expr_dag::{Base, Eml, Tt};
+
+macro_rules! search_basis_items {
+    ($m:ident) => {
+        $m! {
+            (Eml, expr_dag::Eml, expr_dag::Eml, 2, true),
+            (Tt, expr_dag::Tt, expr_dag::Tt, 3, true),
+        }
+    };
+}
+
+pub(crate) use search_basis_items;
+
+macro_rules! search_basis_consts {
+    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+        $(
+            #[allow(non_upper_case_globals)]
+            pub const $variant: Self = Self(KernelBasis::$variant);
+        )+
+    };
+}
+
+macro_rules! search_basis_all {
+    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+        &[$(Self::$variant),+]
+    };
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct SearchBasis(KernelBasis);
 
 impl SearchBasis {
-    #[allow(non_upper_case_globals)]
-    pub const Eml: Self = Self(KernelBasis::Eml);
-    #[allow(non_upper_case_globals)]
-    pub const Tt: Self = Self(KernelBasis::Tt);
-    pub const ALL: [Self; 2] = [Self::Eml, Self::Tt];
+    search_basis_items!(search_basis_consts);
+    pub const ALL: &'static [Self] = search_basis_items!(search_basis_all);
     pub const EXPECTED: &'static str = KernelBasis::EXPECTED;
 
     pub fn parse(name: &str) -> Result<Self, String> {
@@ -42,8 +65,8 @@ impl SearchBasis {
 
     pub fn boxed_base(self) -> Box<dyn Base> {
         match self.kernel_basis() {
-            KernelBasis::Eml => Box::new(Eml),
-            KernelBasis::Tt => Box::new(Tt),
+            KernelBasis::Eml => Box::new(expr_dag::Eml),
+            KernelBasis::Tt => Box::new(expr_dag::Tt),
         }
     }
 
@@ -109,7 +132,7 @@ mod tests {
 
     #[test]
     fn search_basis_metadata_matches_boxed_base() {
-        for basis in SearchBasis::ALL {
+        for &basis in SearchBasis::ALL {
             let base = basis.boxed_base();
             assert_eq!(basis.as_str(), base.name());
             assert_eq!(basis.arity() as usize, base.arity());

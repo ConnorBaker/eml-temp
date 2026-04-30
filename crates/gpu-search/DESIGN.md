@@ -49,9 +49,11 @@ redesign.
   separate directories, separate namespaces, and separate type
   languages. A theory's rewrites are not properties of syntax tags.
 
-Baseline performance (mul K=17, sm_89) is ~77 ms / 37 regs / 82%
-occupancy. Every abstraction change is verified with `ncu` and
-`cargo bench -p tree-search` before/after.
+Baseline performance (mul K=17, sm_89) is ~77-80 ms / 38-40 regs /
+82% occupancy. The 2026-04-30 `tree-search bench mul --max-k 17
+--runs 1` spot-check measured 80.20 ms / 40 regs / 82.06% occupancy
+for `search_kernel_rewrite_vars2_batched`. Every abstraction change is
+verified with `ncu` and `cargo bench -p tree-search` before/after.
 
 ---
 
