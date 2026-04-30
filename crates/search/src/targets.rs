@@ -30,6 +30,7 @@ pub enum TargetMatch {
 }
 
 pub struct TargetDef {
+    pub kind: TargetKind,
     pub desc: &'static str,
     pub c_expr: &'static str,
     pub target_vars: usize,
@@ -118,6 +119,7 @@ fn target(kind: TargetKind, eval_points: Vec<EvalPoint>, targets: Vec<TargetMatc
         kind.desc()
     );
     TargetDef {
+        kind,
         desc: kind.desc(),
         c_expr: kind.c_expr(),
         target_vars,

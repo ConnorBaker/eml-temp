@@ -198,24 +198,28 @@ impl<D: DagOps + ?Sized> KernelTargetExprFolder for EvalFolder<'_, D> {
     }
 }
 
-fn kernel_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
+#[inline]
+pub fn kernel_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     let zero = dag.rat(0, 1);
     dag.sub(zero, x)
 }
 
-fn kernel_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
+#[inline]
+pub fn kernel_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     let neg_y = kernel_neg(dag, y);
     dag.sub(x, neg_y)
 }
 
-fn kernel_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
+#[inline]
+pub fn kernel_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
     let ln_x = dag.ln(x);
     let ln_y = dag.ln(y);
     let sum = kernel_add(dag, ln_x, ln_y);
     dag.exp(sum)
 }
 
-fn kernel_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
+#[inline]
+pub fn kernel_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
     let ln_x = dag.ln(x);
     let neg_ln_x = kernel_neg(dag, ln_x);
     dag.exp(neg_ln_x)

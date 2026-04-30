@@ -126,34 +126,28 @@ trait TargetPlan: Copy + Send + Sync {
 }
 
 #[derive(Clone, Copy)]
-enum StaticTargetMatch {
-    Rat(i64, u64),
-    KernelExpr(&'static target_catalog::KernelTargetExpr),
-}
-
-#[derive(Clone, Copy)]
-struct StaticTarget<const TARGET_VARS: usize, const NPOINTS: usize> {
+struct StaticRatTarget<const TARGET_VARS: usize, const NPOINTS: usize> {
     eval_points: [[(i64, u64); TARGET_VARS]; NPOINTS],
-    expected: [StaticTargetMatch; NPOINTS],
+    expected: [(i64, u64); NPOINTS],
 }
 
-impl<const TARGET_VARS: usize, const NPOINTS: usize> StaticTarget<TARGET_VARS, NPOINTS> {
+impl<const TARGET_VARS: usize, const NPOINTS: usize> StaticRatTarget<TARGET_VARS, NPOINTS> {
     fn from_target(target: &targets::TargetDef) -> Option<Self> {
         if target.target_vars != TARGET_VARS || target.eval_points.len() != NPOINTS {
             return None;
         }
         let mut eval_points = [[(0, 1); TARGET_VARS]; NPOINTS];
-        let mut expected = [StaticTargetMatch::Rat(0, 1); NPOINTS];
+        let mut expected = [(0, 1); NPOINTS];
         for idx in 0..NPOINTS {
             let point = &target.eval_points[idx];
             if point.len() != TARGET_VARS {
                 return None;
             }
             eval_points[idx].copy_from_slice(point);
-            expected[idx] = match target.targets[idx] {
-                TargetMatch::Rat(p, q) => StaticTargetMatch::Rat(p, q),
-                TargetMatch::KernelExpr(expr) => StaticTargetMatch::KernelExpr(expr),
+            let TargetMatch::Rat(p, q) = target.targets[idx] else {
+                return None;
             };
+            expected[idx] = (p, q);
         }
         Some(Self {
             eval_points,
@@ -163,7 +157,7 @@ impl<const TARGET_VARS: usize, const NPOINTS: usize> StaticTarget<TARGET_VARS, N
 }
 
 impl<const TARGET_VARS: usize, const NPOINTS: usize> TargetPlan
-    for StaticTarget<TARGET_VARS, NPOINTS>
+    for StaticRatTarget<TARGET_VARS, NPOINTS>
 {
     #[inline]
     fn target_vars(&self) -> usize {
@@ -181,13 +175,107 @@ impl<const TARGET_VARS: usize, const NPOINTS: usize> TargetPlan
     }
 
     #[inline]
-    fn matches(&self, idx: usize, dag: &mut SearchDag, result: NodeId, vars: &[NodeId]) -> bool {
-        match self.expected[idx] {
-            StaticTargetMatch::Rat(p, q) => dag.is_rat(result, p, q),
-            StaticTargetMatch::KernelExpr(expr) => result == expr.eval(dag, vars),
-        }
+    fn matches(&self, idx: usize, dag: &mut SearchDag, result: NodeId, _vars: &[NodeId]) -> bool {
+        let (p, q) = self.expected[idx];
+        dag.is_rat(result, p, q)
     }
 }
+
+trait StaticKernelTarget<const TARGET_VARS: usize>: Copy + Send + Sync {
+    fn eval(dag: &mut SearchDag, vars: &[NodeId]) -> NodeId;
+}
+
+macro_rules! static_kernel_target {
+    ($name:ident, $target_vars:literal, |$dag:ident, $vars:ident| $body:expr) => {
+        #[derive(Clone, Copy)]
+        struct $name;
+
+        impl StaticKernelTarget<$target_vars> for $name {
+            #[inline(always)]
+            fn eval($dag: &mut SearchDag, $vars: &[NodeId]) -> NodeId {
+                $body
+            }
+        }
+    };
+}
+
+#[derive(Clone, Copy)]
+struct StaticKernelTargetPlan<E, const TARGET_VARS: usize, const NPOINTS: usize> {
+    eval_points: [[(i64, u64); TARGET_VARS]; NPOINTS],
+    _marker: PhantomData<E>,
+}
+
+impl<E, const TARGET_VARS: usize, const NPOINTS: usize>
+    StaticKernelTargetPlan<E, TARGET_VARS, NPOINTS>
+where
+    E: StaticKernelTarget<TARGET_VARS>,
+{
+    fn from_target(target: &targets::TargetDef) -> Option<Self> {
+        if target.target_vars != TARGET_VARS || target.eval_points.len() != NPOINTS {
+            return None;
+        }
+        let mut eval_points = [[(0, 1); TARGET_VARS]; NPOINTS];
+        for (idx, point) in target.eval_points.iter().enumerate() {
+            if point.len() != TARGET_VARS {
+                return None;
+            }
+            eval_points[idx].copy_from_slice(point);
+        }
+        Some(Self {
+            eval_points,
+            _marker: PhantomData,
+        })
+    }
+}
+
+impl<E, const TARGET_VARS: usize, const NPOINTS: usize> TargetPlan
+    for StaticKernelTargetPlan<E, TARGET_VARS, NPOINTS>
+where
+    E: StaticKernelTarget<TARGET_VARS>,
+{
+    #[inline]
+    fn target_vars(&self) -> usize {
+        TARGET_VARS
+    }
+
+    #[inline]
+    fn num_points(&self) -> usize {
+        NPOINTS
+    }
+
+    #[inline]
+    fn eval_point(&self, idx: usize) -> &[(i64, u64)] {
+        &self.eval_points[idx]
+    }
+
+    #[inline]
+    fn matches(&self, _idx: usize, dag: &mut SearchDag, result: NodeId, vars: &[NodeId]) -> bool {
+        result == E::eval(dag, vars)
+    }
+}
+
+static_kernel_target!(TargetExp, 1, |dag, vars| dag.exp(vars[0]));
+static_kernel_target!(TargetLn, 1, |dag, vars| dag.ln(vars[0]));
+static_kernel_target!(TargetNeg, 1, |dag, vars| {
+    target_catalog::kernel_neg(dag, vars[0])
+});
+static_kernel_target!(TargetRecip, 1, |dag, vars| {
+    target_catalog::kernel_recip(dag, vars[0])
+});
+static_kernel_target!(TargetSub, 2, |dag, vars| dag.sub(vars[0], vars[1]));
+static_kernel_target!(TargetAdd, 2, |dag, vars| {
+    target_catalog::kernel_add(dag, vars[0], vars[1])
+});
+static_kernel_target!(TargetMul, 2, |dag, vars| {
+    target_catalog::kernel_mul(dag, vars[0], vars[1])
+});
+static_kernel_target!(TargetDiv, 2, |dag, vars| {
+    let recip = target_catalog::kernel_recip(dag, vars[1]);
+    target_catalog::kernel_mul(dag, vars[0], recip)
+});
+static_kernel_target!(TargetSqr, 1, |dag, vars| {
+    target_catalog::kernel_mul(dag, vars[0], vars[0])
+});
 
 #[derive(Clone, Copy)]
 struct DynamicTarget<'a> {
@@ -548,34 +636,71 @@ where
     M: LeafMap,
     E: TreeEval<B, ARITY>,
 {
-    macro_rules! try_static_target {
+    macro_rules! try_static_rat_target {
         ($target_vars:literal, $npoints:literal) => {
-            if let Some(static_target) = StaticTarget::<$target_vars, $npoints>::from_target(target)
+            if let Some(static_target) =
+                StaticRatTarget::<$target_vars, $npoints>::from_target(target)
             {
                 return search_at_k_core(k, base, shape_counts, leaf_map, static_target, evaluator);
             }
         };
     }
-    macro_rules! try_static_targets_for_vars {
+    macro_rules! try_static_rat_targets_for_vars {
         ($target_vars:literal) => {
             match target.eval_points.len() {
-                1 => try_static_target!($target_vars, 1),
-                2 => try_static_target!($target_vars, 2),
-                3 => try_static_target!($target_vars, 3),
-                4 => try_static_target!($target_vars, 4),
-                5 => try_static_target!($target_vars, 5),
-                6 => try_static_target!($target_vars, 6),
-                7 => try_static_target!($target_vars, 7),
-                8 => try_static_target!($target_vars, 8),
+                1 => try_static_rat_target!($target_vars, 1),
+                2 => try_static_rat_target!($target_vars, 2),
+                3 => try_static_rat_target!($target_vars, 3),
+                4 => try_static_rat_target!($target_vars, 4),
+                5 => try_static_rat_target!($target_vars, 5),
+                6 => try_static_rat_target!($target_vars, 6),
+                7 => try_static_rat_target!($target_vars, 7),
+                8 => try_static_rat_target!($target_vars, 8),
+                _ => {}
+            }
+        };
+    }
+    macro_rules! try_static_kernel_target {
+        ($marker:ty, $target_vars:literal, $npoints:literal) => {
+            if let Some(static_target) =
+                StaticKernelTargetPlan::<$marker, $target_vars, $npoints>::from_target(target)
+            {
+                return search_at_k_core(k, base, shape_counts, leaf_map, static_target, evaluator);
+            }
+        };
+    }
+    macro_rules! try_static_kernel_targets_for_vars {
+        ($marker:ty, $target_vars:literal) => {
+            match target.eval_points.len() {
+                1 => try_static_kernel_target!($marker, $target_vars, 1),
+                2 => try_static_kernel_target!($marker, $target_vars, 2),
+                3 => try_static_kernel_target!($marker, $target_vars, 3),
+                4 => try_static_kernel_target!($marker, $target_vars, 4),
+                5 => try_static_kernel_target!($marker, $target_vars, 5),
+                6 => try_static_kernel_target!($marker, $target_vars, 6),
+                7 => try_static_kernel_target!($marker, $target_vars, 7),
+                8 => try_static_kernel_target!($marker, $target_vars, 8),
                 _ => {}
             }
         };
     }
 
-    try_static_targets_for_vars!(1);
-    try_static_targets_for_vars!(2);
-    try_static_targets_for_vars!(3);
-    try_static_targets_for_vars!(4);
+    match target.kind {
+        target_catalog::TargetKind::Exp => try_static_kernel_targets_for_vars!(TargetExp, 1),
+        target_catalog::TargetKind::Ln => try_static_kernel_targets_for_vars!(TargetLn, 1),
+        target_catalog::TargetKind::Neg => try_static_kernel_targets_for_vars!(TargetNeg, 1),
+        target_catalog::TargetKind::Recip => try_static_kernel_targets_for_vars!(TargetRecip, 1),
+        target_catalog::TargetKind::Sub => try_static_kernel_targets_for_vars!(TargetSub, 2),
+        target_catalog::TargetKind::Add => try_static_kernel_targets_for_vars!(TargetAdd, 2),
+        target_catalog::TargetKind::Mul => try_static_kernel_targets_for_vars!(TargetMul, 2),
+        target_catalog::TargetKind::Div => try_static_kernel_targets_for_vars!(TargetDiv, 2),
+        target_catalog::TargetKind::Sqr => try_static_kernel_targets_for_vars!(TargetSqr, 1),
+        target_catalog::TargetKind::Half | target_catalog::TargetKind::Sqrt => {}
+    }
+    try_static_rat_targets_for_vars!(1);
+    try_static_rat_targets_for_vars!(2);
+    try_static_rat_targets_for_vars!(3);
+    try_static_rat_targets_for_vars!(4);
     search_at_k_core(
         k,
         base,
