@@ -54,6 +54,44 @@ fn gpu_target_vars_or_exit(target: &str) -> usize {
     })
 }
 
+#[cfg(feature = "gpu")]
+fn print_frontier_levels(per_level_sizes: &[(u32, u64)]) {
+    println!("k,new_forms");
+    let mut cumulative = 0u64;
+    for (k, size) in per_level_sizes {
+        cumulative += *size;
+        println!("{k},{size}");
+        eprintln!("  R_{k} = {size}   cumulative = {cumulative}");
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn print_frontier_totals(total_pairs: u64, total_overflow: u64) {
+    eprintln!("Total pairs: {total_pairs}");
+    eprintln!("Total overflow: {total_overflow}");
+}
+
+#[cfg(feature = "gpu")]
+fn print_frontier_target_status(
+    target: &str,
+    max_k: u32,
+    target_k: Option<u32>,
+    target_witness: Option<&[u8]>,
+) {
+    match target_k {
+        Some(k) => {
+            let witness_bytes = target_witness.map_or(0, <[u8]>::len);
+            eprintln!("Target '{target}' first reached at K={k} ({witness_bytes}-byte witness)");
+        }
+        None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn print_frontier_elapsed(start: std::time::Instant) {
+    eprintln!("Wall clock: {:?}", start.elapsed());
+}
+
 #[derive(Parser)]
 #[command(
     name = "tree-search",
@@ -725,15 +763,8 @@ fn main() {
                         eprintln!(
                             "\n=== Frontier search (Candidate-Ext, base={base}, target={target}, max_k={max_k}) ==="
                         );
-                        println!("k,new_forms");
-                        let mut cum = 0u64;
-                        for (k, sz) in &r.per_level_sizes {
-                            cum += *sz as u64;
-                            println!("{k},{sz}");
-                            eprintln!("  R_{k} = {sz}   cumulative = {cum}");
-                        }
-                        eprintln!("Total pairs: {}", r.total_pairs);
-                        eprintln!("Total overflow: {}", r.total_overflow);
+                        print_frontier_levels(&r.per_level_sizes);
+                        print_frontier_totals(r.total_pairs, r.total_overflow);
                         eprintln!("Total spills: {}", r.total_spills);
                         eprintln!(
                             "Total spill bytes: {:.2} GB",
@@ -762,18 +793,13 @@ fn main() {
                             reg_ms_sum,
                             arena_ms_sum,
                         );
-                        match r.target_k {
-                            Some(k) => {
-                                let witness_bytes =
-                                    r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
-                                eprintln!(
-                                    "Target '{target}' first reached at K={k} \
-                                     ({witness_bytes}-byte witness)"
-                                );
-                            }
-                            None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
-                        }
-                        eprintln!("Wall clock: {:?}", start.elapsed());
+                        print_frontier_target_status(
+                            &target,
+                            max_k,
+                            r.target_k,
+                            r.target_witness.as_deref(),
+                        );
+                        print_frontier_elapsed(start);
                     }
                     Err(e) => {
                         eprintln!("cand-ext frontier search failed: {e}");
@@ -845,27 +871,15 @@ fn main() {
                             eprintln!(
                                 "\n=== Frontier search summary (base=tt, target={target}, max_k={max_k}) ==="
                             );
-                            println!("k,new_forms");
-                            let mut cum = 0u64;
-                            for (k, sz) in &r.per_level_sizes {
-                                cum += *sz as u64;
-                                println!("{k},{sz}");
-                                eprintln!("  R_{k} = {sz}   cumulative = {cum}");
-                            }
-                            eprintln!("Total pairs: {}", r.total_pairs);
-                            eprintln!("Total overflow: {}", r.total_overflow);
-                            match r.target_k {
-                                Some(k) => {
-                                    let witness_bytes =
-                                        r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
-                                    eprintln!(
-                                        "Target '{target}' first reached at K={k} \
-                                         ({witness_bytes}-byte witness)"
-                                    );
-                                }
-                                None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
-                            }
-                            eprintln!("Wall clock: {:?}", start.elapsed());
+                            print_frontier_levels(&r.per_level_sizes);
+                            print_frontier_totals(r.total_pairs, r.total_overflow);
+                            print_frontier_target_status(
+                                &target,
+                                max_k,
+                                r.target_k,
+                                r.target_witness.as_deref(),
+                            );
+                            print_frontier_elapsed(start);
                         }
                         Err(e) => {
                             eprintln!("TT frontier search failed: {e}");
@@ -894,29 +908,17 @@ fn main() {
                         eprintln!(
                             "\n=== Frontier search (Scheme A, target={target}, max_k={max_k}) ==="
                         );
-                        println!("k,new_forms");
-                        let mut cum = 0u64;
-                        for (k, sz) in &r.per_level_sizes {
-                            cum += *sz as u64;
-                            println!("{k},{sz}");
-                            eprintln!("  R_{k} = {sz}   cumulative = {cum}");
-                        }
-                        eprintln!("Total pairs: {}", r.total_pairs);
-                        eprintln!("Total overflow: {}", r.total_overflow);
+                        print_frontier_levels(&r.per_level_sizes);
+                        print_frontier_totals(r.total_pairs, r.total_overflow);
                         eprintln!("Total rechecks: {}", r.total_rechecks);
                         eprintln!("Kept collisions: {}", r.total_kept_collisions);
-                        match r.target_k {
-                            Some(k) => {
-                                let witness_bytes =
-                                    r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
-                                eprintln!(
-                                    "Target '{target}' first reached at K={k} \
-                                     ({witness_bytes}-byte witness)"
-                                );
-                            }
-                            None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
-                        }
-                        eprintln!("Wall clock: {:?}", start.elapsed());
+                        print_frontier_target_status(
+                            &target,
+                            max_k,
+                            r.target_k,
+                            r.target_witness.as_deref(),
+                        );
+                        print_frontier_elapsed(start);
                     }
                     Err(e) => {
                         eprintln!("frontier (scheme-a) search failed: {e}");
@@ -970,27 +972,15 @@ fn main() {
                         eprintln!(
                             "\n=== Frontier search summary (base={base}, target={target}, max_k={max_k}) ==="
                         );
-                        println!("k,new_forms");
-                        let mut cum = 0u64;
-                        for (k, sz) in &r.per_level_sizes {
-                            cum += *sz as u64;
-                            println!("{k},{sz}");
-                            eprintln!("  R_{k} = {sz}   cumulative = {cum}");
-                        }
-                        eprintln!("Total pairs: {}", r.total_pairs);
-                        eprintln!("Total overflow: {}", r.total_overflow);
-                        match r.target_k {
-                            Some(k) => {
-                                let witness_bytes =
-                                    r.target_witness.as_ref().map(|w| w.len()).unwrap_or(0);
-                                eprintln!(
-                                    "Target '{target}' first reached at K={k} \
-                                     ({witness_bytes}-byte witness)"
-                                );
-                            }
-                            None => eprintln!("Target '{target}' NOT reached within K={max_k}"),
-                        }
-                        eprintln!("Wall clock: {:?}", start.elapsed());
+                        print_frontier_levels(&r.per_level_sizes);
+                        print_frontier_totals(r.total_pairs, r.total_overflow);
+                        print_frontier_target_status(
+                            &target,
+                            max_k,
+                            r.target_k,
+                            r.target_witness.as_deref(),
+                        );
+                        print_frontier_elapsed(start);
                     }
                     Err(e) => {
                         eprintln!("frontier search failed: {e}");
