@@ -92,25 +92,6 @@ impl TargetKind {
         }
     }
 
-    pub const fn gpu_device_ty(self) -> Option<&'static str> {
-        match self {
-            Self::Exp => Some("TargetExp"),
-            Self::Ln => Some("TargetLn"),
-            Self::Neg => Some("TargetNeg"),
-            Self::Recip => Some("TargetRecip"),
-            Self::Sub => Some("TargetSub"),
-            Self::Add => Some("TargetAdd"),
-            Self::Mul => Some("TargetMul"),
-            Self::Div => Some("TargetDiv"),
-            Self::Sqr => Some("TargetSqr"),
-            Self::Half | Self::Sqrt => None,
-        }
-    }
-
-    pub const fn gpu_supported(self) -> bool {
-        self.gpu_device_ty().is_some()
-    }
-
     pub fn kernel_expr(self) -> Option<&'static KernelTargetExpr> {
         match self {
             Self::Exp => Some(&TARGET_EXP_EXPR),
@@ -124,6 +105,10 @@ impl TargetKind {
             Self::Sqr => Some(&TARGET_SQR_EXPR),
             Self::Half | Self::Sqrt => None,
         }
+    }
+
+    pub fn gpu_supported(self) -> bool {
+        self.kernel_expr().is_some()
     }
 
     pub fn target_vars(self) -> usize {

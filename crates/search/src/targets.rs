@@ -5,16 +5,13 @@
 
 use std::borrow::Cow;
 
-use expr_dag::target_catalog::{self, TargetKind};
-use expr_dag::{DagOps, NodeId};
-
-#[cfg(test)]
-use expr_dag::ExprDag;
+use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind};
+use expr_dag::{DagOps, Expr, ExprDag, NodeId};
 
 #[derive(Clone, Copy)]
 pub enum TargetMatch {
     Rat(i64, u64),
-    Dag(fn(&mut dyn DagOps, &[NodeId]) -> NodeId),
+    KernelExpr(&'static KernelTargetExpr),
 }
 
 pub struct TargetDef {
@@ -64,10 +61,6 @@ fn rats(values: &[(i64, u64)]) -> Vec<TargetMatch> {
         .collect()
 }
 
-fn dag_targets(count: usize, f: fn(&mut dyn DagOps, &[NodeId]) -> NodeId) -> Vec<TargetMatch> {
-    (0..count).map(|_| TargetMatch::Dag(f)).collect()
-}
-
 fn target(
     kind: TargetKind,
     desc: &'static str,
@@ -98,12 +91,96 @@ fn target(
     }
 }
 
-fn target_exp(dag: &mut dyn DagOps, vars: &[NodeId]) -> NodeId {
-    dag.exp(vars[0])
+fn kernel_target(
+    kind: TargetKind,
+    desc: &'static str,
+    c_expr: &'static str,
+    eval_points: Vec<Vec<(i64, u64)>>,
+) -> TargetDef {
+    let targets = kernel_target_matches(kind, &eval_points);
+    target(kind, desc, c_expr, eval_points, targets)
 }
 
-fn target_ln(dag: &mut dyn DagOps, vars: &[NodeId]) -> NodeId {
-    dag.ln(vars[0])
+fn kernel_target_matches(kind: TargetKind, eval_points: &[Vec<(i64, u64)>]) -> Vec<TargetMatch> {
+    let expr = kind
+        .kernel_expr()
+        .unwrap_or_else(|| panic!("GPU target {} missing kernel expression", kind.name()));
+    eval_points
+        .iter()
+        .map(|point| {
+            let mut dag = ExprDag::new();
+            let vars = point
+                .iter()
+                .map(|&(p, q)| dag.rat(p, q))
+                .collect::<Vec<_>>();
+            let result = eval_kernel_target_expr(&mut dag, expr, &vars);
+            match *dag.get(result) {
+                Expr::Rat(p, q) => TargetMatch::Rat(p, q),
+                _ => TargetMatch::KernelExpr(expr),
+            }
+        })
+        .collect()
+}
+
+pub fn eval_kernel_target_expr(
+    dag: &mut dyn DagOps,
+    expr: &KernelTargetExpr,
+    vars: &[NodeId],
+) -> NodeId {
+    match expr {
+        KernelTargetExpr::Var(idx) => vars[*idx as usize],
+        KernelTargetExpr::Rat(value) => dag.rat(*value as i64, 1),
+        KernelTargetExpr::Exp(child) => {
+            let child = eval_kernel_target_expr(dag, child, vars);
+            dag.exp(child)
+        }
+        KernelTargetExpr::Ln(child) => {
+            let child = eval_kernel_target_expr(dag, child, vars);
+            dag.ln(child)
+        }
+        KernelTargetExpr::Recip(child) => {
+            let child = eval_kernel_target_expr(dag, child, vars);
+            kernel_recip(dag, child)
+        }
+        KernelTargetExpr::Sub(left, right) => {
+            let left = eval_kernel_target_expr(dag, left, vars);
+            let right = eval_kernel_target_expr(dag, right, vars);
+            dag.sub(left, right)
+        }
+        KernelTargetExpr::Add(left, right) => {
+            let left = eval_kernel_target_expr(dag, left, vars);
+            let right = eval_kernel_target_expr(dag, right, vars);
+            kernel_add(dag, left, right)
+        }
+        KernelTargetExpr::Mul(left, right) => {
+            let left = eval_kernel_target_expr(dag, left, vars);
+            let right = eval_kernel_target_expr(dag, right, vars);
+            kernel_mul(dag, left, right)
+        }
+    }
+}
+
+fn kernel_neg(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
+    let zero = dag.rat(0, 1);
+    dag.sub(zero, x)
+}
+
+fn kernel_add(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
+    let neg_y = kernel_neg(dag, y);
+    dag.sub(x, neg_y)
+}
+
+fn kernel_mul(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
+    let ln_x = dag.ln(x);
+    let ln_y = dag.ln(y);
+    let sum = kernel_add(dag, ln_x, ln_y);
+    dag.exp(sum)
+}
+
+fn kernel_recip(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
+    let ln_x = dag.ln(x);
+    let neg_ln_x = kernel_neg(dag, ln_x);
+    dag.exp(neg_ln_x)
 }
 
 pub fn get_target(name: &str) -> Result<TargetDef, String> {
@@ -114,54 +191,47 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
         )
     })?;
     match kind {
-        TargetKind::Add => Ok(target(
+        TargetKind::Add => Ok(kernel_target(
             kind,
             "x + y",
             "x + y",
             points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
-            rats(&[(5, 1), (8, 1), (12, 1)]),
         )),
-        TargetKind::Sub => Ok(target(
+        TargetKind::Sub => Ok(kernel_target(
             kind,
             "x - y",
             "x - y",
             points2(&[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))]),
-            rats(&[(2, 1), (5, 1), (7, 1)]),
         )),
-        TargetKind::Mul => Ok(target(
+        TargetKind::Mul => Ok(kernel_target(
             kind,
             "x * y",
             "x * y",
             points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
-            rats(&[(6, 1), (15, 1), (35, 1)]),
         )),
-        TargetKind::Div => Ok(target(
+        TargetKind::Div => Ok(kernel_target(
             kind,
             "x / y",
             "x / y",
             points2(&[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))]),
-            rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
-        TargetKind::Neg => Ok(target(
+        TargetKind::Neg => Ok(kernel_target(
             kind,
             "-x",
             "(-x)",
             points1(&[(2, 1), (3, 1), (5, 1)]),
-            rats(&[(-2, 1), (-3, 1), (-5, 1)]),
         )),
-        TargetKind::Recip => Ok(target(
+        TargetKind::Recip => Ok(kernel_target(
             kind,
             "1/x",
             "(1.0 / x)",
             points1(&[(2, 1), (3, 1), (5, 1)]),
-            rats(&[(1, 2), (1, 3), (1, 5)]),
         )),
-        TargetKind::Sqr => Ok(target(
+        TargetKind::Sqr => Ok(kernel_target(
             kind,
             "x^2",
             "(x * x)",
             points1(&[(2, 1), (3, 1), (5, 1)]),
-            rats(&[(4, 1), (9, 1), (25, 1)]),
         )),
         TargetKind::Half => Ok(target(
             kind,
@@ -177,33 +247,24 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
             points1(&[(4, 1), (9, 1), (25, 1)]),
             rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
-        TargetKind::Exp => {
-            let eval_points = points1(&[(2, 1), (3, 1), (5, 1)]);
-            Ok(target(
-                kind,
-                "exp(x)",
-                "exp(x)",
-                eval_points.clone(),
-                dag_targets(eval_points.len(), target_exp),
-            ))
-        }
-        TargetKind::Ln => {
-            let eval_points = points1(&[(2, 1), (3, 1), (5, 1)]);
-            Ok(target(
-                kind,
-                "ln(x)",
-                "log(x)",
-                eval_points.clone(),
-                dag_targets(eval_points.len(), target_ln),
-            ))
-        }
+        TargetKind::Exp => Ok(kernel_target(
+            kind,
+            "exp(x)",
+            "exp(x)",
+            points1(&[(2, 1), (3, 1), (5, 1)]),
+        )),
+        TargetKind::Ln => Ok(kernel_target(
+            kind,
+            "ln(x)",
+            "log(x)",
+            points1(&[(2, 1), (3, 1), (5, 1)]),
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use expr_dag::target_catalog::KernelTargetExpr;
 
     #[test]
     fn target_metadata_matches_eval_points() {
@@ -254,8 +315,8 @@ mod tests {
                             "{name} kernel expr disagrees with rational target at point {point:?}"
                         );
                     }
-                    TargetMatch::Dag(f) => {
-                        let expected = f(&mut dag, &vars);
+                    TargetMatch::KernelExpr(expr) => {
+                        let expected = eval_kernel_target_expr(&mut dag, expr, &vars);
                         assert_eq!(
                             actual, expected,
                             "{name} kernel expr disagrees with DAG target at point {point:?}"
@@ -267,78 +328,17 @@ mod tests {
     }
 
     #[test]
-    fn dag_targets_use_variable_slices() {
+    fn kernel_expr_targets_use_variable_slices() {
         let target = get_target("exp").unwrap();
         let mut dag = ExprDag::new();
         let x = dag.rat(2, 1);
         match target.targets[0] {
-            TargetMatch::Dag(f) => {
+            TargetMatch::KernelExpr(expr) => {
                 let expected = dag.exp(x);
-                assert_eq!(f(&mut dag, &[x]), expected);
+                assert_eq!(eval_kernel_target_expr(&mut dag, expr, &[x]), expected);
             }
-            TargetMatch::Rat(_, _) => panic!("exp must be represented as a DAG target"),
+            TargetMatch::Rat(_, _) => panic!("exp must be represented as a kernel expression"),
         }
-    }
-
-    fn eval_kernel_target_expr(
-        dag: &mut dyn DagOps,
-        expr: &KernelTargetExpr,
-        vars: &[NodeId],
-    ) -> NodeId {
-        match expr {
-            KernelTargetExpr::Var(idx) => vars[*idx as usize],
-            KernelTargetExpr::Rat(value) => dag.rat(*value as i64, 1),
-            KernelTargetExpr::Exp(child) => {
-                let child = eval_kernel_target_expr(dag, child, vars);
-                dag.exp(child)
-            }
-            KernelTargetExpr::Ln(child) => {
-                let child = eval_kernel_target_expr(dag, child, vars);
-                dag.ln(child)
-            }
-            KernelTargetExpr::Recip(child) => {
-                let child = eval_kernel_target_expr(dag, child, vars);
-                kernel_recip(dag, child)
-            }
-            KernelTargetExpr::Sub(left, right) => {
-                let left = eval_kernel_target_expr(dag, left, vars);
-                let right = eval_kernel_target_expr(dag, right, vars);
-                dag.sub(left, right)
-            }
-            KernelTargetExpr::Add(left, right) => {
-                let left = eval_kernel_target_expr(dag, left, vars);
-                let right = eval_kernel_target_expr(dag, right, vars);
-                kernel_add(dag, left, right)
-            }
-            KernelTargetExpr::Mul(left, right) => {
-                let left = eval_kernel_target_expr(dag, left, vars);
-                let right = eval_kernel_target_expr(dag, right, vars);
-                kernel_mul(dag, left, right)
-            }
-        }
-    }
-
-    fn kernel_neg(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
-        let zero = dag.rat(0, 1);
-        dag.sub(zero, x)
-    }
-
-    fn kernel_add(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
-        let neg_y = kernel_neg(dag, y);
-        dag.sub(x, neg_y)
-    }
-
-    fn kernel_mul(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
-        let ln_x = dag.ln(x);
-        let ln_y = dag.ln(y);
-        let sum = kernel_add(dag, ln_x, ln_y);
-        dag.exp(sum)
-    }
-
-    fn kernel_recip(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
-        let ln_x = dag.ln(x);
-        let neg_ln_x = kernel_neg(dag, ln_x);
-        dag.exp(neg_ln_x)
     }
 
     #[test]

@@ -93,10 +93,24 @@ fn search_targets() -> impl Iterator<Item = TargetKind> {
     target_catalog::gpu_rewrite_targets()
 }
 
-fn device_ty(target: TargetKind) -> &'static str {
+fn device_ty(target: TargetKind) -> String {
     target
-        .gpu_device_ty()
-        .unwrap_or_else(|| panic!("GPU target {} missing device type", target.name()))
+        .kernel_expr()
+        .unwrap_or_else(|| panic!("GPU target {} missing kernel expression", target.name()));
+    let name = target.name();
+    let mut ty = String::from("Target");
+    let mut capitalize_next = true;
+    for ch in name.chars() {
+        if ch == '_' || ch == '-' {
+            capitalize_next = true;
+        } else if capitalize_next {
+            ty.extend(ch.to_uppercase());
+            capitalize_next = false;
+        } else {
+            ty.push(ch);
+        }
+    }
+    ty
 }
 
 fn render_target_expr(expr: &KernelTargetExpr) -> String {
