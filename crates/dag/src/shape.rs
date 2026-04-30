@@ -164,7 +164,7 @@ pub fn child_plan_fixed<const ARITY: usize>(
     let mut rank = shape_rank;
     let mut partition = [0usize; ARITY];
     assert!(
-        find_partition_fixed::<ARITY>(shape_counts, internal - 1, 0, &mut partition, &mut rank),
+        find_partition_fixed::<ARITY>(shape_counts, internal - 1, &mut partition, &mut rank),
         "shape_rank {shape_rank} out of range for arity={ARITY}, leaves={num_leaves}"
     );
 
@@ -195,48 +195,16 @@ pub fn child_plan_fixed<const ARITY: usize>(
 }
 
 #[inline(always)]
-pub fn child_plan_fixed_ternary(
-    num_leaves: u32,
-    shape_rank: u64,
-    shape_counts: &[u64],
-) -> [(u32, u64); 3] {
-    let internal = num_internal(3, num_leaves);
-    assert!(internal > 0, "child_plan requires an internal node");
-    let mut rank = shape_rank;
-    let mut out = [(0u32, 0u64); 3];
-    let remaining = internal - 1;
-    for a_internal in 0..=remaining {
-        for b_internal in 0..=(remaining - a_internal) {
-            let c_internal = remaining - a_internal - b_internal;
-            let b_count = shape_count(shape_counts, b_internal);
-            let c_count = shape_count(shape_counts, c_internal);
-            let suffix_bc = b_count.saturating_mul(c_count);
-            let block = shape_count(shape_counts, a_internal).saturating_mul(suffix_bc);
-            if rank < block {
-                let rank_a = if suffix_bc == 0 { 0 } else { rank / suffix_bc };
-                let rem = if suffix_bc == 0 { 0 } else { rank % suffix_bc };
-                let rank_b = if c_count == 0 { 0 } else { rem / c_count };
-                let rank_c = if c_count == 0 { 0 } else { rem % c_count };
-                out[0] = (child_leaves_for_internal(3, a_internal), rank_a);
-                out[1] = (child_leaves_for_internal(3, b_internal), rank_b);
-                out[2] = (child_leaves_for_internal(3, c_internal), rank_c);
-                return out;
-            }
-            rank -= block;
-        }
-    }
-    panic!("shape_rank {shape_rank} out of range for ternary internal={internal}");
-}
-
 fn find_partition_fixed<const ARITY: usize>(
     shape_counts: &[u64],
     remaining: usize,
-    depth: usize,
     partition: &mut [usize; ARITY],
     rank: &mut u64,
 ) -> bool {
-    if depth == ARITY - 1 {
-        partition[depth] = remaining;
+    partition.fill(0);
+    partition[ARITY - 1] = remaining;
+
+    loop {
         let mut block = 1u64;
         for &internal in partition.iter() {
             block = block.saturating_mul(shape_count(shape_counts, internal));
@@ -245,18 +213,34 @@ fn find_partition_fixed<const ARITY: usize>(
             return true;
         }
         *rank -= block;
-        return false;
+        if !advance_partition_fixed::<ARITY>(partition, remaining) {
+            return false;
+        }
     }
+}
 
-    for internal in 0..=remaining {
-        partition[depth] = internal;
-        if find_partition_fixed::<ARITY>(
-            shape_counts,
-            remaining - internal,
-            depth + 1,
-            partition,
-            rank,
-        ) {
+#[inline(always)]
+fn advance_partition_fixed<const ARITY: usize>(
+    partition: &mut [usize; ARITY],
+    total: usize,
+) -> bool {
+    let mut depth = ARITY - 1;
+    while depth > 0 {
+        depth -= 1;
+        let mut prefix = 0usize;
+        for &part in partition.iter().take(depth) {
+            prefix += part;
+        }
+        let max_for_depth = total - prefix;
+        if partition[depth] < max_for_depth {
+            partition[depth] += 1;
+            let used = prefix + partition[depth];
+            let mut idx = depth + 1;
+            while idx + 1 < ARITY {
+                partition[idx] = 0;
+                idx += 1;
+            }
+            partition[ARITY - 1] = total - used;
             return true;
         }
     }

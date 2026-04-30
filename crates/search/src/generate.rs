@@ -4,9 +4,8 @@ use crate::basis::SearchBasis;
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
     FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_FIXED_LEAVES, MAX_LEAF_VALUES,
-    MinimalLeaves, evaluate_tree_specialized, evaluate_tree_tt_specialized,
-    fill_leaf_values_for_policy, format_tree_sexp_nary, fuss_catalan_table, increment_leaf_code,
-    leaf_code_to_fixed, num_leaf_types, pow_u64_const,
+    MinimalLeaves, evaluate_tree_specialized, fill_leaf_values_for_policy, format_tree_sexp_nary,
+    fuss_catalan_table, leaf_code_to_stack, num_leaf_types,
 };
 use crate::kernel_rules::{ReductionCacheMeta, ReductionMode, build_reduction_preamble};
 use crate::targets::{self, TargetMatch};
@@ -307,124 +306,6 @@ impl TargetPlan for DynamicTarget<'_> {
     }
 }
 
-trait TreeEval<B, const ARITY: usize>: Copy + Send + Sync
-where
-    B: FixedSearchBase<ARITY>,
-{
-    fn evaluate(
-        self,
-        base: &B,
-        dag: &mut SearchDag,
-        num_leaves: u32,
-        shape_rank: u64,
-        leaf_code: &[u8],
-        leaf_offset: &mut usize,
-        leaf_values: &[NodeId],
-        shape_counts: &[u64],
-    ) -> NodeId;
-}
-
-#[derive(Clone, Copy)]
-struct GenericTreeEval;
-
-impl<B, const ARITY: usize> TreeEval<B, ARITY> for GenericTreeEval
-where
-    B: FixedSearchBase<ARITY>,
-{
-    #[inline(always)]
-    fn evaluate(
-        self,
-        base: &B,
-        dag: &mut SearchDag,
-        num_leaves: u32,
-        shape_rank: u64,
-        leaf_code: &[u8],
-        leaf_offset: &mut usize,
-        leaf_values: &[NodeId],
-        shape_counts: &[u64],
-    ) -> NodeId {
-        evaluate_tree_specialized::<B, ARITY>(
-            base,
-            dag,
-            num_leaves,
-            shape_rank,
-            leaf_code,
-            leaf_offset,
-            leaf_values,
-            shape_counts,
-        )
-    }
-}
-
-#[derive(Clone, Copy)]
-struct TtTreeEval;
-
-impl TreeEval<Tt, 3> for TtTreeEval {
-    #[inline(always)]
-    fn evaluate(
-        self,
-        base: &Tt,
-        dag: &mut SearchDag,
-        num_leaves: u32,
-        shape_rank: u64,
-        leaf_code: &[u8],
-        leaf_offset: &mut usize,
-        leaf_values: &[NodeId],
-        shape_counts: &[u64],
-    ) -> NodeId {
-        evaluate_tree_tt_specialized(
-            base,
-            dag,
-            num_leaves,
-            shape_rank,
-            leaf_code,
-            leaf_offset,
-            leaf_values,
-            shape_counts,
-        )
-    }
-}
-
-macro_rules! dispatch_fixed_leaf_count {
-    ($num_leaves:expr, $with_leaves:ident, $fallback:expr) => {
-        match $num_leaves {
-            1 => $with_leaves!(1),
-            2 => $with_leaves!(2),
-            3 => $with_leaves!(3),
-            4 => $with_leaves!(4),
-            5 => $with_leaves!(5),
-            6 => $with_leaves!(6),
-            7 => $with_leaves!(7),
-            8 => $with_leaves!(8),
-            9 => $with_leaves!(9),
-            10 => $with_leaves!(10),
-            11 => $with_leaves!(11),
-            12 => $with_leaves!(12),
-            13 => $with_leaves!(13),
-            14 => $with_leaves!(14),
-            15 => $with_leaves!(15),
-            16 => $with_leaves!(16),
-            17 => $with_leaves!(17),
-            18 => $with_leaves!(18),
-            19 => $with_leaves!(19),
-            20 => $with_leaves!(20),
-            21 => $with_leaves!(21),
-            22 => $with_leaves!(22),
-            23 => $with_leaves!(23),
-            24 => $with_leaves!(24),
-            25 => $with_leaves!(25),
-            26 => $with_leaves!(26),
-            27 => $with_leaves!(27),
-            28 => $with_leaves!(28),
-            29 => $with_leaves!(29),
-            30 => $with_leaves!(30),
-            31 => $with_leaves!(31),
-            32 => $with_leaves!(32),
-            _ => $fallback,
-        }
-    };
-}
-
 macro_rules! dispatch_static_target_vars {
     ($target_vars:expr, $with_vars:ident, $fallback:expr) => {
         match $target_vars {
@@ -436,24 +317,49 @@ macro_rules! dispatch_static_target_vars {
     };
 }
 
+#[inline(always)]
+fn pow_u64_runtime(base: u64, exp: usize) -> u64 {
+    let mut out = 1u64;
+    for _ in 0..exp {
+        out = out.saturating_mul(base);
+    }
+    out
+}
+
+#[inline(always)]
+fn increment_leaf_code_stack(
+    leaves: &mut [u8; MAX_FIXED_LEAVES],
+    len: usize,
+    num_types: u8,
+) -> bool {
+    for idx in (0..len).rev() {
+        let next = leaves[idx] + 1;
+        if next < num_types {
+            leaves[idx] = next;
+            return false;
+        }
+        leaves[idx] = 0;
+    }
+    true
+}
+
 /// Run the search for a single target.
-fn search_at_k_core_fixed_leaves<B, M, T, E, const ARITY: usize, const NUM_LEAVES: usize>(
+fn search_at_k_core<B, M, T, const ARITY: usize>(
     k: u32,
     base: &B,
     shape_counts: &[u64],
     leaf_map: M,
     target: T,
-    evaluator: E,
 ) -> Vec<(String, u32)>
 where
     B: FixedSearchBase<ARITY>,
     M: LeafMap,
     T: TargetPlan,
-    E: TreeEval<B, ARITY>,
 {
     debug_assert_eq!(base.arity(), ARITY);
-    debug_assert_eq!((NUM_LEAVES - 1) % (ARITY - 1), 0);
-    let num_internal = (NUM_LEAVES - 1) / (ARITY - 1);
+    let num_internal = ((k - 1) as usize) / ARITY;
+    let num_leaves = (ARITY - 1) * num_internal + 1;
+    debug_assert_eq!((num_leaves - 1) % (ARITY - 1), 0);
     let num_shapes = shape_counts[num_internal];
     let target_vars = leaf_map.target_vars();
     let leaf_policy = leaf_map.policy();
@@ -473,15 +379,15 @@ where
         num_types <= u8::MAX as u64,
         "CPU leaf assignment encoding supports at most 255 leaf types"
     );
-    let num_assignments = pow_u64_const::<NUM_LEAVES>(num_types);
+    let num_assignments = pow_u64_runtime(num_types, num_leaves);
     let total = num_shapes.saturating_mul(num_assignments);
 
     eprintln!("  K={k}: {num_shapes} shapes x {num_assignments} assignments = {total} trees");
 
     assert!(
-        NUM_LEAVES <= MAX_FIXED_LEAVES,
+        num_leaves <= MAX_FIXED_LEAVES,
         "CPU search uses fixed per-candidate scratch and supports at most \
-         {MAX_FIXED_LEAVES} leaves; K={k} for base '{}' has {NUM_LEAVES} leaves",
+         {MAX_FIXED_LEAVES} leaves; K={k} for base '{}' has {num_leaves} leaves",
         base.name()
     );
     assert!(
@@ -494,9 +400,9 @@ where
     let num_types_u8 = num_types as u8;
 
     // Use Rayon's fold to get a thread-local fixed pool that persists across
-    // blocks. Inside each block, decode the first leaf assignment once and
-    // advance the fixed digits with carry; this avoids division/modulo based
-    // decoding for every candidate in the production search loop.
+    // blocks. Leaf assignments stay in a fixed stack array, but leaf count is
+    // intentionally runtime-valued so it does not multiply the target-plan
+    // monomorphization matrix.
     (0..num_blocks)
         .into_par_iter()
         .fold(
@@ -507,11 +413,13 @@ where
                 let mut shape = start / num_assignments;
                 let mut code = start % num_assignments;
                 let mut idx = start;
-                let mut leaf_stack = leaf_code_to_fixed::<NUM_LEAVES>(code, num_types);
+                let (mut leaf_stack, leaf_len) =
+                    leaf_code_to_stack(num_leaves as u32, code, num_types);
+                debug_assert_eq!(leaf_len, num_leaves);
 
                 while idx < end {
                     {
-                        let leaf_code = &leaf_stack;
+                        let leaf_code = &leaf_stack[..leaf_len];
                         let mut matched = true;
                         for pi in 0..target.num_points() {
                             let eval_point = target.eval_point(pi);
@@ -528,10 +436,10 @@ where
                             let leaf_values = &leaf_stack_values[..leaf_value_len];
 
                             let mut off = 0;
-                            let result = evaluator.evaluate(
+                            let result = evaluate_tree_specialized::<B, ARITY>(
                                 base,
                                 dag.as_mut(),
-                                NUM_LEAVES as u32,
+                                num_leaves as u32,
                                 shape,
                                 leaf_code,
                                 &mut off,
@@ -550,7 +458,7 @@ where
                                 base,
                                 &leaves,
                                 ARITY,
-                                NUM_LEAVES as u32,
+                                num_leaves as u32,
                                 shape,
                                 leaf_code,
                                 &mut off,
@@ -566,9 +474,10 @@ where
                     if code == num_assignments {
                         code = 0;
                         shape += 1;
-                        leaf_stack = [0; NUM_LEAVES];
+                        leaf_stack = [0; MAX_FIXED_LEAVES];
                     } else {
-                        let wrapped = increment_leaf_code(&mut leaf_stack, num_types_u8);
+                        let wrapped =
+                            increment_leaf_code_stack(&mut leaf_stack, leaf_len, num_types_u8);
                         debug_assert!(!wrapped);
                     }
                 }
@@ -586,62 +495,23 @@ where
         .1
 }
 
-fn search_at_k_core<B, M, T, E, const ARITY: usize>(
-    k: u32,
-    base: &B,
-    shape_counts: &[u64],
-    leaf_map: M,
-    target: T,
-    evaluator: E,
-) -> Vec<(String, u32)>
-where
-    B: FixedSearchBase<ARITY>,
-    M: LeafMap,
-    T: TargetPlan,
-    E: TreeEval<B, ARITY>,
-{
-    let num_internal = ((k - 1) as usize) / ARITY;
-    let num_leaves = (ARITY - 1) * num_internal + 1;
-    macro_rules! fixed {
-        ($num_leaves:literal) => {
-            search_at_k_core_fixed_leaves::<B, M, T, E, ARITY, $num_leaves>(
-                k,
-                base,
-                shape_counts,
-                leaf_map,
-                target,
-                evaluator,
-            )
-        };
-    }
-
-    dispatch_fixed_leaf_count!(num_leaves, fixed, {
-        panic!(
-            "CPU search has no fixed leaf-count specialization for {num_leaves} leaves; \
-             add a search_at_k_core_fixed_leaves dispatch arm"
-        )
-    })
-}
-
-fn search_at_k_with_leaf_map<B, M, E, const ARITY: usize>(
+fn search_at_k_with_leaf_map<B, M, const ARITY: usize>(
     k: u32,
     base: &B,
     target: &targets::TargetDef,
     shape_counts: &[u64],
     leaf_map: M,
-    evaluator: E,
 ) -> Vec<(String, u32)>
 where
     B: FixedSearchBase<ARITY>,
     M: LeafMap,
-    E: TreeEval<B, ARITY>,
 {
     macro_rules! try_static_rat_target {
         ($target_vars:literal, $npoints:literal) => {
             if let Some(static_target) =
                 StaticRatTarget::<$target_vars, $npoints>::from_target(target)
             {
-                return search_at_k_core(k, base, shape_counts, leaf_map, static_target, evaluator);
+                return search_at_k_core(k, base, shape_counts, leaf_map, static_target);
             }
         };
     }
@@ -665,7 +535,7 @@ where
             if let Some(static_target) =
                 StaticKernelTargetPlan::<$marker, $target_vars, $npoints>::from_target(target)
             {
-                return search_at_k_core(k, base, shape_counts, leaf_map, static_target, evaluator);
+                return search_at_k_core(k, base, shape_counts, leaf_map, static_target);
             }
         };
     }
@@ -701,29 +571,20 @@ where
     try_static_rat_targets_for_vars!(2);
     try_static_rat_targets_for_vars!(3);
     try_static_rat_targets_for_vars!(4);
-    search_at_k_core(
-        k,
-        base,
-        shape_counts,
-        leaf_map,
-        DynamicTarget { target },
-        evaluator,
-    )
+    search_at_k_core(k, base, shape_counts, leaf_map, DynamicTarget { target })
 }
 
-fn search_at_k_dynamic_leaf_map<B, E, const ARITY: usize>(
+fn search_at_k_dynamic_leaf_map<B, const ARITY: usize>(
     k: u32,
     base: &B,
     target: &targets::TargetDef,
     shape_counts: &[u64],
     leaf_policy: LeafPolicy,
-    evaluator: E,
 ) -> Vec<(String, u32)>
 where
     B: FixedSearchBase<ARITY>,
-    E: TreeEval<B, ARITY>,
 {
-    search_at_k_with_leaf_map::<B, DynamicLeafMap, E, ARITY>(
+    search_at_k_with_leaf_map::<B, DynamicLeafMap, ARITY>(
         k,
         base,
         target,
@@ -732,33 +593,29 @@ where
             target_vars: target.target_vars,
             policy: leaf_policy,
         },
-        evaluator,
     )
 }
 
-fn search_at_k_specialized<B, E, const ARITY: usize>(
+fn search_at_k_specialized<B, const ARITY: usize>(
     k: u32,
     base: &B,
     target: &targets::TargetDef,
     shape_counts: &[u64],
     leaf_policy: LeafPolicy,
-    evaluator: E,
 ) -> Vec<(String, u32)>
 where
     B: FixedSearchBase<ARITY>,
-    E: TreeEval<B, ARITY>,
 {
     macro_rules! with_leaf_policy {
         ($policy:ty) => {{
             macro_rules! with_vars {
                 ($target_vars:literal) => {
-                    search_at_k_with_leaf_map::<B, StaticLeafMap<$policy, $target_vars>, E, ARITY>(
+                    search_at_k_with_leaf_map::<B, StaticLeafMap<$policy, $target_vars>, ARITY>(
                         k,
                         base,
                         target,
                         shape_counts,
                         StaticLeafMap::new(),
-                        evaluator,
                     )
                 };
             }
@@ -766,13 +623,12 @@ where
             dispatch_static_target_vars!(
                 target.target_vars,
                 with_vars,
-                search_at_k_dynamic_leaf_map::<B, E, ARITY>(
+                search_at_k_dynamic_leaf_map::<B, ARITY>(
                     k,
                     base,
                     target,
                     shape_counts,
-                    leaf_policy,
-                    evaluator,
+                    leaf_policy
                 )
             )
         }};
@@ -794,22 +650,12 @@ fn search_at_k(
     match SearchBasis::parse(base.name()).unwrap_or_else(|e| {
         panic!("{e}; CPU search also needs a FixedSearchBase impl and search_at_k specialization")
     }) {
-        SearchBasis::Eml => search_at_k_specialized::<Eml, GenericTreeEval, 2>(
-            k,
-            &Eml,
-            target,
-            shape_counts,
-            leaf_policy,
-            GenericTreeEval,
-        ),
-        SearchBasis::Tt => search_at_k_specialized::<Tt, TtTreeEval, 3>(
-            k,
-            &Tt,
-            target,
-            shape_counts,
-            leaf_policy,
-            TtTreeEval,
-        ),
+        SearchBasis::Eml => {
+            search_at_k_specialized::<Eml, 2>(k, &Eml, target, shape_counts, leaf_policy)
+        }
+        SearchBasis::Tt => {
+            search_at_k_specialized::<Tt, 3>(k, &Tt, target, shape_counts, leaf_policy)
+        }
     }
 }
 

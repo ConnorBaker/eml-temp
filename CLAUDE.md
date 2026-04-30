@@ -177,11 +177,12 @@ Key lessons from profiling this codebase:
 
 ### gungraun (instruction-level analysis — WHERE to optimize)
 
-Requires: `cargo install gungraun-runner` (needs valgrind, provided by nix flake)
+Requires: `cargo install gungraun-runner` (needs valgrind, provided by the
+default nix shell; `.#cuda` intentionally does not include valgrind)
 
 ```bash
 # Run benchmarks (measures exact instruction counts via callgrind)
-PATH="$HOME/.cargo/bin:$PATH" cargo bench -p tree-search
+nix develop --command bash -lc 'PATH="$HOME/.cargo/bin:$PATH" cargo bench -p tree-search'
 
 # Detailed source annotation of a specific benchmark
 callgrind_annotate --auto=yes \

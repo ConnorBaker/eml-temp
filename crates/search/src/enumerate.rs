@@ -311,54 +311,6 @@ where
     base.apply_search_fixed(dag, &child_values)
 }
 
-/// Evaluate a TT tree using direct ternary child-plan unranking.
-///
-/// Keeping this as a separate TT path avoids perturbing the binary EML
-/// monomorphization, which is sensitive in the microbenchmarks.
-#[inline(always)]
-pub fn evaluate_tree_tt_specialized(
-    base: &Tt,
-    dag: &mut SearchDag,
-    num_leaves: u32,
-    shape_rank: u64,
-    leaf_code: &[u8],
-    leaf_offset: &mut usize,
-    leaf_values: &[NodeId],
-    shape_counts: &[u64],
-) -> NodeId {
-    if num_leaves == 1 {
-        let t = leaf_code[*leaf_offset] as usize;
-        *leaf_offset += 1;
-        return leaf_values[t];
-    }
-
-    let children = shape::child_plan_fixed_ternary(num_leaves, shape_rank, shape_counts);
-    let mut child_values = [NodeId::ZERO; 3];
-    for idx in 0..3 {
-        let (child_leaves, child_rank) = children[idx];
-        let child = evaluate_tree_tt_specialized(
-            base,
-            dag,
-            child_leaves,
-            child_rank,
-            leaf_code,
-            leaf_offset,
-            leaf_values,
-            shape_counts,
-        );
-        if idx == 0 && dag.is_undef(child) {
-            let skipped = children[(idx + 1)..]
-                .iter()
-                .map(|(leaves, _)| *leaves as usize)
-                .sum::<usize>();
-            *leaf_offset += skipped;
-            return dag.undef();
-        }
-        child_values[idx] = child;
-    }
-    base.apply3_to(dag, child_values[0], child_values[1], child_values[2])
-}
-
 /// Format an arity-polymorphic tree as an S-expression using the base's tag.
 pub fn format_tree_sexp_nary(
     base: &dyn Base,

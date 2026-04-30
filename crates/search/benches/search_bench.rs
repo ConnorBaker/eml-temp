@@ -9,8 +9,8 @@ use std::marker::PhantomData;
 
 use expr_dag::{Base, DagOps, Eml, ExprDag, LeafKind, NodeId, SearchDag, Tt};
 use tree_search::enumerate::{
-    FixedLeafPolicy, FixedSearchBase, MAX_STACK_LEAVES, MinimalLeaves, evaluate_tree_specialized,
-    evaluate_tree_tt_specialized, fuss_catalan_table, leaf_code_to_fixed, leaf_code_to_stack,
+    FixedLeafPolicy, FixedSearchBase, MAX_FIXED_LEAVES, MAX_LEAF_VALUES, MinimalLeaves,
+    evaluate_tree_specialized, fuss_catalan_table, leaf_code_to_fixed, leaf_code_to_stack,
 };
 use tree_search::targets::TargetMatch;
 
@@ -128,10 +128,10 @@ struct FixedEnumerationCase<B, const ARITY: usize> {
     base: B,
     num_leaves: u32,
     shape_rank: u64,
-    leaf_code: [u8; MAX_STACK_LEAVES],
+    leaf_code: [u8; MAX_FIXED_LEAVES],
     leaf_len: usize,
     dag: Box<SearchDag>,
-    leaf_values: [NodeId; MAX_STACK_LEAVES],
+    leaf_values: [NodeId; MAX_FIXED_LEAVES],
     leaf_value_len: usize,
     shape_counts: Vec<u64>,
 }
@@ -183,14 +183,14 @@ where
     let num_leaves = ((ARITY - 1) * num_internal + 1) as u32;
     let shape_counts = fuss_catalan_table(ARITY, num_internal);
     let leaves = base.leaves_for(target_vars);
-    assert!(leaves.len() <= MAX_STACK_LEAVES);
+    assert!(leaves.len() <= MAX_FIXED_LEAVES);
     let (leaf_code, leaf_len) = leaf_code_to_stack(num_leaves, leaf_code, leaves.len() as u64);
     let mut dag = Box::new(SearchDag::new());
     let var0 = dag.rat(2, 1);
     let var1 = dag.rat(3, 1);
     let var2 = dag.rat(5, 1);
     let vars = [var0, var1, var2];
-    let mut leaf_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+    let mut leaf_values = [NodeId::ZERO; MAX_FIXED_LEAVES];
     for (slot, leaf) in leaf_values.iter_mut().zip(leaves.iter()) {
         *slot = leaf_value(dag.as_mut(), leaf.kind, &vars);
     }
@@ -220,7 +220,7 @@ fn setup_enumeration_decode_case(kind: u8) -> EnumerationDecodeCase<Eml, Minimal
         // Existing hot path: stack leaf-code decode.
         0 => (17, 1_337, 51_313),
         // Regression guard for the largest fixed-scratch leaf decode.
-        // Binary K=31 has exactly MAX_STACK_LEAVES leaves.
+        // Binary K=31 has exactly MAX_FIXED_LEAVES leaves.
         1 => (31, 12_345, 0x1234_5678),
         _ => unreachable!("unknown enumeration decode benchmark case"),
     };
@@ -283,19 +283,7 @@ where
 fn evaluate_enumeration_case(case: EnumerationCase) -> NodeId {
     match case {
         EnumerationCase::Eml(case) => evaluate_fixed_enumeration_case::<Eml, 2>(case),
-        EnumerationCase::Tt(mut case) => {
-            let mut leaf_offset = 0usize;
-            evaluate_tree_tt_specialized(
-                &case.base,
-                case.dag.as_mut(),
-                case.num_leaves,
-                case.shape_rank,
-                &case.leaf_code[..case.leaf_len],
-                &mut leaf_offset,
-                &case.leaf_values[..case.leaf_value_len],
-                &case.shape_counts,
-            )
-        }
+        EnumerationCase::Tt(case) => evaluate_fixed_enumeration_case::<Tt, 3>(case),
     }
 }
 
@@ -307,13 +295,13 @@ where
     P: FixedLeafPolicy<TARGET_VARS>,
 {
     let num_types = P::num_types();
-    assert!(case.num_leaves as usize <= MAX_STACK_LEAVES);
-    assert!(TARGET_VARS <= MAX_STACK_LEAVES);
-    assert!(num_types as usize <= MAX_STACK_LEAVES);
+    assert!(case.num_leaves as usize <= MAX_FIXED_LEAVES);
+    assert!(TARGET_VARS <= MAX_LEAF_VALUES);
+    assert!(num_types as usize <= MAX_LEAF_VALUES);
 
     case.dag.clear();
-    let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
-    let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+    let mut var_stack = [NodeId::ZERO; MAX_LEAF_VALUES];
+    let mut leaf_stack_values = [NodeId::ZERO; MAX_LEAF_VALUES];
     let leaf_value_len = P::fill_values(
         case.dag.as_mut(),
         &case.eval_point,
@@ -368,8 +356,8 @@ fn evaluate_decode_match_static(mut case: EnumerationDecodeMatchCase) -> bool {
 
     for pi in 0..3 {
         case.dag.clear();
-        let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
-        let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut var_stack = [NodeId::ZERO; MAX_LEAF_VALUES];
+        let mut leaf_stack_values = [NodeId::ZERO; MAX_LEAF_VALUES];
         let leaf_value_len = <MinimalLeaves as FixedLeafPolicy<2>>::fill_values(
             case.dag.as_mut(),
             &case.eval_points[pi],
@@ -404,8 +392,8 @@ fn evaluate_decode_match_dynamic(mut case: EnumerationDecodeMatchCase) -> bool {
 
     for pi in 0..3 {
         case.dag.clear();
-        let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
-        let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut var_stack = [NodeId::ZERO; MAX_LEAF_VALUES];
+        let mut leaf_stack_values = [NodeId::ZERO; MAX_LEAF_VALUES];
         let leaf_value_len = <MinimalLeaves as FixedLeafPolicy<2>>::fill_values(
             case.dag.as_mut(),
             &case.eval_points[pi],
