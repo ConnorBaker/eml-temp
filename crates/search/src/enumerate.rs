@@ -150,7 +150,7 @@ impl LeafValuePolicy for MinimalLeaves {
 
     #[inline]
     fn num_types_for(target_vars: usize) -> u64 {
-        (target_vars + 2) as u64
+        Self::POLICY.num_types(target_vars) as u64
     }
 
     #[inline]
@@ -186,7 +186,7 @@ impl LeafValuePolicy for FullExtendedRealLeaves {
 
     #[inline]
     fn num_types_for(target_vars: usize) -> u64 {
-        (target_vars + 4) as u64
+        Self::POLICY.num_types(target_vars) as u64
     }
 
     #[inline]

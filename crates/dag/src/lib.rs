@@ -97,28 +97,7 @@ pub trait Base: Send + Sync {
     /// deliberately opt-in because it changes K-minimality and expands
     /// `|leaves|^n`.
     fn leaves_for_policy(&self, num_vars: usize, policy: LeafPolicy) -> Vec<Leaf> {
-        match policy {
-            LeafPolicy::Minimal => {
-                let mut out: Vec<Leaf> = Vec::with_capacity(num_vars + 2);
-                out.push(Leaf::one());
-                for i in 0..num_vars {
-                    out.push(Leaf::var(i));
-                }
-                out.push(Leaf::neginf());
-                out
-            }
-            LeafPolicy::FullExtendedReal => {
-                let mut out: Vec<Leaf> = Vec::with_capacity(num_vars + 4);
-                out.push(Leaf::neginf());
-                out.push(Leaf::zero());
-                out.push(Leaf::one());
-                out.push(Leaf::posinf());
-                for i in 0..num_vars {
-                    out.push(Leaf::var(i));
-                }
-                out
-            }
-        }
+        policy.leaves(num_vars)
     }
 }
 
@@ -141,6 +120,46 @@ pub enum LeafPolicy {
     FullExtendedReal,
 }
 
+const MINIMAL_PREFIX_KINDS: &[LeafKind] = &[LeafKind::One];
+const MINIMAL_SUFFIX_KINDS: &[LeafKind] = &[LeafKind::NegInf];
+const FULL_EXTENDED_REAL_PREFIX_KINDS: &[LeafKind] = &[
+    LeafKind::NegInf,
+    LeafKind::Zero,
+    LeafKind::One,
+    LeafKind::PosInf,
+];
+const FULL_EXTENDED_REAL_SUFFIX_KINDS: &[LeafKind] = &[];
+
+impl LeafPolicy {
+    pub const fn prefix_kinds(self) -> &'static [LeafKind] {
+        match self {
+            Self::Minimal => MINIMAL_PREFIX_KINDS,
+            Self::FullExtendedReal => FULL_EXTENDED_REAL_PREFIX_KINDS,
+        }
+    }
+
+    pub const fn suffix_kinds(self) -> &'static [LeafKind] {
+        match self {
+            Self::Minimal => MINIMAL_SUFFIX_KINDS,
+            Self::FullExtendedReal => FULL_EXTENDED_REAL_SUFFIX_KINDS,
+        }
+    }
+
+    pub const fn num_types(self, num_vars: usize) -> usize {
+        self.prefix_kinds().len() + num_vars + self.suffix_kinds().len()
+    }
+
+    pub fn leaves(self, num_vars: usize) -> Vec<Leaf> {
+        let mut out = Vec::with_capacity(self.num_types(num_vars));
+        out.extend(self.prefix_kinds().iter().copied().map(Leaf::from_kind));
+        for idx in 0..num_vars {
+            out.push(Leaf::var(idx));
+        }
+        out.extend(self.suffix_kinds().iter().copied().map(Leaf::from_kind));
+        out
+    }
+}
+
 /// A leaf type for tree enumeration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
@@ -150,6 +169,16 @@ pub struct Leaf {
 }
 
 impl Leaf {
+    pub fn from_kind(kind: LeafKind) -> Self {
+        match kind {
+            LeafKind::NegInf => Self::neginf(),
+            LeafKind::Zero => Self::zero(),
+            LeafKind::One => Self::one(),
+            LeafKind::PosInf => Self::posinf(),
+            LeafKind::Var(idx) => Self::var(idx),
+        }
+    }
+
     pub fn neginf() -> Self {
         Self {
             kind: LeafKind::NegInf,
@@ -1155,6 +1184,39 @@ mod tests {
             full,
             [
                 "(NegInf)", "(Num 0)", "(One)", "(PosInf)", "(Var 0)", "(Var 1)", "(Var 2)"
+            ]
+        );
+    }
+
+    #[test]
+    fn leaf_policy_metadata_matches_leaf_order() {
+        assert_eq!(LeafPolicy::Minimal.prefix_kinds(), &[LeafKind::One]);
+        assert_eq!(LeafPolicy::Minimal.suffix_kinds(), &[LeafKind::NegInf]);
+        assert_eq!(
+            LeafPolicy::FullExtendedReal.prefix_kinds(),
+            &[
+                LeafKind::NegInf,
+                LeafKind::Zero,
+                LeafKind::One,
+                LeafKind::PosInf
+            ]
+        );
+        assert_eq!(LeafPolicy::FullExtendedReal.suffix_kinds(), &[]);
+        assert_eq!(LeafPolicy::Minimal.num_types(3), 5);
+        assert_eq!(LeafPolicy::FullExtendedReal.num_types(3), 7);
+
+        let from_policy: Vec<_> = LeafPolicy::Minimal
+            .leaves(2)
+            .into_iter()
+            .map(|leaf| leaf.kind)
+            .collect();
+        assert_eq!(
+            from_policy,
+            [
+                LeafKind::One,
+                LeafKind::Var(0),
+                LeafKind::Var(1),
+                LeafKind::NegInf
             ]
         );
     }
