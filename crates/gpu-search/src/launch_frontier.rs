@@ -128,6 +128,7 @@ pub use crate::witness::{
     LEAF_NEGINF, LEAF_ONE, LEAF_TT_NEGINF, LEAF_TT_VAR2, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS,
     OP_EML_WITNESS, OP_TT_WITNESS,
 };
+use crate::witness::{WitnessLeaf, WitnessSyntax};
 
 /// Decomposition index inside a layer's `(ka, kb)` list.
 pub type DecompIndex = u16;
@@ -1235,22 +1236,53 @@ pub fn rat_fingerprint_with_disc(disc: u8, value: i8) -> u128 {
     fp128(lo, hi)
 }
 
+pub(crate) fn default_frontier_seeds_for_ops<O: TargetFingerprintOps>(
+    syntax: WitnessSyntax,
+    target_vars: usize,
+    rat_disc: u8,
+) -> Vec<(u8, O::Fingerprint)> {
+    let alphabet = syntax.alphabet();
+    assert!(
+        target_vars <= alphabet.var_count as usize,
+        "{} frontier seed target_vars={} exceeds witness var_count={}",
+        alphabet.op_name,
+        target_vars,
+        alphabet.var_count
+    );
+    let mut seeds = Vec::with_capacity(target_vars + 2);
+    seeds.push((LEAF_ONE, O::rat(rat_disc, 1)));
+    for idx in 0..target_vars {
+        let leaf = syntax
+            .var_to_leaf(idx as u32)
+            .unwrap_or_else(|| unreachable!("target_vars was checked against witness var_count"));
+        seeds.push((leaf, O::nullary(3 + idx as u8)));
+    }
+    seeds.push((syntax.neginf_leaf(), O::nullary(1)));
+    seeds
+}
+
+pub fn default_frontier_seeds_for_vars(target_vars: usize) -> Vec<(u8, u128)> {
+    default_frontier_seeds_for_ops::<Fp128TargetOps>(
+        WitnessSyntax::Eml,
+        target_vars,
+        FrontierDiscLayout::eml().rat_disc(),
+    )
+}
+
+pub fn default_frontier_seeds_tt_for_vars(target_vars: usize) -> Vec<(u8, u128)> {
+    default_frontier_seeds_for_ops::<Fp128TargetOps>(
+        WitnessSyntax::Tt,
+        target_vars,
+        FrontierDiscLayout::tt().rat_disc(),
+    )
+}
+
 pub fn default_binary_seeds() -> Vec<(u8, u128)> {
-    vec![
-        (LEAF_ONE, rat_fingerprint(1)),
-        (LEAF_VAR0, nullary_fingerprint(3)),
-        (LEAF_VAR1, nullary_fingerprint(4)),
-        (LEAF_NEGINF, nullary_fingerprint(1)),
-    ]
+    default_frontier_seeds_for_vars(2)
 }
 
 pub fn default_binary_seeds_tt() -> Vec<(u8, u128)> {
-    vec![
-        (LEAF_ONE, rat_fingerprint_with_disc(6, 1)),
-        (LEAF_VAR0, nullary_fingerprint(3)),
-        (LEAF_VAR1, nullary_fingerprint(4)),
-        (LEAF_TT_NEGINF, nullary_fingerprint(1)),
-    ]
+    default_frontier_seeds_tt_for_vars(2)
 }
 
 pub(crate) fn frontier_target_kind(name: &str) -> Option<TargetKind> {
@@ -1464,49 +1496,49 @@ pub(crate) struct FrontierBasisSpec {
     pub(crate) name: &'static str,
     pub(crate) arity: usize,
     pub(crate) op_byte: u8,
+    pub(crate) syntax: WitnessSyntax,
     pub(crate) module: &'static KernelModuleSpec,
     pub(crate) kernel_name: &'static str,
-    pub(crate) classify_seed_leaf: fn(u8) -> u8,
 }
 
 pub(crate) const EML_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
     name: "eml",
     arity: 2,
     op_byte: OP_EML_WITNESS,
+    syntax: WitnessSyntax::Eml,
     module: &FRONTIER,
     kernel_name: crate::kernels::FRONTIER_BINARY,
-    classify_seed_leaf: classify_eml_seed_leaf,
 };
 
 pub(crate) const TT_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
     name: "tt",
     arity: 3,
     op_byte: OP_TT_WITNESS,
+    syntax: WitnessSyntax::Tt,
     module: &TT_FRONTIER,
     kernel_name: crate::kernels::TT_FRONTIER_TERNARY,
-    classify_seed_leaf: classify_tt_seed_leaf,
 };
 
-pub(crate) fn classify_eml_seed_leaf(leaf: u8) -> u8 {
-    match leaf {
-        LEAF_ONE => FORM_CLASS_POS_RAT,
-        LEAF_NEGINF => FORM_CLASS_NEGINF,
-        _ => FORM_CLASS_COMPOUND,
+pub(crate) fn classify_seed_leaf(syntax: WitnessSyntax, leaf: u8) -> u8 {
+    match syntax.decode_leaf(leaf) {
+        Some(WitnessLeaf::One) => FORM_CLASS_POS_RAT,
+        Some(WitnessLeaf::NegInf) => FORM_CLASS_NEGINF,
+        Some(WitnessLeaf::Var(_)) | None => FORM_CLASS_COMPOUND,
     }
+}
+
+pub(crate) fn classify_eml_seed_leaf(leaf: u8) -> u8 {
+    classify_seed_leaf(WitnessSyntax::Eml, leaf)
 }
 
 pub(crate) fn classify_tt_seed_leaf(leaf: u8) -> u8 {
-    match leaf {
-        LEAF_ONE => FORM_CLASS_POS_RAT,
-        LEAF_TT_NEGINF => FORM_CLASS_NEGINF,
-        _ => FORM_CLASS_COMPOUND,
-    }
+    classify_seed_leaf(WitnessSyntax::Tt, leaf)
 }
 
-fn classify_seed_leaves(seed_leaves: &[(u8, u128)], classify: fn(u8) -> u8) -> Vec<(u8, u128, u8)> {
+fn classify_seed_leaves(seed_leaves: &[(u8, u128)], syntax: WitnessSyntax) -> Vec<(u8, u128, u8)> {
     seed_leaves
         .iter()
-        .map(|&(leaf, fp)| (leaf, fp, classify(leaf)))
+        .map(|&(leaf, fp)| (leaf, fp, classify_seed_leaf(syntax, leaf)))
         .collect()
 }
 
@@ -1679,7 +1711,7 @@ fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
     let retained_levels = workspace.retained_levels.clone();
 
     let mut index = FrontierIndex::default();
-    let seed_leaves_classified = classify_seed_leaves(seed_leaves, spec.classify_seed_leaf);
+    let seed_leaves_classified = classify_seed_leaves(seed_leaves, spec.syntax);
     index.seed_from_leaves_classified(&seed_leaves_classified);
     let last_use_layers = if drop_after_last_use {
         frontier_last_use_layers(spec.arity, max_k)?
@@ -2561,6 +2593,25 @@ mod hook_tests {
         assert_eq!(seeds[0].1, rat_fingerprint_with_disc(6, 1));
         assert_eq!(classify_tt_seed_leaf(LEAF_TT_NEGINF), FORM_CLASS_NEGINF);
         assert_eq!(classify_tt_seed_leaf(LEAF_TT_VAR2), FORM_CLASS_COMPOUND);
+    }
+
+    #[test]
+    fn frontier_seeds_are_target_var_driven() {
+        let eml_unary = default_frontier_seeds_for_vars(1);
+        assert_eq!(
+            eml_unary.iter().map(|(leaf, _)| *leaf).collect::<Vec<_>>(),
+            vec![LEAF_ONE, LEAF_VAR0, LEAF_NEGINF]
+        );
+        let tt_three_vars = default_frontier_seeds_tt_for_vars(3);
+        assert_eq!(
+            tt_three_vars
+                .iter()
+                .map(|(leaf, _)| *leaf)
+                .collect::<Vec<_>>(),
+            vec![LEAF_ONE, LEAF_VAR0, LEAF_VAR1, LEAF_TT_VAR2, LEAF_TT_NEGINF]
+        );
+        assert_eq!(tt_three_vars[0].1, rat_fingerprint_with_disc(6, 1));
+        assert_eq!(tt_three_vars[3].1, nullary_fingerprint(5));
     }
 
     #[test]

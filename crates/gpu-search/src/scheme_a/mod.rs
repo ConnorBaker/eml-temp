@@ -269,11 +269,9 @@ fn scheme_a_target_fingerprint_for(
 /// `launch_frontier::default_binary_seeds`. Returned as `(leaf_byte,
 /// SchemeAFingerprint)` tuples.
 pub fn default_binary_seeds_scheme_a() -> Vec<(u8, SchemeAFingerprint)> {
-    use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
-    vec![
-        (LEAF_ONE, fp64_rat(1)),
-        (LEAF_VAR0, fp64_nullary(3)),
-        (LEAF_VAR1, fp64_nullary(4)),
-        (LEAF_NEGINF, fp64_nullary(1)),
-    ]
+    crate::launch_frontier::default_frontier_seeds_for_ops::<SchemeATargetOps>(
+        crate::witness::WitnessSyntax::Eml,
+        2,
+        crate::launch_frontier::FrontierDiscLayout::eml().rat_disc(),
+    )
 }
