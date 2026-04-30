@@ -181,19 +181,7 @@ impl TargetKind {
     }
 }
 
-pub const TARGET_CATALOG: &[TargetKind] = &[
-    TargetKind::Exp,
-    TargetKind::Ln,
-    TargetKind::Neg,
-    TargetKind::Recip,
-    TargetKind::Sub,
-    TargetKind::Add,
-    TargetKind::Mul,
-    TargetKind::Div,
-    TargetKind::Sqr,
-    TargetKind::Half,
-    TargetKind::Sqrt,
-];
+pub const TARGET_CATALOG: &[TargetKind] = &TargetKind::ALL;
 
 pub fn get(name: &str) -> Option<TargetKind> {
     TARGET_CATALOG
