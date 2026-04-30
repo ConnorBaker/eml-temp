@@ -34,49 +34,166 @@ pub enum KernelTargetExpr {
     Mul(&'static KernelTargetExpr, &'static KernelTargetExpr),
 }
 
-impl KernelTargetExpr {
-    pub fn target_vars(self) -> usize {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KernelTargetUnaryOp {
+    Exp,
+    Ln,
+    Recip,
+}
+
+impl KernelTargetUnaryOp {
+    pub const fn kernel_name(self) -> &'static str {
         match self {
-            Self::Var(idx) => idx as usize + 1,
-            Self::Rat(_) => 0,
-            Self::Exp(child) | Self::Ln(child) | Self::Recip(child) => child.target_vars(),
-            Self::Sub(left, right) | Self::Add(left, right) | Self::Mul(left, right) => {
-                left.target_vars().max(right.target_vars())
+            Self::Exp => "exp",
+            Self::Ln => "ln",
+            Self::Recip => "recip",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KernelTargetBinaryOp {
+    Sub,
+    Add,
+    Mul,
+}
+
+impl KernelTargetBinaryOp {
+    pub const fn kernel_name(self) -> &'static str {
+        match self {
+            Self::Sub => "sub",
+            Self::Add => "add",
+            Self::Mul => "mul",
+        }
+    }
+
+    pub const fn is_commutative(self) -> bool {
+        match self {
+            Self::Sub => false,
+            Self::Add | Self::Mul => true,
+        }
+    }
+}
+
+pub trait KernelTargetExprFolder {
+    type Output;
+
+    fn var(&mut self, idx: u8) -> Self::Output;
+    fn rat(&mut self, value: i8) -> Self::Output;
+    fn unary(&mut self, op: KernelTargetUnaryOp, child: Self::Output) -> Self::Output;
+    fn binary(
+        &mut self,
+        op: KernelTargetBinaryOp,
+        left: Self::Output,
+        right: Self::Output,
+    ) -> Self::Output;
+}
+
+impl KernelTargetExpr {
+    pub fn fold<F: KernelTargetExprFolder + ?Sized>(self, folder: &mut F) -> F::Output {
+        match self {
+            Self::Var(idx) => folder.var(idx),
+            Self::Rat(value) => folder.rat(value),
+            Self::Exp(child) => {
+                let child = child.fold(folder);
+                folder.unary(KernelTargetUnaryOp::Exp, child)
+            }
+            Self::Ln(child) => {
+                let child = child.fold(folder);
+                folder.unary(KernelTargetUnaryOp::Ln, child)
+            }
+            Self::Recip(child) => {
+                let child = child.fold(folder);
+                folder.unary(KernelTargetUnaryOp::Recip, child)
+            }
+            Self::Sub(left, right) => {
+                let left = left.fold(folder);
+                let right = right.fold(folder);
+                folder.binary(KernelTargetBinaryOp::Sub, left, right)
+            }
+            Self::Add(left, right) => {
+                let left = left.fold(folder);
+                let right = right.fold(folder);
+                folder.binary(KernelTargetBinaryOp::Add, left, right)
+            }
+            Self::Mul(left, right) => {
+                let left = left.fold(folder);
+                let right = right.fold(folder);
+                folder.binary(KernelTargetBinaryOp::Mul, left, right)
             }
         }
     }
 
+    pub fn target_vars(self) -> usize {
+        self.fold(&mut TargetVarsFolder)
+    }
+
     pub fn eval<D: DagOps + ?Sized>(self, dag: &mut D, vars: &[NodeId]) -> NodeId {
-        match self {
-            Self::Var(idx) => vars[idx as usize],
-            Self::Rat(value) => dag.rat(value as i64, 1),
-            Self::Exp(child) => {
-                let child = child.eval(dag, vars);
-                dag.exp(child)
-            }
-            Self::Ln(child) => {
-                let child = child.eval(dag, vars);
-                dag.ln(child)
-            }
-            Self::Recip(child) => {
-                let child = child.eval(dag, vars);
-                kernel_recip(dag, child)
-            }
-            Self::Sub(left, right) => {
-                let left = left.eval(dag, vars);
-                let right = right.eval(dag, vars);
-                dag.sub(left, right)
-            }
-            Self::Add(left, right) => {
-                let left = left.eval(dag, vars);
-                let right = right.eval(dag, vars);
-                kernel_add(dag, left, right)
-            }
-            Self::Mul(left, right) => {
-                let left = left.eval(dag, vars);
-                let right = right.eval(dag, vars);
-                kernel_mul(dag, left, right)
-            }
+        self.fold(&mut EvalFolder { dag, vars })
+    }
+}
+
+struct TargetVarsFolder;
+
+impl KernelTargetExprFolder for TargetVarsFolder {
+    type Output = usize;
+
+    fn var(&mut self, idx: u8) -> Self::Output {
+        idx as usize + 1
+    }
+
+    fn rat(&mut self, _value: i8) -> Self::Output {
+        0
+    }
+
+    fn unary(&mut self, _op: KernelTargetUnaryOp, child: Self::Output) -> Self::Output {
+        child
+    }
+
+    fn binary(
+        &mut self,
+        _op: KernelTargetBinaryOp,
+        left: Self::Output,
+        right: Self::Output,
+    ) -> Self::Output {
+        left.max(right)
+    }
+}
+
+struct EvalFolder<'a, D: DagOps + ?Sized> {
+    dag: &'a mut D,
+    vars: &'a [NodeId],
+}
+
+impl<D: DagOps + ?Sized> KernelTargetExprFolder for EvalFolder<'_, D> {
+    type Output = NodeId;
+
+    fn var(&mut self, idx: u8) -> Self::Output {
+        self.vars[idx as usize]
+    }
+
+    fn rat(&mut self, value: i8) -> Self::Output {
+        self.dag.rat(value as i64, 1)
+    }
+
+    fn unary(&mut self, op: KernelTargetUnaryOp, child: Self::Output) -> Self::Output {
+        match op {
+            KernelTargetUnaryOp::Exp => self.dag.exp(child),
+            KernelTargetUnaryOp::Ln => self.dag.ln(child),
+            KernelTargetUnaryOp::Recip => kernel_recip(self.dag, child),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: KernelTargetBinaryOp,
+        left: Self::Output,
+        right: Self::Output,
+    ) -> Self::Output {
+        match op {
+            KernelTargetBinaryOp::Sub => self.dag.sub(left, right),
+            KernelTargetBinaryOp::Add => kernel_add(self.dag, left, right),
+            KernelTargetBinaryOp::Mul => kernel_mul(self.dag, left, right),
         }
     }
 }
@@ -259,6 +376,33 @@ const TARGET_CATALOG_SOURCE: &str = include_str!("target_catalog.rs");
 mod tests {
     use super::*;
 
+    struct TraceFolder;
+
+    impl KernelTargetExprFolder for TraceFolder {
+        type Output = String;
+
+        fn var(&mut self, idx: u8) -> Self::Output {
+            format!("var{idx}")
+        }
+
+        fn rat(&mut self, value: i8) -> Self::Output {
+            format!("rat{value}")
+        }
+
+        fn unary(&mut self, op: KernelTargetUnaryOp, child: Self::Output) -> Self::Output {
+            format!("{}({child})", op.kernel_name())
+        }
+
+        fn binary(
+            &mut self,
+            op: KernelTargetBinaryOp,
+            left: Self::Output,
+            right: Self::Output,
+        ) -> Self::Output {
+            format!("{}({left},{right})", op.kernel_name())
+        }
+    }
+
     #[test]
     fn catalog_has_unique_names_and_valid_vars() {
         for (idx, entry) in TARGET_CATALOG.iter().enumerate() {
@@ -304,5 +448,36 @@ mod tests {
                 "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr"
             ]
         );
+    }
+
+    #[test]
+    fn kernel_target_expr_fold_covers_all_operator_shapes() {
+        static RAT_TWO: KernelTargetExpr = KernelTargetExpr::Rat(2);
+        static RAT_NEG_THREE: KernelTargetExpr = KernelTargetExpr::Rat(-3);
+        static EXP_VAR0: KernelTargetExpr = KernelTargetExpr::Exp(&VAR0_EXPR);
+        static LN_VAR1: KernelTargetExpr = KernelTargetExpr::Ln(&VAR1_EXPR);
+        static SUB_EXP_LN: KernelTargetExpr = KernelTargetExpr::Sub(&EXP_VAR0, &LN_VAR1);
+        static RECIP_TWO: KernelTargetExpr = KernelTargetExpr::Recip(&RAT_TWO);
+        static MUL_RATS: KernelTargetExpr = KernelTargetExpr::Mul(&RECIP_TWO, &RAT_NEG_THREE);
+        static ALL_OPS: KernelTargetExpr = KernelTargetExpr::Add(&SUB_EXP_LN, &MUL_RATS);
+
+        assert_eq!(
+            ALL_OPS.fold(&mut TraceFolder),
+            "add(sub(exp(var0),ln(var1)),mul(recip(rat2),rat-3))"
+        );
+        assert_eq!(ALL_OPS.target_vars(), 2);
+    }
+
+    #[test]
+    fn kernel_target_op_metadata_is_canonical() {
+        assert_eq!(KernelTargetUnaryOp::Exp.kernel_name(), "exp");
+        assert_eq!(KernelTargetUnaryOp::Ln.kernel_name(), "ln");
+        assert_eq!(KernelTargetUnaryOp::Recip.kernel_name(), "recip");
+        assert_eq!(KernelTargetBinaryOp::Sub.kernel_name(), "sub");
+        assert_eq!(KernelTargetBinaryOp::Add.kernel_name(), "add");
+        assert_eq!(KernelTargetBinaryOp::Mul.kernel_name(), "mul");
+        assert!(!KernelTargetBinaryOp::Sub.is_commutative());
+        assert!(KernelTargetBinaryOp::Add.is_commutative());
+        assert!(KernelTargetBinaryOp::Mul.is_commutative());
     }
 }

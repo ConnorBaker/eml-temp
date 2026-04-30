@@ -1,5 +1,8 @@
 use expr_dag::kernel_syntax::KernelBasis;
-use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind};
+use expr_dag::target_catalog::{
+    self, KernelTargetBinaryOp, KernelTargetExpr, KernelTargetExprFolder, KernelTargetUnaryOp,
+    TargetKind,
+};
 
 /// Parse the `#define FORM_CLASS_*` constants from
 /// `src/kernel_frontier.cuh` and check them against the hard-coded
@@ -131,37 +134,39 @@ fn device_ty(target: TargetKind) -> String {
     ty
 }
 
-fn render_target_expr(expr: &KernelTargetExpr) -> String {
-    match expr {
-        KernelTargetExpr::Var(idx) => format!("var<Basis, {idx}>()"),
-        KernelTargetExpr::Rat(0) => "zero<Basis>()".to_string(),
-        KernelTargetExpr::Rat(1) => "one<Basis>()".to_string(),
-        KernelTargetExpr::Rat(value) => format!("rat<Basis>(s, static_cast<int8_t>({value}))"),
-        KernelTargetExpr::Exp(child) => {
-            format!("Basis::runtime::exp(s, {})", render_target_expr(child))
-        }
-        KernelTargetExpr::Ln(child) => {
-            format!("Basis::runtime::ln(s, {})", render_target_expr(child))
-        }
-        KernelTargetExpr::Recip(child) => {
-            format!("Basis::runtime::recip(s, {})", render_target_expr(child))
-        }
-        KernelTargetExpr::Sub(left, right) => format!(
-            "Basis::runtime::sub(s, {}, {})",
-            render_target_expr(left),
-            render_target_expr(right)
-        ),
-        KernelTargetExpr::Add(left, right) => format!(
-            "Basis::runtime::add(s, {}, {})",
-            render_target_expr(left),
-            render_target_expr(right)
-        ),
-        KernelTargetExpr::Mul(left, right) => format!(
-            "Basis::runtime::mul(s, {}, {})",
-            render_target_expr(left),
-            render_target_expr(right)
-        ),
+struct CudaTargetExprRenderer;
+
+impl KernelTargetExprFolder for CudaTargetExprRenderer {
+    type Output = String;
+
+    fn var(&mut self, idx: u8) -> Self::Output {
+        format!("var<Basis, {idx}>()")
     }
+
+    fn rat(&mut self, value: i8) -> Self::Output {
+        match value {
+            0 => "zero<Basis>()".to_string(),
+            1 => "one<Basis>()".to_string(),
+            value => format!("rat<Basis>(s, static_cast<int8_t>({value}))"),
+        }
+    }
+
+    fn unary(&mut self, op: KernelTargetUnaryOp, child: Self::Output) -> Self::Output {
+        format!("Basis::runtime::{}(s, {child})", op.kernel_name())
+    }
+
+    fn binary(
+        &mut self,
+        op: KernelTargetBinaryOp,
+        left: Self::Output,
+        right: Self::Output,
+    ) -> Self::Output {
+        format!("Basis::runtime::{}(s, {left}, {right})", op.kernel_name())
+    }
+}
+
+fn render_target_expr(expr: &KernelTargetExpr) -> String {
+    expr.fold(&mut CudaTargetExprRenderer)
 }
 
 fn render_target_builder(target: TargetKind) -> String {
@@ -408,6 +413,15 @@ using StandardTargets = std::tuple<\n{target_types}>;\n"
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
+fn emit_expr_dag_rerun_inputs() {
+    // These shared Rust modules drive generated CUDA target builders,
+    // host target manifests, and AOT kernel specializations. Make the
+    // dependency explicit so incremental gpu-search builds refresh
+    // generated outputs when the shared catalog changes.
+    println!("cargo:rerun-if-changed=../dag/src/target_catalog.rs");
+    println!("cargo:rerun-if-changed=../dag/src/kernel_syntax.rs");
+}
+
 #[derive(Clone, Copy)]
 struct KernelBuildSpec {
     module_ident: &'static str,
@@ -465,6 +479,7 @@ fn main() {
 
     // Cross-check form-class constants between kernel_frontier.cuh and
     // launch_frontier.rs. Fails the build if they drift.
+    emit_expr_dag_rerun_inputs();
     check_form_class_constants();
     check_search_basis_targets("src/eml_search_basis.cuh", "EmlSearchBasis");
     check_search_basis_targets("src/tt_search_basis.cuh", "TtSearchBasis");

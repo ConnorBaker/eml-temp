@@ -115,8 +115,11 @@
 //! fine empirically; the 128-bit version is forward-looking.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use expr_dag::target_catalog::{KernelTargetExpr, TargetKind};
+use expr_dag::target_catalog::{
+    KernelTargetBinaryOp, KernelTargetExprFolder, KernelTargetUnaryOp, TargetKind,
+};
 use rayon::prelude::*;
+use std::marker::PhantomData;
 
 #[cfg(feature = "scheme-a")]
 use crate::module_image::SCHEME_A;
@@ -1295,28 +1298,20 @@ impl FrontierDiscLayout {
         self.rat
     }
 
-    pub(crate) const fn exp_disc(self) -> u8 {
-        self.exp
+    pub(crate) const fn unary_disc(self, op: KernelTargetUnaryOp) -> u8 {
+        match op {
+            KernelTargetUnaryOp::Exp => self.exp,
+            KernelTargetUnaryOp::Ln => self.ln,
+            KernelTargetUnaryOp::Recip => self.recip,
+        }
     }
 
-    pub(crate) const fn ln_disc(self) -> u8 {
-        self.ln
-    }
-
-    pub(crate) const fn recip_disc(self) -> u8 {
-        self.recip
-    }
-
-    pub(crate) const fn sub_disc(self) -> u8 {
-        self.sub
-    }
-
-    pub(crate) const fn add_disc(self) -> u8 {
-        self.add
-    }
-
-    pub(crate) const fn mul_disc(self) -> u8 {
-        self.mul
+    pub(crate) const fn binary_disc(self, op: KernelTargetBinaryOp) -> u8 {
+        match op {
+            KernelTargetBinaryOp::Sub => self.sub,
+            KernelTargetBinaryOp::Add => self.add,
+            KernelTargetBinaryOp::Mul => self.mul,
+        }
     }
 
     #[inline]
@@ -1370,6 +1365,46 @@ impl TargetFingerprintOps for Fp128TargetOps {
     }
 }
 
+struct TargetExprFingerprintFolder<O: TargetFingerprintOps> {
+    layout: FrontierDiscLayout,
+    _ops: PhantomData<O>,
+}
+
+impl<O: TargetFingerprintOps> TargetExprFingerprintFolder<O> {
+    fn new(layout: FrontierDiscLayout) -> Self {
+        Self {
+            layout,
+            _ops: PhantomData,
+        }
+    }
+}
+
+impl<O: TargetFingerprintOps> KernelTargetExprFolder for TargetExprFingerprintFolder<O> {
+    type Output = O::Fingerprint;
+
+    fn var(&mut self, idx: u8) -> Self::Output {
+        O::nullary(3 + idx)
+    }
+
+    fn rat(&mut self, value: i8) -> Self::Output {
+        O::rat(self.layout.rat_disc(), value)
+    }
+
+    fn unary(&mut self, op: KernelTargetUnaryOp, child: Self::Output) -> Self::Output {
+        O::unary(self.layout.unary_disc(op), child)
+    }
+
+    fn binary(
+        &mut self,
+        op: KernelTargetBinaryOp,
+        left: Self::Output,
+        right: Self::Output,
+    ) -> Self::Output {
+        let disc = self.layout.binary_disc(op);
+        O::binary(disc, left, right, op.is_commutative())
+    }
+}
+
 pub(crate) fn target_fingerprint_for_ops<O: TargetFingerprintOps>(
     kind: TargetKind,
     layout: FrontierDiscLayout,
@@ -1377,56 +1412,7 @@ pub(crate) fn target_fingerprint_for_ops<O: TargetFingerprintOps>(
     let expr = kind
         .kernel_expr()
         .unwrap_or_else(|| panic!("GPU target {} missing kernel expression", kind.name()));
-    target_expr_fingerprint_for_ops::<O>(expr, layout)
-}
-
-fn target_expr_fingerprint_for_ops<O: TargetFingerprintOps>(
-    expr: &KernelTargetExpr,
-    layout: FrontierDiscLayout,
-) -> O::Fingerprint {
-    match expr {
-        KernelTargetExpr::Var(idx) => O::nullary(3 + *idx),
-        KernelTargetExpr::Rat(value) => O::rat(layout.rat_disc(), *value),
-        KernelTargetExpr::Exp(child) => O::unary(
-            layout.exp_disc(),
-            target_expr_fingerprint_for_ops::<O>(child, layout),
-        ),
-        KernelTargetExpr::Ln(child) => O::unary(
-            layout.ln_disc(),
-            target_expr_fingerprint_for_ops::<O>(child, layout),
-        ),
-        KernelTargetExpr::Recip(child) => O::unary(
-            layout.recip_disc(),
-            target_expr_fingerprint_for_ops::<O>(child, layout),
-        ),
-        KernelTargetExpr::Sub(left, right) => {
-            let disc = layout.sub_disc();
-            O::binary(
-                disc,
-                target_expr_fingerprint_for_ops::<O>(left, layout),
-                target_expr_fingerprint_for_ops::<O>(right, layout),
-                layout.is_commutative(disc),
-            )
-        }
-        KernelTargetExpr::Add(left, right) => {
-            let disc = layout.add_disc();
-            O::binary(
-                disc,
-                target_expr_fingerprint_for_ops::<O>(left, layout),
-                target_expr_fingerprint_for_ops::<O>(right, layout),
-                layout.is_commutative(disc),
-            )
-        }
-        KernelTargetExpr::Mul(left, right) => {
-            let disc = layout.mul_disc();
-            O::binary(
-                disc,
-                target_expr_fingerprint_for_ops::<O>(left, layout),
-                target_expr_fingerprint_for_ops::<O>(right, layout),
-                layout.is_commutative(disc),
-            )
-        }
-    }
+    expr.fold(&mut TargetExprFingerprintFolder::<O>::new(layout))
 }
 
 pub fn target_fingerprint(name: &str) -> Option<u128> {
@@ -2593,6 +2579,30 @@ mod hook_tests {
             tt_target_fingerprint("sub"),
             Some(binary_fp_with_commutativity(10, h_var1, h_var0, false)),
             "TT Sub disc 10 must not be treated as commutative"
+        );
+    }
+
+    #[test]
+    fn eml_target_fingerprint_uses_kernel_expr_ops() {
+        let h_var0 = nullary_fingerprint(3);
+        let h_var1 = nullary_fingerprint(4);
+        assert_eq!(
+            target_fingerprint("add"),
+            Some(binary_fp_with_commutativity(10, h_var0, h_var1, true))
+        );
+        assert_eq!(
+            target_fingerprint("div"),
+            Some(binary_fp_with_commutativity(
+                11,
+                h_var0,
+                unary_fp(8, h_var1),
+                true
+            ))
+        );
+        assert_ne!(
+            target_fingerprint("sub"),
+            Some(binary_fp_with_commutativity(9, h_var1, h_var0, false)),
+            "EML Sub disc 9 must not be treated as commutative"
         );
     }
 

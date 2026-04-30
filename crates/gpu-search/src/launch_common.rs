@@ -187,6 +187,30 @@ mod tests {
     }
 
     #[test]
+    fn generated_cuda_target_builders_cover_kernel_expr_ops() {
+        let path = std::path::Path::new(env!("GPU_SEARCH_GENERATED_INCLUDE_DIR"))
+            .join("generated_search_targets.cuh");
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        for expected in [
+            "return Basis::runtime::exp(s, var<Basis, 0>());",
+            "return Basis::runtime::ln(s, var<Basis, 0>());",
+            "return Basis::runtime::sub(s, zero<Basis>(), var<Basis, 0>());",
+            "return Basis::runtime::recip(s, var<Basis, 0>());",
+            "return Basis::runtime::sub(s, var<Basis, 0>(), var<Basis, 1>());",
+            "return Basis::runtime::add(s, var<Basis, 0>(), var<Basis, 1>());",
+            "return Basis::runtime::mul(s, var<Basis, 0>(), var<Basis, 1>());",
+            "return Basis::runtime::mul(s, var<Basis, 0>(), Basis::runtime::recip(s, var<Basis, 1>()));",
+            "return Basis::runtime::mul(s, var<Basis, 0>(), var<Basis, 0>());",
+        ] {
+            assert!(
+                src.contains(expected),
+                "generated target builder missing expression: {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn generated_kernel_manifest_covers_expected_aot_shapes() {
         use expr_dag::kernel_syntax::KernelBasis;
 
