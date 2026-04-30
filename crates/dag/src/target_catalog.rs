@@ -151,6 +151,38 @@ impl TargetKind {
         }
     }
 
+    pub const fn desc(self) -> &'static str {
+        match self {
+            Self::Exp => "exp(x)",
+            Self::Ln => "ln(x)",
+            Self::Neg => "-x",
+            Self::Recip => "1/x",
+            Self::Sub => "x - y",
+            Self::Add => "x + y",
+            Self::Mul => "x * y",
+            Self::Div => "x / y",
+            Self::Sqr => "x^2",
+            Self::Half => "x/2",
+            Self::Sqrt => "sqrt(x)",
+        }
+    }
+
+    pub const fn c_expr(self) -> &'static str {
+        match self {
+            Self::Exp => "exp(x)",
+            Self::Ln => "log(x)",
+            Self::Neg => "(-x)",
+            Self::Recip => "(1.0 / x)",
+            Self::Sub => "x - y",
+            Self::Add => "x + y",
+            Self::Mul => "x * y",
+            Self::Div => "x / y",
+            Self::Sqr => "(x * x)",
+            Self::Half => "(x / 2.0)",
+            Self::Sqrt => "sqrt(x)",
+        }
+    }
+
     pub fn kernel_expr(self) -> Option<&'static KernelTargetExpr> {
         match self {
             Self::Exp => Some(&TARGET_EXP_EXPR),
@@ -230,6 +262,9 @@ mod tests {
     #[test]
     fn catalog_has_unique_names_and_valid_vars() {
         for (idx, entry) in TARGET_CATALOG.iter().enumerate() {
+            assert!(!entry.name().is_empty(), "{entry:?}");
+            assert!(!entry.desc().is_empty(), "{}", entry.name());
+            assert!(!entry.c_expr().is_empty(), "{}", entry.name());
             assert!(entry.target_vars() > 0, "{}", entry.name());
             if entry.gpu_supported() {
                 let expr = entry.kernel_expr().unwrap_or_else(|| {

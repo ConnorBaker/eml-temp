@@ -63,42 +63,38 @@ fn rats(values: &[(i64, u64)]) -> Vec<TargetMatch> {
 
 fn target(
     kind: TargetKind,
-    desc: &'static str,
-    c_expr: &'static str,
     eval_points: Vec<Vec<(i64, u64)>>,
     targets: Vec<TargetMatch>,
 ) -> TargetDef {
     let target_vars = kind.target_vars();
     assert!(
         target_vars > 0,
-        "target '{desc}' must have at least one variable"
+        "target '{}' must have at least one variable",
+        kind.desc()
     );
     assert_eq!(
         eval_points.len(),
         targets.len(),
-        "target '{desc}' must provide one expected value per eval point"
+        "target '{}' must provide one expected value per eval point",
+        kind.desc()
     );
     assert!(
         eval_points.iter().all(|point| point.len() == target_vars),
-        "target '{desc}' eval-point arity must match target_vars={target_vars}"
+        "target '{}' eval-point arity must match target_vars={target_vars}",
+        kind.desc()
     );
     TargetDef {
-        desc,
-        c_expr,
+        desc: kind.desc(),
+        c_expr: kind.c_expr(),
         target_vars,
         eval_points,
         targets,
     }
 }
 
-fn kernel_target(
-    kind: TargetKind,
-    desc: &'static str,
-    c_expr: &'static str,
-    eval_points: Vec<Vec<(i64, u64)>>,
-) -> TargetDef {
+fn kernel_target(kind: TargetKind, eval_points: Vec<Vec<(i64, u64)>>) -> TargetDef {
     let targets = kernel_target_matches(kind, &eval_points);
-    target(kind, desc, c_expr, eval_points, targets)
+    target(kind, eval_points, targets)
 }
 
 fn kernel_target_matches(kind: TargetKind, eval_points: &[Vec<(i64, u64)>]) -> Vec<TargetMatch> {
@@ -132,72 +128,35 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
     match kind {
         TargetKind::Add => Ok(kernel_target(
             kind,
-            "x + y",
-            "x + y",
             points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
         )),
         TargetKind::Sub => Ok(kernel_target(
             kind,
-            "x - y",
-            "x - y",
             points2(&[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))]),
         )),
         TargetKind::Mul => Ok(kernel_target(
             kind,
-            "x * y",
-            "x * y",
             points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
         )),
         TargetKind::Div => Ok(kernel_target(
             kind,
-            "x / y",
-            "x / y",
             points2(&[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))]),
         )),
-        TargetKind::Neg => Ok(kernel_target(
-            kind,
-            "-x",
-            "(-x)",
-            points1(&[(2, 1), (3, 1), (5, 1)]),
-        )),
-        TargetKind::Recip => Ok(kernel_target(
-            kind,
-            "1/x",
-            "(1.0 / x)",
-            points1(&[(2, 1), (3, 1), (5, 1)]),
-        )),
-        TargetKind::Sqr => Ok(kernel_target(
-            kind,
-            "x^2",
-            "(x * x)",
-            points1(&[(2, 1), (3, 1), (5, 1)]),
-        )),
+        TargetKind::Neg => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
+        TargetKind::Recip => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
+        TargetKind::Sqr => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
         TargetKind::Half => Ok(target(
             kind,
-            "x/2",
-            "(x / 2.0)",
             points1(&[(4, 1), (6, 1), (10, 1)]),
             rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
         TargetKind::Sqrt => Ok(target(
             kind,
-            "sqrt(x)",
-            "sqrt(x)",
             points1(&[(4, 1), (9, 1), (25, 1)]),
             rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
-        TargetKind::Exp => Ok(kernel_target(
-            kind,
-            "exp(x)",
-            "exp(x)",
-            points1(&[(2, 1), (3, 1), (5, 1)]),
-        )),
-        TargetKind::Ln => Ok(kernel_target(
-            kind,
-            "ln(x)",
-            "log(x)",
-            points1(&[(2, 1), (3, 1), (5, 1)]),
-        )),
+        TargetKind::Exp => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
+        TargetKind::Ln => Ok(kernel_target(kind, points1(&[(2, 1), (3, 1), (5, 1)]))),
     }
 }
 
