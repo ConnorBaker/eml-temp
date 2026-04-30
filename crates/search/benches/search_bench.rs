@@ -427,7 +427,7 @@ fn evaluate_decode_match_dynamic(mut case: EnumerationDecodeMatchCase) -> bool {
         );
         let ok = match case.dynamic_targets[pi] {
             TargetMatch::Rat(p, q) => case.dag.is_rat(result, p, q),
-            TargetMatch::Dag(f) => result == f(case.dag.as_mut(), var_values),
+            TargetMatch::KernelExpr(expr) => result == expr.eval(case.dag.as_mut(), var_values),
         };
         if !ok {
             return false;
