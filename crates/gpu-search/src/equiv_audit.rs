@@ -39,14 +39,13 @@
 //!
 //! The `reduce` primitive the audit uses is validated by the
 //! negative- and positive-control tests at the bottom of this
-//! module: `reduce_groups_sub_exp_log_with_eml` confirms that
-//! `(Sub (Exp (Var 0)) (Log (Var 1)))` and `(EML (Var 0) (Var 1))`
-//! reduce to the same canonical form (so the audit would group
-//! them); `reduce_keeps_exp_and_log_apart` confirms
-//! `(Exp (Var 0))` and `(Log (Var 0))` reduce differently (so the
-//! audit would keep them apart). The audit wraps `reduce` with
-//! grouping logic that is itself exercised by the round-trip and
-//! size-limit unit tests.
+//! module and `tests/tt_egglog_rules.rs`: `eml_kernel_reducer_simplifies_small_expansions`
+//! confirms that the generated EML kernel oracle simplifies a small
+//! search-basis witness to `(Exp (Var0))`; `reduce_keeps_exp_and_log_apart`
+//! confirms `(Exp (Var0))` and `(Ln (Var0))` reduce differently (so the
+//! audit would keep them apart). The audit wraps `reduce_kernel` with
+//! grouping logic that is itself exercised by the round-trip and size-limit
+//! unit tests.
 //!
 //! ## Performance
 //!
@@ -56,15 +55,11 @@
 //! the near-OOM at K=11 last session, layers with more than ~10k
 //! forms are unsafe without an explicit opt-in.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
-
-use expr_dag::Eml;
-use expr_dag::cost::CostModel;
-#[cfg(test)]
-use expr_dag::egglog_runner::reduce;
-use expr_dag::egglog_runner::{assemble_preamble, reduce_kernel};
+use expr_dag::egglog_runner::reduce_kernel;
+use expr_dag::kernel_syntax::{KernelBasis, expand_basis_op, kernel_rat, kernel_var};
+use expr_dag::sexp::{Sexp, atom, list};
 use rayon::prelude::*;
+use std::collections::HashMap;
 
 use crate::launch_frontier::{FrontierIndex, FrontierLevel};
 pub use crate::witness::WitnessSyntax;
@@ -182,33 +177,6 @@ impl LayerAudit {
     }
 }
 
-/// Build the legacy EML/Herbie preamble.
-///
-/// This is still used by the older `expr-dag` reduce/generate path and by
-/// its positive/negative oracle tests. The GPU equiv-audit path uses
-/// [`build_eml_kernel_preamble`] instead, because the generated kernel
-/// rules use `Rat BigRat`, `Var0`, and `Ln`, not the legacy `One`,
-/// `(Var i64)`, `Log`, and `EML` vocabulary.
-pub fn build_eml_preamble() -> Result<String, String> {
-    let ws = workspace_root()?;
-    let eml = Eml;
-    let cost_model = CostModel::uniform();
-    let rule_files: Vec<String> = [
-        "bases/reduce_common.egg",
-        "bases/reduce_herbie_safe.egg",
-        "bases/eml/rules.egg",
-    ]
-    .iter()
-    .map(|s| ws.join(s).to_string_lossy().into_owned())
-    .collect();
-    for path in &rule_files {
-        if !std::path::Path::new(path).exists() {
-            return Err(format!("rule file not found: {path}"));
-        }
-    }
-    Ok(assemble_preamble(&eml, &cost_model, &rule_files))
-}
-
 /// Build the generated kernel-rule preamble for EML.
 ///
 /// `bases/eml/kernel_rules.egg` is generated from `EmlTheory` through the
@@ -216,12 +184,7 @@ pub fn build_eml_preamble() -> Result<String, String> {
 /// EML is a search-basis operator, while the kernel canonical form is
 /// `Sub(Exp(left), Ln(right))`.
 pub fn build_eml_kernel_preamble() -> Result<String, String> {
-    let ws = workspace_root()?;
-    let path = ws.join("bases/eml/kernel_rules.egg");
-    if !path.exists() {
-        return Err(format!("rule file not found: {}", path.display()));
-    }
-    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    build_kernel_preamble(KernelBasis::Eml)
 }
 
 /// Build the generated kernel-rule preamble for TT.
@@ -232,20 +195,12 @@ pub fn build_eml_kernel_preamble() -> Result<String, String> {
 /// datatype uses `One` / `Var i64` / `Log` rather than the kernel vocabulary
 /// (`Rat BigRat` / `Var0` / `Ln`).
 pub fn build_tt_preamble() -> Result<String, String> {
-    let ws = workspace_root()?;
-    let path = ws.join("bases/tt/rules.egg");
-    if !path.exists() {
-        return Err(format!("rule file not found: {}", path.display()));
-    }
-    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    build_kernel_preamble(KernelBasis::Tt)
 }
 
-fn workspace_root() -> Result<PathBuf, String> {
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    here.parent()
-        .and_then(|p| p.parent())
-        .map(PathBuf::from)
-        .ok_or_else(|| "CARGO_MANIFEST_DIR has no grandparent".to_string())
+fn build_kernel_preamble(basis: KernelBasis) -> Result<String, String> {
+    let path = basis.kernel_rule_path()?;
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Convert a witness bytecode to an egglog-ready S-expression.
@@ -263,20 +218,18 @@ pub fn tt_witness_to_sexp(w: &[u8]) -> String {
     witness_to_sexp_for_syntax(w, WitnessSyntax::Tt)
 }
 
-fn kernel_rat_literal(n: i64, d: i64) -> String {
-    format!("(Rat (bigrat (bigint {n}) (bigint {d})))")
+fn invalid_kernel_expr() -> Sexp {
+    list([atom("?")])
 }
 
-fn eml_leaf_to_kernel_sexp(leaf: u8) -> String {
-    kernel_leaf_to_sexp(WitnessSyntax::Eml, leaf)
-}
-
-fn kernel_leaf_to_sexp(syntax: WitnessSyntax, leaf: u8) -> String {
+fn kernel_leaf_to_expr(basis: KernelBasis, syntax: WitnessSyntax, leaf: u8) -> Sexp {
     match syntax.decode_leaf(leaf) {
-        Some(WitnessLeaf::One) => kernel_rat_literal(1, 1),
-        Some(WitnessLeaf::Var(idx)) => format!("(Var{idx})"),
-        Some(WitnessLeaf::NegInf) => "(NegInf)".to_string(),
-        None => "(?)".to_string(),
+        Some(WitnessLeaf::One) => kernel_rat(1, 1),
+        Some(WitnessLeaf::Var(idx)) => {
+            kernel_var(idx as usize, basis).unwrap_or_else(|_| invalid_kernel_expr())
+        }
+        Some(WitnessLeaf::NegInf) => list([atom("NegInf")]),
+        None => invalid_kernel_expr(),
     }
 }
 
@@ -288,21 +241,7 @@ fn kernel_leaf_to_sexp(syntax: WitnessSyntax, leaf: u8) -> String {
 /// `eml(x,y) = exp(x) - ln(y)`, so the audit expands each witness into
 /// `(Sub (Exp x) (Ln y))` before saturation.
 pub fn eml_witness_to_kernel_sexp(w: &[u8]) -> String {
-    let mut stack: Vec<String> = Vec::with_capacity(16);
-    for &op in w {
-        if op == OP_BASIS_WITNESS {
-            if stack.len() < WitnessSyntax::Eml.arity() {
-                stack.push("(?)".to_string());
-                continue;
-            }
-            let right = stack.pop().unwrap();
-            let left = stack.pop().unwrap();
-            stack.push(format!("(Sub (Exp {left}) (Ln {right}))"));
-        } else {
-            stack.push(eml_leaf_to_kernel_sexp(op));
-        }
-    }
-    stack.pop().unwrap_or_else(|| "(?)".to_string())
+    witness_to_kernel_sexp_for_basis(w, KernelBasis::Eml, WitnessSyntax::Eml)
 }
 
 /// Convert a TT witness bytecode into the generated kernel egglog
@@ -313,27 +252,25 @@ pub fn eml_witness_to_kernel_sexp(w: &[u8]) -> String {
 /// `T(a,b,c) = exp(a) * ln(c) * recip(ln(a)) * recip(exp(b))`, so the
 /// audit expands each witness into that algebra before saturation.
 pub fn tt_witness_to_kernel_sexp(w: &[u8]) -> String {
-    let mut stack: Vec<String> = Vec::with_capacity(16);
+    witness_to_kernel_sexp_for_basis(w, KernelBasis::Tt, WitnessSyntax::Tt)
+}
+
+fn witness_to_kernel_sexp_for_basis(w: &[u8], basis: KernelBasis, syntax: WitnessSyntax) -> String {
+    let mut stack: Vec<Sexp> = Vec::with_capacity(16);
     for &op in w {
         if op == OP_BASIS_WITNESS {
-            if stack.len() < WitnessSyntax::Tt.arity() {
-                stack.push("(?)".to_string());
+            let arity = syntax.arity();
+            if stack.len() < arity {
+                stack.push(invalid_kernel_expr());
                 continue;
             }
-            let c = stack.pop().unwrap();
-            let b = stack.pop().unwrap();
-            let a = stack.pop().unwrap();
-            let out = format!(
-                "(Mul (Mul (Exp {a}) (Recip (Exp {b}))) \
-                 (Mul (Ln {c}) (Recip (Ln {a_clone}))))",
-                a_clone = a.clone()
-            );
-            stack.push(out);
+            let children = stack.split_off(stack.len() - arity);
+            stack.push(expand_basis_op(basis, &children).unwrap_or_else(|_| invalid_kernel_expr()));
         } else {
-            stack.push(kernel_leaf_to_sexp(WitnessSyntax::Tt, op));
+            stack.push(kernel_leaf_to_expr(basis, syntax, op));
         }
     }
-    stack.pop().unwrap_or_else(|| "(?)".to_string())
+    stack.pop().unwrap_or_else(invalid_kernel_expr).to_string()
 }
 
 pub fn witness_to_sexp_for_syntax(w: &[u8], syntax: WitnessSyntax) -> String {
@@ -785,44 +722,14 @@ mod tests {
         assert!(!sexp.contains("(Var 0)"));
     }
 
-    /// Verify the `reduce` primitive the audit relies on DOES
-    /// collapse a known equivalence. Two forms equal under egglog's
-    /// theory (via the existing `sub_exp_log_to_eml` test in
-    /// `egglog_runner::tests`) must reduce to the same canonical
-    /// s-expr — the audit's grouping step just buckets by that
-    /// string, so if `reduce` fails to merge, the audit can't.
-    ///
-    /// Without this test, "0 missed merges at K≤9" is
-    /// indistinguishable from a broken oracle that always reports
-    /// 0 merges.
-    #[test]
-    #[ignore = "egglog reduce takes ~seconds per candidate"]
-    fn reduce_groups_sub_exp_log_with_eml() {
-        let preamble = build_eml_preamble().expect("preamble");
-
-        // Both of these reduce to (EML (Var 0) (Var 1)) under the
-        // Sub(Exp, Log) → EML lowering in bases/eml/rules.egg.
-        let sexp_a = "(Sub (Exp (Var 0)) (Log (Var 1)))";
-        let sexp_b = "(EML (Var 0) (Var 1))";
-
-        let r_a = reduce(&preamble, sexp_a).expect("reduce a");
-        let r_b = reduce(&preamble, sexp_b).expect("reduce b");
-
-        assert_eq!(
-            r_a, r_b,
-            "audit oracle broken: {sexp_a} and {sexp_b} should reduce \
-             identically, got {r_a} vs {r_b}"
-        );
-    }
-
     /// Fingerprint collision cross-check at K=3.
     ///
     /// Builds R_3 by direct CPU enumeration of the 12 K=3 trees,
     /// groups them by FNV-1a fingerprint (the frontier's hash), and
     /// verifies that within every fingerprint-group, every member
-    /// reduces through egglog to the same canonical s-expr. If any
-    /// group contains trees with distinct canonicals, FNV-1a has
-    /// collided on real EML data.
+    /// reduces through the generated kernel-rule oracle to the same
+    /// canonical s-expr. If any group contains trees with distinct
+    /// canonicals, FNV-1a has collided on real EML data.
     ///
     /// This is the principled way to verify the frontier's hash is
     /// injective at small K. At K≥9 the 2⁻⁶⁴ collision probability
@@ -885,12 +792,12 @@ mod tests {
             h
         }
 
-        let preamble = build_eml_preamble().expect("preamble");
+        let preamble = build_eml_kernel_preamble().expect("preamble");
         let mut fp_to_canonicals: HashMap<u64, Vec<(Vec<u8>, String)>> = HashMap::new();
         for w in &witnesses {
             let fp = fnv1a(w);
-            let sexp = witness_to_sexp(w);
-            let canonical = reduce(&preamble, &sexp).expect("reduce");
+            let sexp = eml_witness_to_kernel_sexp(w);
+            let canonical = reduce_kernel(&preamble, &sexp, true).expect("reduce");
             fp_to_canonicals
                 .entry(fp)
                 .or_default()
@@ -910,19 +817,19 @@ mod tests {
         }
     }
 
-    /// Positive control: verify `reduce` does NOT falsely merge
-    /// genuinely distinct forms (which would let the audit report
-    /// spurious missed merges).
+    /// Generated-kernel positive control: verify `reduce_kernel` does NOT
+    /// falsely merge genuinely distinct forms (which would let the audit
+    /// report spurious missed merges).
     #[test]
     #[ignore = "egglog reduce takes ~seconds per candidate"]
     fn reduce_keeps_exp_and_log_apart() {
-        let preamble = build_eml_preamble().expect("preamble");
+        let preamble = build_eml_kernel_preamble().expect("preamble");
 
-        let sexp_exp = "(Exp (Var 0))";
-        let sexp_log = "(Log (Var 0))";
+        let sexp_exp = "(Exp (Var0))";
+        let sexp_log = "(Ln (Var0))";
 
-        let r_exp = reduce(&preamble, sexp_exp).expect("reduce exp");
-        let r_log = reduce(&preamble, sexp_log).expect("reduce log");
+        let r_exp = reduce_kernel(&preamble, sexp_exp, true).expect("reduce exp");
+        let r_log = reduce_kernel(&preamble, sexp_log, true).expect("reduce log");
 
         assert_ne!(
             r_exp, r_log,

@@ -31,8 +31,8 @@ struct TtSearchBasis : search_basis::StandardOps<TtSearchBasis> {
         ONE, VAR0, VAR1, VAR2, NEGINF, ZERO, POSINF, NUM_LEAVES_,
     };
 
-    // StandardTargets is generated from the same build.rs manifest that
-    // emits the Rust target-name mapping.
+    // StandardTargets is generated from expr_dag::target_catalog, the
+    // same manifest that emits the Rust target-name mapping.
     using Targets = search_basis::StandardTargets<TtSearchBasis>;
 
     [[nodiscard]] __forceinline__ __device__

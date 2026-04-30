@@ -4,16 +4,16 @@ use crate::basis::SearchBasis;
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
     FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_STACK_LEAVES, MinimalLeaves,
-    evaluate_tree_specialized, evaluate_tree_tt_specialized, format_tree_sexp_nary,
-    fuss_catalan_table, increment_leaf_code, leaf_code_to_fixed, pow_u64_const,
+    evaluate_tree_specialized, evaluate_tree_tt_specialized, fill_leaf_values_for_policy,
+    format_tree_sexp_nary, fuss_catalan_table, increment_leaf_code, leaf_code_to_fixed,
+    num_leaf_types, pow_u64_const,
 };
+use crate::kernel_rules::{ReductionCacheMeta, ReductionMode, build_reduction_preamble};
 use crate::targets::{self, TargetMatch};
 use expr_dag::cost::CostModel;
-use expr_dag::egglog_runner;
-use expr_dag::{Base, Eml, LeafPolicy, NodeId, SearchDag, Tt};
+use expr_dag::{Base, Eml, LeafPolicy, NodeId, SearchDag, Tt, target_catalog};
 use rayon::prelude::*;
 use std::fs;
-use std::io::Write;
 use std::marker::PhantomData;
 use std::time::Instant;
 
@@ -96,10 +96,7 @@ impl LeafMap for DynamicLeafMap {
 
     #[inline]
     fn num_types(self) -> u64 {
-        match self.policy {
-            LeafPolicy::Minimal => (self.target_vars + 2) as u64,
-            LeafPolicy::FullExtendedReal => (self.target_vars + 4) as u64,
-        }
+        num_leaf_types(self.policy, self.target_vars)
     }
 
     #[inline]
@@ -110,41 +107,14 @@ impl LeafMap for DynamicLeafMap {
         var_values: &mut [NodeId; MAX_STACK_LEAVES],
         leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
     ) -> usize {
-        debug_assert_eq!(eval_point.len(), self.target_vars);
-        for idx in 0..self.target_vars {
-            let (num, den) = eval_point[idx];
-            var_values[idx] = dag.rat(num, den);
-        }
-        match self.policy {
-            LeafPolicy::Minimal => {
-                assert!(
-                    self.target_vars + 2 <= MAX_STACK_LEAVES,
-                    "minimal leaf map supports at most {} target variables",
-                    MAX_STACK_LEAVES - 2
-                );
-                leaf_values[0] = dag.rat(1, 1);
-                for idx in 0..self.target_vars {
-                    leaf_values[idx + 1] = var_values[idx];
-                }
-                leaf_values[self.target_vars + 1] = dag.neginf();
-                self.target_vars + 2
-            }
-            LeafPolicy::FullExtendedReal => {
-                assert!(
-                    self.target_vars + 4 <= MAX_STACK_LEAVES,
-                    "full leaf map supports at most {} target variables",
-                    MAX_STACK_LEAVES - 4
-                );
-                leaf_values[0] = dag.neginf();
-                leaf_values[1] = dag.rat(0, 1);
-                leaf_values[2] = dag.rat(1, 1);
-                leaf_values[3] = dag.posinf();
-                for idx in 0..self.target_vars {
-                    leaf_values[idx + 4] = var_values[idx];
-                }
-                self.target_vars + 4
-            }
-        }
+        fill_leaf_values_for_policy(
+            self.policy,
+            self.target_vars,
+            dag,
+            eval_point,
+            var_values,
+            leaf_values,
+        )
     }
 }
 
@@ -686,8 +656,6 @@ fn search_at_k(
     }
 }
 
-// reduce and assemble_preamble are in expr_dag::egglog_runner
-
 /// The `search` subcommand.
 pub fn cmd_search(
     base: &dyn Base,
@@ -795,6 +763,7 @@ struct CachedEntry {
     k: u32,
     sexp: String,
     reduction: String,
+    meta: Option<ReductionCacheMeta>,
 }
 
 /// Load existing reductions.csv if it exists.
@@ -804,23 +773,86 @@ fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
         Ok(c) => c,
         Err(_) => return cache,
     };
-    for line in content.lines().skip(1) {
-        let cols: Vec<&str> = line.splitn(4, ',').collect();
-        if cols.len() == 4 {
-            cache.insert(
-                cols[0].to_string(),
-                CachedEntry {
-                    k: cols[1].parse().unwrap_or(0),
-                    sexp: cols[2].to_string(),
-                    reduction: cols[3].to_string(),
-                },
-            );
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(content.as_bytes());
+    let header_has_meta = reader
+        .headers()
+        .is_ok_and(|headers| headers.iter().any(|header| header == "mode"));
+
+    for record in reader.records() {
+        match record {
+            Ok(record) => {
+                if let Some((name, entry)) = cache_entry_from_record(&record, header_has_meta) {
+                    cache.insert(name, entry);
+                }
+            }
+            Err(e) => eprintln!("Skipping malformed cache row in {path}: {e}"),
         }
     }
     cache
 }
 
-// assemble_preamble is in expr_dag::egglog_runner
+fn cache_entry_from_record(
+    record: &csv::StringRecord,
+    header_has_meta: bool,
+) -> Option<(String, CachedEntry)> {
+    let len = record.len();
+    if len < 4 {
+        return None;
+    }
+
+    let name = record.get(0)?.to_string();
+    let k = record.get(1)?.parse().unwrap_or(0);
+    let sexp = record.get(2)?.to_string();
+    let has_meta = header_has_meta && len >= 7;
+    let reduction_end = if has_meta { len - 3 } else { len };
+    let reduction = record
+        .iter()
+        .skip(3)
+        .take(reduction_end.saturating_sub(3))
+        .collect::<Vec<_>>()
+        .join(",");
+    let meta = has_meta.then(|| ReductionCacheMeta {
+        mode: record.get(len - 3).unwrap_or("").to_string(),
+        basis: record.get(len - 2).unwrap_or("").to_string(),
+        rule_hash: record.get(len - 1).unwrap_or("").to_string(),
+    });
+
+    Some((
+        name,
+        CachedEntry {
+            k,
+            sexp,
+            reduction,
+            meta,
+        },
+    ))
+}
+
+fn write_cache_entry(
+    out: &mut csv::Writer<fs::File>,
+    name: &str,
+    entry: &CachedEntry,
+    default_basis: &str,
+) -> csv::Result<()> {
+    let (mode, basis, rule_hash) = entry
+        .meta
+        .as_ref()
+        .map(|m| (m.mode.as_str(), m.basis.as_str(), m.rule_hash.as_str()))
+        .unwrap_or(("legacy-unversioned", default_basis, ""));
+    let k = entry.k.to_string();
+    out.write_record([
+        name,
+        k.as_str(),
+        &entry.sexp,
+        &entry.reduction,
+        mode,
+        basis,
+        rule_hash,
+    ])
+}
 
 /// The `generate` subcommand: search + reduce + emit files.
 /// Reads existing reductions.csv and skips targets that are already cached.
@@ -842,16 +874,37 @@ pub fn cmd_generate(
         );
         std::process::exit(1);
     }
-    let preamble = egglog_runner::assemble_preamble(base, cost_model, rule_files);
-
-    let all_targets = [
-        "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr", "half", "sqrt",
-    ];
-    let target_names: Vec<&str> = if target_list == "all" {
-        all_targets.to_vec()
+    let (preamble, reduction_mode) = build_reduction_preamble(base, cost_model, rule_files)
+        .unwrap_or_else(|e| {
+            eprintln!("reduction preamble: {e}");
+            std::process::exit(1);
+        });
+    if matches!(reduction_mode, ReductionMode::Kernel(_)) {
+        eprintln!(
+            "Using generated {} kernel-rule oracle for reductions",
+            base.name()
+        );
     } else {
-        target_list.split(',').collect()
+        eprintln!("Using explicit custom/legacy egglog rule files for reductions");
+    }
+    let cache_meta = reduction_mode.cache_meta(base.name(), &preamble);
+
+    let target_names: Vec<&str> = if target_list == "all" {
+        target_catalog::names().collect()
+    } else {
+        target_list
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect()
     };
+    if target_names.is_empty() {
+        eprintln!(
+            "No targets requested; pass a comma-separated list or 'all'. Available: {}",
+            target_catalog::names_csv()
+        );
+        std::process::exit(1);
+    }
 
     let mut cache = load_cache(reductions_path);
     let max_internal = max_k.saturating_sub(1) as usize / base.arity();
@@ -874,9 +927,18 @@ pub fn cmd_generate(
         .unwrap_or_else(|e| eprintln!("Error writing {header_path}: {e}"));
 
     for name in &target_names {
-        if cache.contains_key(*name) {
-            eprintln!("=== {name}: cached (K={}) ===", cache[*name].k);
-            continue;
+        if let Some(entry) = cache.get(*name) {
+            let compatible = reduction_mode.cache_entry_compatible(
+                entry.meta.as_ref(),
+                &cache_meta,
+                &entry.reduction,
+            );
+            let cached_k = entry.k;
+            if compatible {
+                eprintln!("=== {name}: cached (K={cached_k}) ===");
+                continue;
+            }
+            eprintln!("=== {name}: cached reduction metadata is incompatible; recomputing ===");
         }
 
         let target = match targets::get_target(name) {
@@ -888,10 +950,12 @@ pub fn cmd_generate(
         };
 
         #[cfg(feature = "gpu")]
-        if use_gpu && !gpu_search::gpu_search_rewrite_supports_target(name) {
+        if use_gpu && !gpu_search::gpu_search_rewrite_supports_target_for_base(base.name(), name) {
             eprintln!(
-                "  {name}: GPU rewrite kernel does not support this target yet; \
-                 supported targets are {}; skipping",
+                "  {name}: GPU rewrite kernel does not support target_vars={} for base '{}'; \
+                 supported target names are {}; skipping",
+                target.target_vars,
+                base.name(),
                 gpu_search::gpu_search_rewrite_supported_targets().join(", ")
             );
             continue;
@@ -945,12 +1009,20 @@ pub fn cmd_generate(
         let (sexp, k) = &hits[0];
         eprintln!("  {name}: K={k}");
 
-        // Reduce via egglog
-        let reduction = match egglog_runner::reduce(&preamble, sexp) {
-            Ok(r) => r,
+        // Reduce via egglog. The default path expands search-basis trees into
+        // the generated kernel vocabulary first; explicit --rules preserves the
+        // older caller-selected vocabulary.
+        let reduction = match reduction_mode.input_sexp(sexp) {
+            Ok(reduction_input) => match reduction_mode.reduce(&preamble, &reduction_input) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("  {name}: reduction failed: {e}");
+                    format!("/* reduction failed: {e} */")
+                }
+            },
             Err(e) => {
-                eprintln!("  {name}: reduction failed: {e}");
-                format!("/* reduction failed: {e} */")
+                eprintln!("  {name}: reduction input conversion failed: {e}");
+                format!("/* conversion failed: {e} */")
             }
         };
         eprintln!("  {name}: reduced to {reduction}");
@@ -961,39 +1033,42 @@ pub fn cmd_generate(
                 k: *k,
                 sexp: sexp.clone(),
                 reduction,
+                meta: Some(cache_meta.clone()),
             },
         );
     }
 
     // Write reductions.csv (all cached entries, preserving those not in current target list)
-    let mut reductions_file = fs::File::create(reductions_path).unwrap_or_else(|e| {
+    let reductions_file = fs::File::create(reductions_path).unwrap_or_else(|e| {
         eprintln!("Error creating {reductions_path}: {e}");
         std::process::exit(1);
     });
-    writeln!(reductions_file, "target,k,sexp,reduction").unwrap();
+    let mut reductions_file = csv::WriterBuilder::new().from_writer(reductions_file);
+    reductions_file
+        .write_record([
+            "target",
+            "k",
+            "sexp",
+            "reduction",
+            "mode",
+            "basis",
+            "rule_hash",
+        ])
+        .unwrap();
     // Write current targets first (in order), then any extras from cache
     let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in &target_names {
         if let Some(entry) = cache.get(*name) {
-            writeln!(
-                reductions_file,
-                "{name},{},{},{}",
-                entry.k, entry.sexp, entry.reduction
-            )
-            .unwrap();
+            write_cache_entry(&mut reductions_file, name, entry, base.name()).unwrap();
             written.insert(name.to_string());
         }
     }
     for (name, entry) in &cache {
         if !written.contains(name) {
-            writeln!(
-                reductions_file,
-                "{name},{},{},{}",
-                entry.k, entry.sexp, entry.reduction
-            )
-            .unwrap();
+            write_cache_entry(&mut reductions_file, name, entry, base.name()).unwrap();
         }
     }
+    reductions_file.flush().unwrap();
 
     // Write bench_c files for all cached entries
     let bn = base.name();
@@ -1040,4 +1115,103 @@ pub fn cmd_generate(
     }
 
     eprintln!("Wrote {reductions_path} and bench_c files");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "tree-search-{name}-{}-{}.csv",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn load_cache_reads_legacy_and_versioned_rows() {
+        let path = temp_path("reductions-cache");
+        fs::write(
+            &path,
+            "target,k,sexp,reduction,mode,basis,rule_hash\n\
+             exp,3,(EML (Var 0) (One)),(Exp (Var0)),kernel-approx,eml,abc123\n\
+             recip,5,(EML (One) (Var 0)),/* reduction failed: bad, comma */,kernel-approx,eml,def456\n\
+             ln,7,(EML (One) (Var 0)),(Ln (Var0))\n",
+        )
+        .unwrap();
+
+        let cache = load_cache(&path);
+        fs::remove_file(&path).ok();
+
+        let exp = cache.get("exp").unwrap();
+        assert_eq!(exp.k, 3);
+        assert_eq!(
+            exp.meta,
+            Some(ReductionCacheMeta {
+                mode: "kernel-approx".to_string(),
+                basis: "eml".to_string(),
+                rule_hash: "abc123".to_string(),
+            })
+        );
+        assert!(cache.get("ln").unwrap().meta.is_none());
+        assert_eq!(
+            cache.get("recip").unwrap().reduction,
+            "/* reduction failed: bad, comma */"
+        );
+        assert_eq!(
+            cache.get("recip").unwrap().meta,
+            Some(ReductionCacheMeta {
+                mode: "kernel-approx".to_string(),
+                basis: "eml".to_string(),
+                rule_hash: "def456".to_string(),
+            })
+        );
+    }
+
+    #[test]
+    fn write_cache_entry_quotes_comma_containing_reductions() {
+        let path = temp_path("reductions-cache-write");
+        {
+            let file = fs::File::create(&path).unwrap();
+            let mut writer = csv::WriterBuilder::new().from_writer(file);
+            writer
+                .write_record([
+                    "target",
+                    "k",
+                    "sexp",
+                    "reduction",
+                    "mode",
+                    "basis",
+                    "rule_hash",
+                ])
+                .unwrap();
+            write_cache_entry(
+                &mut writer,
+                "exp",
+                &CachedEntry {
+                    k: 3,
+                    sexp: "(EML (Var 0) (One))".to_string(),
+                    reduction: "/* reduction failed: bad, comma */".to_string(),
+                    meta: Some(ReductionCacheMeta {
+                        mode: "kernel-approx".to_string(),
+                        basis: "eml".to_string(),
+                        rule_hash: "abc123".to_string(),
+                    }),
+                },
+                "eml",
+            )
+            .unwrap();
+            writer.flush().unwrap();
+        }
+
+        let cache = load_cache(&path);
+        fs::remove_file(&path).ok();
+
+        let exp = cache.get("exp").unwrap();
+        assert_eq!(exp.reduction, "/* reduction failed: bad, comma */");
+        assert_eq!(exp.meta.as_ref().unwrap().rule_hash, "abc123");
+    }
 }

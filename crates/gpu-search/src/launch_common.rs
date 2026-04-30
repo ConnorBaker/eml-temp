@@ -14,6 +14,13 @@ pub(crate) use kernel_config::{
     SEARCH_TARGET_NAMES, SEARCH_TARGET_VARS,
 };
 
+use crate::module_image::{KernelModuleSpec, rewrite_module_for_base};
+
+pub(crate) struct KernelLaunchSpec {
+    pub module_spec: &'static KernelModuleSpec,
+    pub kernel_name: &'static str,
+}
+
 pub(crate) fn search_target_name_to_id(name: &str) -> Option<u32> {
     SEARCH_TARGET_NAMES
         .iter()
@@ -47,6 +54,38 @@ pub(crate) fn supported_kernel_target_vars(
         .filter(|spec| spec.workload == workload && spec.base_name == base_name)
         .map(|spec| spec.target_vars)
         .collect()
+}
+
+pub(crate) fn kernel_for(
+    workload: KernelWorkload,
+    mode: &str,
+    base_name: &str,
+    target_vars: usize,
+) -> Result<KernelLaunchSpec, String> {
+    if let Some(spec) = kernel_specialization(workload, base_name, target_vars) {
+        let module_spec = rewrite_module_for_base(workload, base_name).ok_or_else(|| {
+            format!("{mode} manifest names base '{base_name}', but no module image is mapped")
+        })?;
+        return Ok(KernelLaunchSpec {
+            module_spec,
+            kernel_name: spec.kernel_name,
+        });
+    }
+
+    let supported_for_base: Vec<_> = supported_kernel_target_vars(workload, base_name)
+        .into_iter()
+        .map(|vars| vars.to_string())
+        .collect();
+    if supported_for_base.is_empty() {
+        return Err(format!(
+            "{mode} has no kernel image for base '{base_name}'. Supported GPU bases: eml, tt."
+        ));
+    }
+
+    Err(format!(
+        "{mode} for base '{base_name}' supports target_vars={}; got {target_vars}",
+        supported_for_base.join(", ")
+    ))
 }
 
 pub(crate) fn k_to_internal_and_leaves(k: u32, arity: usize) -> Result<(usize, u32), String> {
@@ -137,17 +176,27 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             actual, expected,
-            "generated CUDA StandardTargets order must match SEARCH_TARGETS"
+            "generated CUDA StandardTargets order must match the generated Rust manifest"
         );
     }
 
     #[test]
     fn generated_kernel_manifest_covers_expected_aot_shapes() {
-        assert!(kernel_specialization(KernelWorkload::Search, "eml", 1).is_some());
-        assert!(kernel_specialization(KernelWorkload::Search, "eml", 2).is_some());
-        assert!(kernel_specialization(KernelWorkload::Search, "tt", 1).is_some());
-        assert!(kernel_specialization(KernelWorkload::Search, "tt", 2).is_some());
-        assert!(kernel_specialization(KernelWorkload::Search, "tt", 3).is_none());
-        assert!(kernel_specialization(KernelWorkload::Pilot, "tt", 3).is_some());
+        use expr_dag::kernel_syntax::KernelBasis;
+
+        for basis in KernelBasis::ALL {
+            assert_eq!(
+                supported_kernel_target_vars(KernelWorkload::Search, basis.as_str()).as_slice(),
+                basis.search_kernel_target_vars(),
+                "{} search target-var manifest drifted",
+                basis.as_str()
+            );
+            assert_eq!(
+                supported_kernel_target_vars(KernelWorkload::Pilot, basis.as_str()).as_slice(),
+                basis.pilot_kernel_target_vars(),
+                "{} pilot target-var manifest drifted",
+                basis.as_str()
+            );
+        }
     }
 }

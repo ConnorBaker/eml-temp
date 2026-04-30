@@ -214,9 +214,9 @@ pub use equiv_audit::{
     AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, DEFAULT_AUDIT_THREADS, EquivalenceClass, FullAudit,
     LayerAudit, audit_all_layers, audit_all_layers_tt, audit_layer, audit_layer_tt,
     audit_layer_with, audit_layer_with_faithful, audit_layer_with_tt, audit_layer_with_tt_faithful,
-    build_eml_kernel_preamble, build_eml_preamble, build_tt_preamble, eml_witness_to_kernel_sexp,
-    sexp_to_witness, sexp_to_witness_for_syntax, tt_sexp_to_witness, tt_witness_to_kernel_sexp,
-    tt_witness_to_sexp, witness_to_sexp, witness_to_sexp_for_syntax,
+    build_eml_kernel_preamble, build_tt_preamble, eml_witness_to_kernel_sexp, sexp_to_witness,
+    sexp_to_witness_for_syntax, tt_sexp_to_witness, tt_witness_to_kernel_sexp, tt_witness_to_sexp,
+    witness_to_sexp, witness_to_sexp_for_syntax,
 };
 pub use expr_dag::{Base, ExprDag, Leaf, LeafKind, LeafPolicy, NodeId};
 pub use launch_frontier::{
@@ -243,8 +243,6 @@ pub mod fingerprint {
 pub use launch_pilot::{PilotResult, RawPilotResult, gpu_pilot_at_k, gpu_pilot_raw};
 
 /// Run GPU search using structural term rewriting (zero false positives).
-///
-/// Supports targets: exp, ln, neg, recip, sub, add, mul, div, sqr.
 pub fn gpu_search_rewrite_at_k(
     k: u32,
     base: &dyn Base,
@@ -257,7 +255,7 @@ pub fn gpu_search_rewrite_at_k(
 
 pub use launch_rewrite::{
     gpu_search_rewrite_supported_targets, gpu_search_rewrite_supports_target,
-    gpu_search_rewrite_target_vars,
+    gpu_search_rewrite_supports_target_for_base, gpu_search_rewrite_target_vars,
 };
 pub use witness::{WitnessAlphabet, WitnessLeaf, WitnessSyntax};
 

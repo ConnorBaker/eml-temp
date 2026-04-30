@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use cudarc::driver::CudaContext;
+use cudarc::driver::{CudaContext, LaunchConfig, PushKernelArg};
+use cudarc::nvrtc::Ptx;
 
 pub enum GpuState {
     Absent,
@@ -22,6 +23,14 @@ pub fn workspace_root() -> PathBuf {
         .parent()
         .unwrap()
         .to_path_buf()
+}
+
+pub fn test_driver_dir(name: &str) -> PathBuf {
+    let candidate = crate_dir().join("tests").join(name);
+    if candidate.exists() {
+        return candidate;
+    }
+    workspace_root().join("crates/gpu-search/tests").join(name)
 }
 
 fn generated_include_dir() -> &'static Path {
@@ -119,4 +128,63 @@ pub fn compile_cuda_ptx(driver_path: &Path, stem: &str) -> PathBuf {
     }
 
     ptx_path
+}
+
+pub fn run_single_u32_ptx_kernel(
+    stem: &str,
+    driver_dir_name: &str,
+    kernel_name: &str,
+    check_count: usize,
+) -> Option<Vec<u32>> {
+    if !nvcc_available() {
+        eprintln!(
+            "{stem}: nvcc not in PATH, skipping. Run under `nix develop .#cuda` to exercise it."
+        );
+        return None;
+    }
+    match probe_gpu() {
+        GpuState::Absent => {
+            eprintln!("{stem}: no GPU detected, skipping runtime launch.");
+            return None;
+        }
+        GpuState::BrokenWith(e) => {
+            panic!("{stem}: GPU present but CUDA context failed: {e}");
+        }
+        GpuState::Working => {}
+    }
+
+    let driver_path = test_driver_dir(driver_dir_name).join("driver.cu");
+    assert!(
+        driver_path.exists(),
+        "driver.cu missing at {}",
+        driver_path.display()
+    );
+
+    let ptx_path = compile_cuda_ptx(&driver_path, stem);
+    let ctx = CudaContext::new(0).expect("CUDA context");
+    let stream = ctx.default_stream();
+    let module = ctx
+        .load_module(Ptx::from_file(&ptx_path))
+        .unwrap_or_else(|e| panic!("load {stem} PTX: {e}"));
+    let func = module
+        .load_function(kernel_name)
+        .unwrap_or_else(|e| panic!("load {kernel_name}: {e}"));
+    let mut out = stream
+        .alloc_zeros::<u32>(check_count)
+        .expect("alloc output");
+    let cfg = LaunchConfig {
+        grid_dim: (1, 1, 1),
+        block_dim: (1, 1, 1),
+        shared_mem_bytes: 0,
+    };
+    unsafe {
+        stream
+            .launch_builder(&func)
+            .arg(&mut out)
+            .launch(cfg)
+            .unwrap_or_else(|e| panic!("launch {kernel_name}: {e}"));
+    }
+    let host = stream.memcpy_dtov(&out).expect("copy output");
+    std::fs::remove_file(&ptx_path).ok();
+    Some(host)
 }

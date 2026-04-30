@@ -168,9 +168,12 @@ pub fn fp64_nullary(disc: u8) -> SchemeAFingerprint {
 }
 
 pub fn fp64_rat(value: i8) -> SchemeAFingerprint {
+    fp64_rat_with_disc(5, value)
+}
+
+pub fn fp64_rat_with_disc(disc: u8, value: i8) -> SchemeAFingerprint {
     use crate::launch_frontier::{fnv1a_lo_init, fnv1a_lo_step};
-    // disc 5 = Rat.
-    let mut h = fnv1a_lo_step(fnv1a_lo_init(), 5);
+    let mut h = fnv1a_lo_step(fnv1a_lo_init(), disc as u64);
     h = fnv1a_lo_step(h, value as i64 as u64);
     SchemeAFingerprint(h)
 }
@@ -187,8 +190,17 @@ pub fn fp64_binary(
     left: SchemeAFingerprint,
     right: SchemeAFingerprint,
 ) -> SchemeAFingerprint {
+    fp64_binary_with_commutativity(disc, left, right, is_commutative_disc(disc))
+}
+
+pub fn fp64_binary_with_commutativity(
+    disc: u8,
+    left: SchemeAFingerprint,
+    right: SchemeAFingerprint,
+    is_commutative: bool,
+) -> SchemeAFingerprint {
     use crate::launch_frontier::{fnv1a_lo_init, fnv1a_lo_step};
-    let (a, b) = if is_commutative_disc(disc) && left.0 > right.0 {
+    let (a, b) = if is_commutative && left.0 > right.0 {
         (right.0, left.0)
     } else {
         (left.0, right.0)
@@ -201,11 +213,7 @@ pub fn fp64_binary(
 
 #[inline]
 fn is_commutative_disc(disc: u8) -> bool {
-    // Matches `launch_frontier::is_commutative_disc`. Kept duplicated
-    // rather than re-exported because the host-side 128-bit function
-    // is module-private; lifting it to `pub` just for one three-line
-    // predicate isn't a net win.
-    disc == 10 || disc == 11
+    crate::launch_frontier::FrontierDiscLayout::eml().is_commutative(disc)
 }
 
 /// Target fingerprint for a named target (same set as
@@ -213,26 +221,48 @@ fn is_commutative_disc(disc: u8) -> bool {
 /// key space). Exposed so downstream `--features scheme-a` tooling
 /// can look up a target without recomputing from disc constants.
 pub fn scheme_a_target_fingerprint(name: &str) -> Option<SchemeAFingerprint> {
-    let h_var0 = fp64_nullary(3);
-    let h_var1 = fp64_nullary(4);
-    match name {
-        "mul" => Some(fp64_binary(11, h_var0, h_var1)),
-        "sub" => Some(fp64_binary(9, h_var0, h_var1)),
-        "add" => Some(fp64_binary(10, h_var0, h_var1)),
-        "exp" => Some(fp64_unary(6, h_var0)),
-        "ln" => Some(fp64_unary(7, h_var0)),
-        "sqr" => Some(fp64_binary(11, h_var0, h_var0)),
-        "recip" => Some(fp64_unary(8, h_var0)),
-        "neg" => {
-            let h_zero = fp64_rat(0);
-            Some(fp64_binary(9, h_zero, h_var0))
-        }
-        "div" => {
-            let h_recip_y = fp64_unary(8, h_var1);
-            Some(fp64_binary(11, h_var0, h_recip_y))
-        }
-        _ => None,
+    let kind = crate::launch_frontier::frontier_target_kind(name)?;
+    Some(scheme_a_target_fingerprint_for(kind))
+}
+
+struct SchemeATargetOps;
+
+impl crate::launch_frontier::TargetFingerprintOps for SchemeATargetOps {
+    type Fingerprint = SchemeAFingerprint;
+
+    #[inline]
+    fn nullary(disc: u8) -> Self::Fingerprint {
+        fp64_nullary(disc)
     }
+
+    #[inline]
+    fn rat(disc: u8, value: i8) -> Self::Fingerprint {
+        fp64_rat_with_disc(disc, value)
+    }
+
+    #[inline]
+    fn unary(disc: u8, child: Self::Fingerprint) -> Self::Fingerprint {
+        fp64_unary(disc, child)
+    }
+
+    #[inline]
+    fn binary(
+        disc: u8,
+        left: Self::Fingerprint,
+        right: Self::Fingerprint,
+        is_commutative: bool,
+    ) -> Self::Fingerprint {
+        fp64_binary_with_commutativity(disc, left, right, is_commutative)
+    }
+}
+
+fn scheme_a_target_fingerprint_for(
+    kind: expr_dag::target_catalog::TargetKind,
+) -> SchemeAFingerprint {
+    crate::launch_frontier::target_fingerprint_for_ops::<SchemeATargetOps>(
+        kind,
+        crate::launch_frontier::FrontierDiscLayout::eml(),
+    )
 }
 
 /// Seed fingerprints for the Scheme A 64-bit space, parallel to

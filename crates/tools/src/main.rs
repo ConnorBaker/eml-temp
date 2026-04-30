@@ -8,19 +8,17 @@ mod survey;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use egglog::EGraph;
-use expr_dag::{Base, Eml};
+use expr_dag::Base;
+use tree_search::basis::{self, SearchBasis};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn resolve_base(name: &str) -> Box<dyn Base> {
-    match name {
-        "eml" => Box::new(Eml),
-        _ => {
-            eprintln!("Unknown base: {name}. Available: eml");
-            std::process::exit(1);
-        }
-    }
+    basis::resolve_base(name).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    })
 }
 
 #[derive(Parser)]
@@ -43,7 +41,9 @@ enum Commands {
         /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
         #[arg(long, default_value = "uniform")]
         cost: String,
-        /// Rule files to load (order matters)
+        /// Legacy/custom rule files to load (order matters). For the
+        /// modern generated kernel-rule reducer, use
+        /// `tree-search reduce` instead.
         #[arg(long, num_args = 1..)]
         rules: Vec<String>,
         /// S-expression to reduce (reads from stdin if not provided)
@@ -73,7 +73,7 @@ enum Commands {
     /// Verify a candidate basis covers a target-operation set via
     /// egglog saturation. See `basis_design.rs` for details.
     BasisDesign {
-        /// Base function (currently: "eml")
+        /// Base function: eml | tt
         #[arg(long, default_value = "eml")]
         base: String,
         /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast. Ignored
@@ -92,20 +92,21 @@ enum Commands {
         /// misreporting "covered" bases as uncovered.
         #[arg(long)]
         prefer_basis: bool,
-        /// Rule files to load (in order). Defaults to EML's standard
-        /// trio: reduce_common.egg, reduce_herbie_safe.egg,
-        /// bases/eml/rules.egg.
+        /// Legacy/custom rule files to load (in order). Pass the EML trio
+        /// explicitly for historical Herbie-style coverage experiments:
+        /// reduce_common.egg, reduce_herbie_safe.egg, bases/eml/rules.egg.
         #[arg(long, num_args = 1..)]
         rules: Vec<String>,
         /// JSON target list: `{"targets": [{"name": "exp", "defn": "(Exp (Var 0))"}, …]}`.
         #[arg(long)]
         targets: String,
         /// Basis operators that may appear in a covering extraction.
-        /// Defaults to EML's search atom.
-        #[arg(long, num_args = 1.., default_values = ["EML"])]
+        /// Defaults to the selected base's search atom.
+        #[arg(long, num_args = 1..)]
         basis_ops: Vec<String>,
         /// Basis leaves that may appear in a covering extraction.
-        #[arg(long, num_args = 1.., default_values = ["One", "NegInf"])]
+        /// Defaults to the selected base's minimal search leaves.
+        #[arg(long, num_args = 1..)]
         basis_leaves: Vec<String>,
         /// Output path for the JSON report. Defaults to stdout.
         #[arg(long)]
@@ -156,9 +157,12 @@ fn main() -> Result<()> {
             basis_leaves,
             out,
         } => {
-            let base = resolve_base(base);
+            let basis = SearchBasis::parse(base).map_err(|e| anyhow::anyhow!(e))?;
+            let base = basis.boxed_base();
+            let basis_ops = default_if_empty(basis_ops, basis.default_basis_ops());
+            let basis_leaves = default_if_empty(basis_leaves, basis.default_basis_leaves());
             let cost_model = if *prefer_basis {
-                basis_design::prefer_basis_cost_model(basis_ops, basis_leaves)
+                basis_design::prefer_basis_cost_model(&basis_ops, &basis_leaves)
             } else {
                 expr_dag::cost::resolve_cost_model(cost).map_err(|e| anyhow::anyhow!(e))?
             };
@@ -169,11 +173,19 @@ fn main() -> Result<()> {
                 cost_model: &cost_model,
                 rule_files: rules,
                 targets_path: &targets_path,
-                basis_ops,
-                basis_leaves,
+                basis_ops: &basis_ops,
+                basis_leaves: &basis_leaves,
                 out_path: out_path.as_deref(),
             };
             basis_design::cmd_basis_design(&params)
         }
+    }
+}
+
+fn default_if_empty(values: &[String], default: &[&str]) -> Vec<String> {
+    if values.is_empty() {
+        default.iter().map(|value| (*value).to_string()).collect()
+    } else {
+        values.to_vec()
     }
 }

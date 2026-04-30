@@ -13,7 +13,12 @@ use std::borrow::Cow;
 
 pub mod cost;
 pub mod egglog_runner;
+pub mod kernel_syntax;
+pub mod sexp;
 pub mod shape;
+pub mod target_catalog;
+
+use kernel_syntax::KernelBasis;
 
 /// A Sheffer-complete base operation: an N-ary function f(a_0, …, a_{N-1})
 /// composed of elementary functions. Different bases produce different
@@ -200,6 +205,8 @@ impl Leaf {
 pub struct Eml;
 
 impl Eml {
+    pub const BASIS: KernelBasis = KernelBasis::Eml;
+
     #[inline(always)]
     pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
         let exp_l = dag.exp(left);
@@ -211,11 +218,16 @@ impl Eml {
 impl Base for Eml {
     #[inline]
     fn arity(&self) -> usize {
-        2
+        Eml::BASIS.arity() as usize
     }
     #[inline]
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
-        debug_assert_eq!(children.len(), 2, "Eml base has arity 2");
+        debug_assert_eq!(
+            children.len(),
+            self.arity(),
+            "Eml base has arity {}",
+            self.arity()
+        );
         self.apply_to(dag, children[0], children[1])
     }
     #[inline]
@@ -224,15 +236,15 @@ impl Base for Eml {
     }
     #[inline]
     fn name(&self) -> &str {
-        "eml"
+        Eml::BASIS.as_str()
     }
     #[inline]
     fn sexp_tag(&self) -> &str {
-        "EML"
+        Eml::BASIS.sexp_tag()
     }
     #[inline]
     fn c_template(&self) -> &str {
-        "eml({0}, {1})"
+        Eml::BASIS.c_template()
     }
     fn c_header(&self) -> String {
         "#pragma once\n\
@@ -243,7 +255,7 @@ impl Base for Eml {
         .to_string()
     }
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![("EML", " Expr Expr")]
+        vec![(Eml::BASIS.sexp_tag(), Eml::BASIS.egglog_constructor_args())]
     }
 
     fn undef_propagates_left(&self) -> bool {
@@ -257,6 +269,10 @@ impl Base for Eml {
 /// TT is assembled from the existing `Exp`, `Ln`, and `Sub` primitives
 /// using logarithmic identities.
 pub struct Tt;
+
+impl Tt {
+    pub const BASIS: KernelBasis = KernelBasis::Tt;
+}
 
 #[inline(always)]
 fn tt_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
@@ -293,7 +309,7 @@ fn tt_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
 impl Base for Tt {
     #[inline]
     fn arity(&self) -> usize {
-        3
+        Tt::BASIS.arity() as usize
     }
 
     #[inline]
@@ -303,17 +319,17 @@ impl Base for Tt {
 
     #[inline]
     fn name(&self) -> &str {
-        "tt"
+        Tt::BASIS.as_str()
     }
 
     #[inline]
     fn sexp_tag(&self) -> &str {
-        "T"
+        Tt::BASIS.sexp_tag()
     }
 
     #[inline]
     fn c_template(&self) -> &str {
-        "tt({0}, {1}, {2})"
+        Tt::BASIS.c_template()
     }
 
     fn c_header(&self) -> String {
@@ -326,7 +342,7 @@ impl Base for Tt {
     }
 
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![("T", " Expr Expr Expr")]
+        vec![(Tt::BASIS.sexp_tag(), Tt::BASIS.egglog_constructor_args())]
     }
 
     fn undef_propagates_left(&self) -> bool {

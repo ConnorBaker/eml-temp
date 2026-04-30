@@ -1,0 +1,241 @@
+//! Shared target metadata for CPU search and GPU rewrite manifests.
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TargetKind {
+    Exp,
+    Ln,
+    Neg,
+    Recip,
+    Sub,
+    Add,
+    Mul,
+    Div,
+    Sqr,
+    Half,
+    Sqrt,
+}
+
+/// Kernel-vocabulary expression for GPU-search targets.
+///
+/// This is deliberately limited to the canonical-form operators the GPU
+/// kernels can construct for rewrite/search target checks. CPU-only targets
+/// such as `sqrt` have no kernel expression.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KernelTargetExpr {
+    Var(u8),
+    Rat(i8),
+    Exp(&'static KernelTargetExpr),
+    Ln(&'static KernelTargetExpr),
+    Recip(&'static KernelTargetExpr),
+    Sub(&'static KernelTargetExpr, &'static KernelTargetExpr),
+    Add(&'static KernelTargetExpr, &'static KernelTargetExpr),
+    Mul(&'static KernelTargetExpr, &'static KernelTargetExpr),
+}
+
+impl KernelTargetExpr {
+    pub fn target_vars(self) -> usize {
+        match self {
+            Self::Var(idx) => idx as usize + 1,
+            Self::Rat(_) => 0,
+            Self::Exp(child) | Self::Ln(child) | Self::Recip(child) => child.target_vars(),
+            Self::Sub(left, right) | Self::Add(left, right) | Self::Mul(left, right) => {
+                left.target_vars().max(right.target_vars())
+            }
+        }
+    }
+}
+
+static VAR0_EXPR: KernelTargetExpr = KernelTargetExpr::Var(0);
+static VAR1_EXPR: KernelTargetExpr = KernelTargetExpr::Var(1);
+static ZERO_EXPR: KernelTargetExpr = KernelTargetExpr::Rat(0);
+
+static TARGET_EXP_EXPR: KernelTargetExpr = KernelTargetExpr::Exp(&VAR0_EXPR);
+static TARGET_LN_EXPR: KernelTargetExpr = KernelTargetExpr::Ln(&VAR0_EXPR);
+static TARGET_NEG_EXPR: KernelTargetExpr = KernelTargetExpr::Sub(&ZERO_EXPR, &VAR0_EXPR);
+static TARGET_RECIP_EXPR: KernelTargetExpr = KernelTargetExpr::Recip(&VAR0_EXPR);
+static TARGET_SUB_EXPR: KernelTargetExpr = KernelTargetExpr::Sub(&VAR0_EXPR, &VAR1_EXPR);
+static TARGET_ADD_EXPR: KernelTargetExpr = KernelTargetExpr::Add(&VAR0_EXPR, &VAR1_EXPR);
+static TARGET_MUL_EXPR: KernelTargetExpr = KernelTargetExpr::Mul(&VAR0_EXPR, &VAR1_EXPR);
+static TARGET_DIV_RECIP_Y_EXPR: KernelTargetExpr = KernelTargetExpr::Recip(&VAR1_EXPR);
+static TARGET_DIV_EXPR: KernelTargetExpr =
+    KernelTargetExpr::Mul(&VAR0_EXPR, &TARGET_DIV_RECIP_Y_EXPR);
+static TARGET_SQR_EXPR: KernelTargetExpr = KernelTargetExpr::Mul(&VAR0_EXPR, &VAR0_EXPR);
+
+impl TargetKind {
+    pub const ALL: [Self; 11] = [
+        Self::Exp,
+        Self::Ln,
+        Self::Neg,
+        Self::Recip,
+        Self::Sub,
+        Self::Add,
+        Self::Mul,
+        Self::Div,
+        Self::Sqr,
+        Self::Half,
+        Self::Sqrt,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Exp => "exp",
+            Self::Ln => "ln",
+            Self::Neg => "neg",
+            Self::Recip => "recip",
+            Self::Sub => "sub",
+            Self::Add => "add",
+            Self::Mul => "mul",
+            Self::Div => "div",
+            Self::Sqr => "sqr",
+            Self::Half => "half",
+            Self::Sqrt => "sqrt",
+        }
+    }
+
+    pub const fn gpu_device_ty(self) -> Option<&'static str> {
+        match self {
+            Self::Exp => Some("TargetExp"),
+            Self::Ln => Some("TargetLn"),
+            Self::Neg => Some("TargetNeg"),
+            Self::Recip => Some("TargetRecip"),
+            Self::Sub => Some("TargetSub"),
+            Self::Add => Some("TargetAdd"),
+            Self::Mul => Some("TargetMul"),
+            Self::Div => Some("TargetDiv"),
+            Self::Sqr => Some("TargetSqr"),
+            Self::Half | Self::Sqrt => None,
+        }
+    }
+
+    pub const fn gpu_supported(self) -> bool {
+        self.gpu_device_ty().is_some()
+    }
+
+    pub fn kernel_expr(self) -> Option<&'static KernelTargetExpr> {
+        match self {
+            Self::Exp => Some(&TARGET_EXP_EXPR),
+            Self::Ln => Some(&TARGET_LN_EXPR),
+            Self::Neg => Some(&TARGET_NEG_EXPR),
+            Self::Recip => Some(&TARGET_RECIP_EXPR),
+            Self::Sub => Some(&TARGET_SUB_EXPR),
+            Self::Add => Some(&TARGET_ADD_EXPR),
+            Self::Mul => Some(&TARGET_MUL_EXPR),
+            Self::Div => Some(&TARGET_DIV_EXPR),
+            Self::Sqr => Some(&TARGET_SQR_EXPR),
+            Self::Half | Self::Sqrt => None,
+        }
+    }
+
+    pub fn target_vars(self) -> usize {
+        if let Some(expr) = self.kernel_expr() {
+            return expr.target_vars();
+        }
+        match self {
+            Self::Half | Self::Sqrt => 1,
+            _ => unreachable!("GPU target {} missing kernel expression", self.name()),
+        }
+    }
+}
+
+pub const TARGET_CATALOG: &[TargetKind] = &[
+    TargetKind::Exp,
+    TargetKind::Ln,
+    TargetKind::Neg,
+    TargetKind::Recip,
+    TargetKind::Sub,
+    TargetKind::Add,
+    TargetKind::Mul,
+    TargetKind::Div,
+    TargetKind::Sqr,
+    TargetKind::Half,
+    TargetKind::Sqrt,
+];
+
+pub fn get(name: &str) -> Option<TargetKind> {
+    TARGET_CATALOG
+        .iter()
+        .copied()
+        .find(|entry| entry.name() == name)
+}
+
+pub fn names() -> impl Iterator<Item = &'static str> {
+    TARGET_CATALOG.iter().copied().map(TargetKind::name)
+}
+
+pub fn names_csv() -> String {
+    names().collect::<Vec<_>>().join(", ")
+}
+
+pub fn gpu_rewrite_targets() -> impl Iterator<Item = TargetKind> {
+    TARGET_CATALOG
+        .iter()
+        .copied()
+        .filter(|entry| entry.gpu_supported())
+}
+
+pub fn gpu_rewrite_names_csv() -> String {
+    gpu_rewrite_targets()
+        .map(|entry| entry.name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn catalog_cache_fingerprint() -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in TARGET_CATALOG_SOURCE.as_bytes() {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+const TARGET_CATALOG_SOURCE: &str = include_str!("target_catalog.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_has_unique_names_and_valid_vars() {
+        for (idx, entry) in TARGET_CATALOG.iter().enumerate() {
+            assert!(entry.target_vars() > 0, "{}", entry.name());
+            if entry.gpu_supported() {
+                let expr = entry.kernel_expr().unwrap_or_else(|| {
+                    panic!("GPU target {} missing kernel expression", entry.name())
+                });
+                assert_eq!(expr.target_vars(), entry.target_vars(), "{}", entry.name());
+            } else {
+                assert!(
+                    entry.kernel_expr().is_none(),
+                    "CPU-only target {} should not expose a kernel expression",
+                    entry.name()
+                );
+            }
+            assert!(
+                !TARGET_CATALOG[..idx]
+                    .iter()
+                    .any(|prev| prev.name() == entry.name()),
+                "duplicate target {}",
+                entry.name()
+            );
+        }
+        for kind in TargetKind::ALL {
+            assert!(
+                get(kind.name()).is_some_and(|entry| entry == kind),
+                "target kind {} missing from catalog",
+                kind.name()
+            );
+        }
+    }
+
+    #[test]
+    fn gpu_subset_is_prefix_stable_for_generated_cuda_tuple() {
+        let names: Vec<_> = gpu_rewrite_targets().map(|entry| entry.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "exp", "ln", "neg", "recip", "sub", "add", "mul", "div", "sqr"
+            ]
+        );
+    }
+}

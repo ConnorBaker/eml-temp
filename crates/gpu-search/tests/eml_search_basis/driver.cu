@@ -52,6 +52,19 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
                 && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(5)
                     == Leaf::VAR1);
 
+    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1, LeafPolicy::FullExtendedReal>()
+                    == 5
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(0)
+                    == Leaf::NEGINF
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(1)
+                    == Leaf::ZERO
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(2)
+                    == Leaf::ONE
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(3)
+                    == Leaf::POSINF
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(4)
+                    == Leaf::VAR0);
+
     Runtime::init(&s);
     out[i++] = (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
                     &s, Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(1))
@@ -62,9 +75,49 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 0) == Runtime::exp(&s, theory::eml::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 1) == Runtime::ln(&s, theory::eml::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 2)
+                == Runtime::sub(&s, theory::eml::EXPR_RAT_ZERO, theory::eml::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 3) == Runtime::recip(&s, theory::eml::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 4)
+                == Runtime::sub(&s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 5)
+                == Runtime::add(&s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
     out[i++] = (Basis::build_target(&s, 6)
                 == Runtime::mul(&s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1))
                && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 7)
+                == Runtime::mul(&s, theory::eml::EXPR_VAR0,
+                                Runtime::recip(&s, theory::eml::EXPR_VAR1)))
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::build_target(&s, 8)
+                == Runtime::mul(&s, theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR0))
+               && !Runtime::overflowed(s);
+
+    out[i++] = (Basis::max_target_id() == 8);
 
     Runtime::init(&s);
     out[i++] = (Runtime::mul(&s, theory::eml::EXPR_VAR0, theory::eml::EXPR_RAT_ONE)

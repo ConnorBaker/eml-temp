@@ -37,24 +37,29 @@ without the feature.
 # Search for K-minimal trees
 cargo run --release -p tree-search -- search <max_k> <target> --base eml
 
-# Reduce a tree via egglog (uses phase-separated schedule if arith ruleset present)
-echo '<sexp>' | cargo run --release -p rewrite-tools -- reduce \
-    --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg
+# Reduce a tree via the generated kernel-rule oracle
+echo '<sexp>' | cargo run --release -p tree-search -- reduce --base eml
 
 # Smoke test (egglog benchmark)
 cargo run --release -p rewrite-tools -- smoke <layer.egg> -t <targets.csv>
 
-# Generate bench_c files and reductions.csv for a base (the full pipeline)
+# Generate bench_c files and reductions.csv for a base (the full pipeline).
+# With no --rules, reductions use the generated kernel-rule oracle for the
+# selected base (EML: bases/eml/kernel_rules.egg, TT: bases/tt/rules.egg).
 cargo run --release -p tree-search -- generate \
     --base eml \
-    --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg \
     --bench-dir bases/eml/bench_c \
     --reductions bases/eml/reductions.csv
 ```
 
 The `generate` command caches results in `reductions.csv`. Existing entries
-are preserved; only missing targets are searched. To force a full re-search,
-delete `reductions.csv` first.
+are preserved when their reduction vocabulary matches the active reduction
+mode. Switching from the legacy Herbie-style rule files to generated kernel
+rules invalidates stale cached reductions automatically. New cache files carry
+`mode,basis,rule_hash` columns so rule-file changes are detected structurally;
+old four-column cache files are still readable but their entries are
+recomputed before reuse in kernel-rule mode. To force a full re-search, delete
+`reductions.csv` first.
 
 ## GPU search pipeline
 
@@ -356,6 +361,10 @@ echo '(EML (Var 0) (Var 1))' | EGRAPH_STATS=1 cargo run --release -p rewrite-too
     --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg
 ```
 
+This is the legacy/custom Herbie-style reducer. It is useful for experiments
+with the old `EML`/`Log` datatype and Herbie-derived rules, but it is not the
+default `tree-search generate` reduction path.
+
 ## Egglog reference
 
 ### Key features and their correct usage
@@ -519,11 +528,11 @@ github.com/VA00/SymbolicRegressionPackage:
 - `crates/search/` — tree-search binary (K-minimal search, generate pipeline)
   - `benches/search_bench.rs` — gungraun benchmarks for the search hot path
 - `crates/tools/` — rewrite-tools binary with subcommands: reduce, smoke
-- `bases/reduce_common.egg` — infrastructure rules (rulesets, analysis, lowering, guards)
-- `bases/reduce_herbie_safe.egg` — 130 Herbie-derived rewrite rules
-- `bases/eml/rules.egg` — EML-specific lowering (Sub(Exp,Log)↔EML)
-- `bases/eml/kernel_rules.egg` — generated EML kernel-rule oracle for equiv-audit
-- `bases/tt/rules.egg` — generated TT kernel-rule oracle for equiv-audit
+- `bases/reduce_common.egg` — legacy/custom Herbie-style reducer infrastructure
+- `bases/reduce_herbie_safe.egg` — legacy/custom Herbie-derived rewrite rules
+- `bases/eml/rules.egg` — legacy/custom EML-specific lowering (Sub(Exp,Log)↔EML)
+- `bases/eml/kernel_rules.egg` — generated EML kernel-rule oracle for `generate` and `equiv-audit`
+- `bases/tt/rules.egg` — generated TT kernel-rule oracle for `generate` and `equiv-audit`
 - `bases/eml/layers/` — layer files for smoke testing (NOT used by reduce pipeline)
 - `bases/experimental/` — prototypes (Lift stratification, delayed union) + FINDINGS.md
 - `survey/` — normalized JSON cost-model artifact and survey metadata

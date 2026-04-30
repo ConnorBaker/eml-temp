@@ -34,8 +34,8 @@ struct EmlSearchBasis : search_basis::StandardOps<EmlSearchBasis> {
         ONE, VAR0, VAR1, NEGINF, ZERO, POSINF, NUM_LEAVES_,
     };
 
-    // StandardTargets is generated from the same build.rs manifest that
-    // emits the Rust target-name mapping.
+    // StandardTargets is generated from expr_dag::target_catalog, the
+    // same manifest that emits the Rust target-name mapping.
     using Targets = search_basis::StandardTargets<EmlSearchBasis>;
 
     [[nodiscard]] __forceinline__ __device__

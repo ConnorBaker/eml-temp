@@ -20,10 +20,9 @@ use rustc_hash::FxHashSet;
 
 use crate::bytecode;
 use crate::launch_common::{
-    KernelWorkload, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_specialization,
-    supported_kernel_target_vars,
+    KernelWorkload, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_for,
 };
-use crate::module_image::{load_kernel_module, rewrite_module_for_base};
+use crate::module_image::load_kernel_module;
 use expr_dag::Base;
 
 /// Result of a single pilot run.
@@ -72,35 +71,6 @@ struct PilotLaunchPlan {
     kernel_name: &'static str,
 }
 
-fn pilot_kernel_for(
-    base: &dyn Base,
-    target_vars: usize,
-) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
-    let base_name = base.name();
-    if let Some(spec) = kernel_specialization(KernelWorkload::Pilot, base_name, target_vars) {
-        let module_spec =
-            rewrite_module_for_base(KernelWorkload::Pilot, base_name).ok_or_else(|| {
-                format!("pilot manifest names base '{base_name}', but no module image is mapped")
-            })?;
-        return Ok((module_spec, spec.kernel_name));
-    }
-
-    let supported_for_base: Vec<_> = supported_kernel_target_vars(KernelWorkload::Pilot, base_name)
-        .into_iter()
-        .map(|vars| vars.to_string())
-        .collect();
-    if supported_for_base.is_empty() {
-        return Err(format!(
-            "pilot kernel has no image for base '{base_name}'. Supported GPU bases: eml, tt."
-        ));
-    }
-
-    Err(format!(
-        "pilot for base '{base_name}' supports target_vars={}; got {target_vars}",
-        supported_for_base.join(", ")
-    ))
-}
-
 fn plan_pilot_launch(
     k: u32,
     base: &dyn Base,
@@ -124,7 +94,7 @@ fn plan_pilot_launch(
     }
     let num_shapes = num_shapes_u64 as u32;
 
-    let (module_spec, kernel_name) = pilot_kernel_for(base, target_vars)?;
+    let kernel = kernel_for(KernelWorkload::Pilot, "pilot", base.name(), target_vars)?;
     let leaves = base.leaves_for(target_vars);
     let num_types = leaves.len() as u64;
     let assignments_per_shape = num_types
@@ -140,8 +110,8 @@ fn plan_pilot_launch(
         num_shapes,
         assignments_per_shape,
         total_trees,
-        module_spec,
-        kernel_name,
+        module_spec: kernel.module_spec,
+        kernel_name: kernel.kernel_name,
     })
 }
 

@@ -945,6 +945,7 @@ dependencies = [
  "mimalloc",
  "serde",
  "serde_json",
+ "tree-search",
 ]
 
 [[package]]

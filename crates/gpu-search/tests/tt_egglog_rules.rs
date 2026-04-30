@@ -7,6 +7,8 @@
 
 use std::process::Command;
 
+use expr_dag::kernel_syntax::KernelBasis;
+
 mod support;
 
 fn emit_rules(basis: &str) -> Option<String> {
@@ -44,13 +46,19 @@ fn emit_rules(basis: &str) -> Option<String> {
     Some(String::from_utf8(run.stdout).expect("egglog_emit stdout is utf-8"))
 }
 
+fn kernel_rules_path(basis: KernelBasis) -> std::path::PathBuf {
+    basis
+        .kernel_rule_path()
+        .unwrap_or_else(|e| panic!("failed to resolve {} rules path: {e}", basis.as_str()))
+}
+
 #[test]
 fn checked_in_eml_kernel_rules_match_cpp_renderer() {
     let Some(generated) = emit_rules("eml") else {
         return;
     };
 
-    let rules_path = support::workspace_root().join("bases/eml/kernel_rules.egg");
+    let rules_path = kernel_rules_path(KernelBasis::Eml);
     let checked_in = std::fs::read_to_string(&rules_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
     assert_eq!(
@@ -67,7 +75,7 @@ fn checked_in_tt_rules_match_cpp_renderer() {
         return;
     };
 
-    let rules_path = support::workspace_root().join("bases/tt/rules.egg");
+    let rules_path = kernel_rules_path(KernelBasis::Tt);
     let checked_in = std::fs::read_to_string(&rules_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
     assert_eq!(
@@ -80,7 +88,7 @@ fn checked_in_tt_rules_match_cpp_renderer() {
 
 #[test]
 fn eml_kernel_rules_parse_and_load_in_egglog() {
-    let rules_path = support::workspace_root().join("bases/eml/kernel_rules.egg");
+    let rules_path = kernel_rules_path(KernelBasis::Eml);
     let rules = std::fs::read_to_string(&rules_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
 
@@ -118,7 +126,7 @@ fn eml_kernel_rules_parse_and_load_in_egglog() {
 
 #[test]
 fn tt_rules_parse_and_load_in_egglog() {
-    let rules_path = support::workspace_root().join("bases/tt/rules.egg");
+    let rules_path = kernel_rules_path(KernelBasis::Tt);
     let rules = std::fs::read_to_string(&rules_path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
 

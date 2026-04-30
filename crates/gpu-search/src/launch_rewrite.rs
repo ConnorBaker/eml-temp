@@ -15,16 +15,15 @@ use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 
 use crate::bytecode;
 use crate::launch_common::{
-    KernelWorkload, MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves,
-    kernel_specialization, search_target_expected_vars, search_target_name_to_id,
-    supported_kernel_target_vars,
+    KernelWorkload, MAX_HITS, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_for,
+    search_target_expected_vars, search_target_name_to_id,
 };
-use crate::module_image::{load_kernel_module, rewrite_module_for_base};
+use crate::module_image::load_kernel_module;
 use expr_dag::Base;
 
 /// Target IDs matching the generated `search_basis::StandardTargets` order.
-/// `build.rs` emits the Rust target manifest and CUDA target tuple from the
-/// same `SEARCH_TARGETS` list.
+/// `build.rs` emits the Rust target manifest and CUDA target tuple from
+/// `expr_dag::target_catalog`.
 fn target_name_to_id(name: &str) -> Option<u32> {
     search_target_name_to_id(name)
 }
@@ -37,40 +36,15 @@ pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
     target_name_to_id(name).is_some()
 }
 
-pub fn gpu_search_rewrite_target_vars(name: &str) -> Option<usize> {
-    search_target_expected_vars(name)
+pub fn gpu_search_rewrite_supports_target_for_base(base_name: &str, name: &str) -> bool {
+    search_target_expected_vars(name).is_some_and(|target_vars| {
+        crate::launch_common::kernel_specialization(KernelWorkload::Search, base_name, target_vars)
+            .is_some()
+    })
 }
 
-fn search_kernel_for(
-    base: &dyn Base,
-    target_vars: usize,
-) -> Result<(&'static crate::module_image::KernelModuleSpec, &'static str), String> {
-    let base_name = base.name();
-    if let Some(spec) = kernel_specialization(KernelWorkload::Search, base_name, target_vars) {
-        let module_spec = rewrite_module_for_base(KernelWorkload::Search, base_name).ok_or_else(|| {
-            format!(
-                "GPU rewrite search manifest names base '{base_name}', but no module image is mapped"
-            )
-        })?;
-        return Ok((module_spec, spec.kernel_name));
-    }
-
-    let supported_for_base: Vec<_> =
-        supported_kernel_target_vars(KernelWorkload::Search, base_name)
-            .into_iter()
-            .map(|vars| vars.to_string())
-            .collect();
-    if supported_for_base.is_empty() {
-        return Err(format!(
-            "GPU rewrite search has no kernel image for base '{base_name}'. \
-             Supported GPU bases: eml, tt."
-        ));
-    }
-
-    Err(format!(
-        "GPU rewrite search for base '{base_name}' supports target_vars={}; got {target_vars}",
-        supported_for_base.join(", ")
-    ))
+pub fn gpu_search_rewrite_target_vars(name: &str) -> Option<usize> {
+    search_target_expected_vars(name)
 }
 
 fn format_tree_sexp_from_bytecode(
@@ -155,7 +129,12 @@ pub fn gpu_search_rewrite_at_k(
         ));
     }
     let num_shapes = num_shapes_u64 as u32;
-    let (module_spec, kernel_name) = search_kernel_for(base, target_vars)?;
+    let kernel = kernel_for(
+        KernelWorkload::Search,
+        "GPU rewrite search",
+        base.name(),
+        target_vars,
+    )?;
     let leaves = base.leaves_for(target_vars);
     let num_types = leaves.len() as u64;
     let assignments_per_shape = num_types
@@ -194,10 +173,13 @@ pub fn gpu_search_rewrite_at_k(
 
     let stream = ctx.default_stream();
 
-    let module = load_kernel_module(&ctx, module_spec)?;
-    let func = module
-        .load_function(kernel_name)
-        .map_err(|e| format!("Rewrite kernel function '{kernel_name}' not found: {e}"))?;
+    let module = load_kernel_module(&ctx, kernel.module_spec)?;
+    let func = module.load_function(kernel.kernel_name).map_err(|e| {
+        format!(
+            "Rewrite kernel function '{}' not found: {e}",
+            kernel.kernel_name
+        )
+    })?;
 
     // Upload packed bytecodes
     let d_bytecodes = stream
@@ -316,17 +298,7 @@ mod tests {
 
     #[test]
     fn search_target_ids_match_generated_manifest() {
-        let expected = [
-            ("exp", 0),
-            ("ln", 1),
-            ("neg", 2),
-            ("recip", 3),
-            ("sub", 4),
-            ("add", 5),
-            ("mul", 6),
-            ("div", 7),
-            ("sqr", 8),
-        ];
+        let expected = expr_dag::target_catalog::gpu_rewrite_targets().collect::<Vec<_>>();
         assert_eq!(
             crate::launch_common::SEARCH_TARGET_NAMES.len(),
             expected.len()
@@ -335,11 +307,17 @@ mod tests {
             crate::launch_common::SEARCH_TARGET_NAMES.len(),
             crate::launch_common::SEARCH_TARGET_VARS.len()
         );
-        for (name, id) in expected {
-            assert_eq!(target_name_to_id(name), Some(id));
+        for (id, target) in expected.iter().enumerate() {
+            assert_eq!(target_name_to_id(target.name()), Some(id as u32));
+            assert_eq!(
+                search_target_expected_vars(target.name()),
+                Some(target.target_vars())
+            );
         }
-        assert_eq!(search_target_expected_vars("exp"), Some(1));
-        assert_eq!(search_target_expected_vars("mul"), Some(2));
         assert_eq!(target_name_to_id("sqrt"), None);
+        assert!(gpu_search_rewrite_supports_target_for_base("eml", "add"));
+        assert!(gpu_search_rewrite_supports_target_for_base("tt", "add"));
+        assert!(!gpu_search_rewrite_supports_target_for_base("eml", "sqrt"));
+        assert!(!gpu_search_rewrite_supports_target_for_base("bogus", "add"));
     }
 }

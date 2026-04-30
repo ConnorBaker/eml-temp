@@ -64,13 +64,20 @@ provides further protection.
 
 ### End-to-end validation with generate pipeline
 
-Tested with `tree-search generate` for targets: exp, ln, neg, recip, sub.
-All produce correct K values matching the known results:
-- exp: K=3, reduced to Exp(x) ✓
-- ln: K=7, reduced to Log(x) ✓
-- neg: K=5, reduced to Sub(Log(One), x) = 0 - x ✓
-- recip: K=5, reduced to Exp(Sub(Log(One), Log(x))) = 1/x ✓
-- sub: K=11, reduced to Sub(x, y) ✓
+Historical note: these measurements used the legacy Herbie-style
+`tree-search generate --rules bases/reduce_common.egg
+bases/reduce_herbie_safe.egg bases/eml/rules.egg` path. The current
+default `tree-search generate` path reduces through generated kernel-rule
+oracles instead.
+
+Tested with the legacy-output `tree-search generate --rules ...` path for
+targets: exp, ln, neg, recip, sub. All produce correct K values matching the
+known results:
+- exp: K=3, legacy reduction `Exp(x)` ✓
+- ln: K=7, legacy reduction `Log(x)` ✓
+- neg: K=5, legacy reduction `Sub(Log(One), x)` = 0 - x ✓
+- recip: K=5, legacy reduction `Exp(Sub(Log(One), Log(x)))` = 1/x ✓
+- sub: K=11, legacy reduction `Sub(x, y)` ✓
 
 ## Rules excluded with reasons
 
@@ -315,6 +322,10 @@ The scheduler bound is not the critical knob — Phase 3's iteration limit
 - 1 simplification test (Mul(Div(x,y), Div(y,x)) → One)
 
 ## Generate pipeline validation
+
+Historical note: this table describes the legacy Herbie-style generate
+pipeline with explicit `--rules`; it is retained as experimental history,
+not as the current default reduction path.
 
 Tested with `tree-search generate` for all 8 targets up to K=21:
 

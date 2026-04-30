@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstdint>
 #include <tuple>
 
 #include "backend/gpu/basis_traits.cuh"
@@ -9,7 +10,7 @@
 
 // Common target construction for search bases. A Basis supplies runtime,
 // state_type, expr_type, and a backend::gpu::BasisTraits tag. The target
-// list is generated from build.rs SEARCH_TARGETS so host target names/vars
+// list is generated from expr_dag::target_catalog so host target names/vars
 // and device target order share one source.
 
 namespace search_basis {
@@ -31,6 +32,15 @@ static typename Basis::expr_type one() {
 
 template <class Basis>
 [[nodiscard]] __forceinline__ __device__
+static typename Basis::expr_type rat(typename Basis::state_type* s, int8_t value) {
+    if (value == 0) return zero<Basis>();
+    if (value == 1) return one<Basis>();
+    return Traits<Basis>::template intern_for<typename Traits<Basis>::rat_kind>(
+        s, value, 0);
+}
+
+template <class Basis>
+[[nodiscard]] __forceinline__ __device__
 static typename Basis::expr_type neginf() {
     return Traits<Basis>::neg_inf_expr();
 }
@@ -46,81 +56,6 @@ template <class Basis, uint8_t I>
 static typename Basis::expr_type var() {
     return Traits<Basis>::template var_expr<I>();
 }
-
-template <class Basis>
-struct TargetExp {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::exp(s, var<Basis, 0>());
-    }
-};
-
-template <class Basis>
-struct TargetLn {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::ln(s, var<Basis, 0>());
-    }
-};
-
-template <class Basis>
-struct TargetNeg {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::sub(s, zero<Basis>(), var<Basis, 0>());
-    }
-};
-
-template <class Basis>
-struct TargetRecip {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::recip(s, var<Basis, 0>());
-    }
-};
-
-template <class Basis>
-struct TargetSub {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::sub(s, var<Basis, 0>(), var<Basis, 1>());
-    }
-};
-
-template <class Basis>
-struct TargetAdd {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::add(s, var<Basis, 0>(), var<Basis, 1>());
-    }
-};
-
-template <class Basis>
-struct TargetMul {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::mul(s, var<Basis, 0>(), var<Basis, 1>());
-    }
-};
-
-template <class Basis>
-struct TargetDiv {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::mul(
-            s,
-            var<Basis, 0>(),
-            Basis::runtime::recip(s, var<Basis, 1>()));
-    }
-};
-
-template <class Basis>
-struct TargetSqr {
-    [[nodiscard]] __forceinline__ __device__
-    static typename Basis::expr_type build(typename Basis::state_type* s) {
-        return Basis::runtime::mul(s, var<Basis, 0>(), var<Basis, 0>());
-    }
-};
 
 #include "generated_search_targets.cuh"
 

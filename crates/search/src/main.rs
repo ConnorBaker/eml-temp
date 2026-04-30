@@ -2,7 +2,9 @@
 
 use clap::{Parser, Subcommand};
 use expr_dag::{Base, LeafPolicy};
-use tree_search::{basis::SearchBasis, generate, targets};
+#[cfg(feature = "gpu")]
+use tree_search::basis::SearchBasis;
+use tree_search::{generate, targets};
 
 #[cfg(feature = "gpu")]
 use tree_search::bench;
@@ -17,6 +19,7 @@ fn resolve_base(name: &str) -> Box<dyn Base> {
     })
 }
 
+#[cfg(feature = "gpu")]
 fn resolve_basis(name: &str) -> SearchBasis {
     SearchBasis::parse(name).unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -33,6 +36,11 @@ fn parse_leaf_policy(name: &str) -> LeafPolicy {
             std::process::exit(1);
         }
     }
+}
+
+#[cfg(feature = "gpu")]
+fn supported_gpu_targets() -> String {
+    gpu_search::gpu_search_rewrite_supported_targets().join(", ")
 }
 
 #[derive(Parser)]
@@ -157,6 +165,24 @@ enum Commands {
         #[arg(long)]
         tiers: bool,
     },
+    /// Reduce one S-expression using either the generated kernel-rule
+    /// oracle for the selected base, or explicit custom rule files.
+    Reduce {
+        /// Base function.
+        #[arg(long, default_value = "eml")]
+        base: String,
+        /// Cost model for custom --rules mode. Ignored by the
+        /// generated kernel-rule oracle.
+        #[arg(long, default_value = "uniform")]
+        cost: String,
+        /// Custom rule files to load. If omitted, reductions use the
+        /// generated kernel-rule oracle for the selected base.
+        #[arg(long, num_args = 1..)]
+        rules: Vec<String>,
+        /// S-expression to reduce. Reads stdin if omitted.
+        #[arg(short, long)]
+        expr: Option<String>,
+    },
     /// Frontier DP search: size-layered bottom-up enumeration over
     /// canonical forms. Computes R_k for k ∈ [1, max_k] and reports
     /// the first K at which the target fingerprint appears.
@@ -212,7 +238,10 @@ enum Commands {
         /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
         #[arg(long, default_value = "uniform")]
         cost: String,
-        /// Rule files to load (order matters; loaded after the generated datatype)
+        /// Custom rule files to load. If omitted, reductions use the
+        /// generated kernel-rule oracle for the selected base. Passing
+        /// files opts into the legacy/custom `assemble_preamble` path
+        /// and the files' vocabulary.
         #[arg(long, num_args = 1..)]
         rules: Vec<String>,
         /// Output directory for bench_c files
@@ -582,6 +611,49 @@ fn main() {
                 }
             }
         }
+        Commands::Reduce {
+            base,
+            cost,
+            rules,
+            expr,
+        } => {
+            let base_obj = resolve_base(&base);
+            let cost_model = expr_dag::cost::resolve_cost_model(&cost).unwrap_or_else(|e| {
+                eprintln!("Error: {e}");
+                std::process::exit(1);
+            });
+            let sexp = match expr {
+                Some(e) => e,
+                None => {
+                    let mut buf = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut buf).unwrap_or_else(
+                        |e| {
+                            eprintln!("stdin: {e}");
+                            std::process::exit(1);
+                        },
+                    );
+                    buf.trim().to_string()
+                }
+            };
+            let (preamble, mode) = tree_search::kernel_rules::build_reduction_preamble(
+                base_obj.as_ref(),
+                &cost_model,
+                &rules,
+            )
+            .unwrap_or_else(|e| {
+                eprintln!("reduction preamble: {e}");
+                std::process::exit(1);
+            });
+            let input = mode.input_sexp(&sexp).unwrap_or_else(|e| {
+                eprintln!("reduction input conversion failed: {e}");
+                std::process::exit(1);
+            });
+            let result = mode.reduce(&preamble, &input).unwrap_or_else(|e| {
+                eprintln!("reduce: {e}");
+                std::process::exit(1);
+            });
+            println!("{result}");
+        }
         Commands::Frontier {
             target,
             base,
@@ -609,7 +681,8 @@ fn main() {
                 })
                 .unwrap_or_else(|| {
                     eprintln!(
-                        "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                        "unknown target '{target}'; supported: {}",
+                        supported_gpu_targets()
                     );
                     std::process::exit(1);
                 });
@@ -727,7 +800,6 @@ fn main() {
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
-            #[cfg(feature = "gpu")]
             let basis = resolve_basis(&base);
             #[cfg(feature = "gpu")]
             if basis == SearchBasis::Tt && driver != "memory" && driver != "ext" {
@@ -745,12 +817,14 @@ fn main() {
             #[cfg(all(feature = "gpu", feature = "scheme-a"))]
             {
                 if basis == SearchBasis::Tt {
-                    let target_fp = gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
-                        eprintln!(
-                            "unknown TT target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
-                        );
-                        std::process::exit(1);
-                    });
+                    let target_fp =
+                        gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
+                            eprintln!(
+                                "unknown TT target '{target}'; supported: {}",
+                                supported_gpu_targets()
+                            );
+                            std::process::exit(1);
+                        });
                     let seeds = gpu_search::default_binary_seeds_tt();
                     let start = std::time::Instant::now();
                     match gpu_search::run_frontier_search_tt(&seeds, Some(target_fp), max_k) {
@@ -790,7 +864,8 @@ fn main() {
                 let target_fp = gpu_search::scheme_a::scheme_a_target_fingerprint(&target)
                     .unwrap_or_else(|| {
                         eprintln!(
-                            "unknown target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                            "unknown target '{target}'; supported: {}",
+                            supported_gpu_targets()
                         );
                         std::process::exit(1);
                     });
@@ -839,22 +914,25 @@ fn main() {
             {
                 let (target_fp, seeds, run_tt) = match basis {
                     SearchBasis::Eml => {
-                        let target_fp = gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
-                            eprintln!(
-                                "unknown EML target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
-                            );
-                            std::process::exit(1);
-                        });
+                        let target_fp =
+                            gpu_search::target_fingerprint(&target).unwrap_or_else(|| {
+                                eprintln!(
+                                    "unknown EML target '{target}'; supported: {}",
+                                    supported_gpu_targets()
+                                );
+                                std::process::exit(1);
+                            });
                         (target_fp, gpu_search::default_binary_seeds(), false)
                     }
                     SearchBasis::Tt => {
                         let target_fp =
                             gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
                                 eprintln!(
-                                    "unknown TT target '{target}'; supported: mul, sub, add, exp, ln, sqr, recip, neg, div"
+                                    "unknown TT target '{target}'; supported: {}",
+                                    supported_gpu_targets()
                                 );
                                 std::process::exit(1);
-                        });
+                            });
                         (target_fp, gpu_search::default_binary_seeds_tt(), true)
                     }
                 };

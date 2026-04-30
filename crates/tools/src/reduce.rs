@@ -11,6 +11,13 @@ pub fn cmd_reduce(
     rule_files: &[String],
     expr: Option<&str>,
 ) -> Result<()> {
+    if rule_files.is_empty() {
+        anyhow::bail!(
+            "rewrite-tools reduce is the legacy/custom reducer and requires explicit --rules; \
+             use `tree-search reduce --base {}` for the generated kernel-rule oracle",
+            base.name()
+        );
+    }
     let preamble = egglog_runner::assemble_preamble(base, cost_model, rule_files);
 
     let sexp = match expr {

@@ -1,3 +1,6 @@
+use expr_dag::kernel_syntax::KernelBasis;
+use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind};
+
 /// Parse the `#define FORM_CLASS_*` constants from
 /// `src/kernel_frontier.cuh` and check them against the hard-coded
 /// values the Rust side uses (`launch_frontier::FORM_CLASS_*`).
@@ -86,60 +89,68 @@ fn library_primitive_count() -> usize {
     split_top_level_comma_list(body).len()
 }
 
-#[derive(Clone, Copy)]
-struct SearchTargetSpec {
-    name: &'static str,
-    device_ty: &'static str,
-    target_vars: usize,
+fn search_targets() -> impl Iterator<Item = TargetKind> {
+    target_catalog::gpu_rewrite_targets()
 }
 
-const SEARCH_TARGETS: &[SearchTargetSpec] = &[
-    SearchTargetSpec {
-        name: "exp",
-        device_ty: "TargetExp",
-        target_vars: 1,
-    },
-    SearchTargetSpec {
-        name: "ln",
-        device_ty: "TargetLn",
-        target_vars: 1,
-    },
-    SearchTargetSpec {
-        name: "neg",
-        device_ty: "TargetNeg",
-        target_vars: 1,
-    },
-    SearchTargetSpec {
-        name: "recip",
-        device_ty: "TargetRecip",
-        target_vars: 1,
-    },
-    SearchTargetSpec {
-        name: "sub",
-        device_ty: "TargetSub",
-        target_vars: 2,
-    },
-    SearchTargetSpec {
-        name: "add",
-        device_ty: "TargetAdd",
-        target_vars: 2,
-    },
-    SearchTargetSpec {
-        name: "mul",
-        device_ty: "TargetMul",
-        target_vars: 2,
-    },
-    SearchTargetSpec {
-        name: "div",
-        device_ty: "TargetDiv",
-        target_vars: 2,
-    },
-    SearchTargetSpec {
-        name: "sqr",
-        device_ty: "TargetSqr",
-        target_vars: 1,
-    },
-];
+fn device_ty(target: TargetKind) -> &'static str {
+    target
+        .gpu_device_ty()
+        .unwrap_or_else(|| panic!("GPU target {} missing device type", target.name()))
+}
+
+fn render_target_expr(expr: &KernelTargetExpr) -> String {
+    match expr {
+        KernelTargetExpr::Var(idx) => format!("var<Basis, {idx}>()"),
+        KernelTargetExpr::Rat(0) => "zero<Basis>()".to_string(),
+        KernelTargetExpr::Rat(1) => "one<Basis>()".to_string(),
+        KernelTargetExpr::Rat(value) => format!("rat<Basis>(s, static_cast<int8_t>({value}))"),
+        KernelTargetExpr::Exp(child) => {
+            format!("Basis::runtime::exp(s, {})", render_target_expr(child))
+        }
+        KernelTargetExpr::Ln(child) => {
+            format!("Basis::runtime::ln(s, {})", render_target_expr(child))
+        }
+        KernelTargetExpr::Recip(child) => {
+            format!("Basis::runtime::recip(s, {})", render_target_expr(child))
+        }
+        KernelTargetExpr::Sub(left, right) => format!(
+            "Basis::runtime::sub(s, {}, {})",
+            render_target_expr(left),
+            render_target_expr(right)
+        ),
+        KernelTargetExpr::Add(left, right) => format!(
+            "Basis::runtime::add(s, {}, {})",
+            render_target_expr(left),
+            render_target_expr(right)
+        ),
+        KernelTargetExpr::Mul(left, right) => format!(
+            "Basis::runtime::mul(s, {}, {})",
+            render_target_expr(left),
+            render_target_expr(right)
+        ),
+    }
+}
+
+fn render_target_builder(target: TargetKind) -> String {
+    let ty = device_ty(target);
+    let expr = target.kernel_expr().unwrap_or_else(|| {
+        panic!(
+            "CPU-only target {} reached GPU target generation",
+            target.name()
+        )
+    });
+    let body = render_target_expr(expr);
+    format!(
+        "template <class Basis>\n\
+         struct {ty} {{\n\
+         \x20\x20\x20\x20[[nodiscard]] __forceinline__ __device__\n\
+         \x20\x20\x20\x20static typename Basis::expr_type build(typename Basis::state_type* s) {{\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20return {body};\n\
+         \x20\x20\x20\x20}}\n\
+         }};"
+    )
+}
 
 #[derive(Clone, Copy)]
 enum KernelWorkloadSpec {
@@ -156,70 +167,40 @@ impl KernelWorkloadSpec {
     }
 }
 
-#[derive(Clone, Copy)]
-struct KernelSpecializationSpec {
-    workload: KernelWorkloadSpec,
-    base_name: &'static str,
-    target_vars: usize,
-    kernel_const: &'static str,
+fn kernel_const(basis: KernelBasis, workload: KernelWorkloadSpec, target_vars: usize) -> String {
+    let workload_name = match workload {
+        KernelWorkloadSpec::Search => "SEARCH",
+        KernelWorkloadSpec::Pilot => "PILOT",
+    };
+    match basis {
+        KernelBasis::Eml => format!("{workload_name}_VARS{target_vars}"),
+        KernelBasis::Tt => format!("TT_{workload_name}_VARS{target_vars}"),
+    }
 }
 
-const KERNEL_SPECIALIZATIONS: &[KernelSpecializationSpec] = &[
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Search,
-        base_name: "eml",
-        target_vars: 1,
-        kernel_const: "SEARCH_VARS1",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Search,
-        base_name: "eml",
-        target_vars: 2,
-        kernel_const: "SEARCH_VARS2",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Search,
-        base_name: "tt",
-        target_vars: 1,
-        kernel_const: "TT_SEARCH_VARS1",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Search,
-        base_name: "tt",
-        target_vars: 2,
-        kernel_const: "TT_SEARCH_VARS2",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Pilot,
-        base_name: "eml",
-        target_vars: 1,
-        kernel_const: "PILOT_VARS1",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Pilot,
-        base_name: "eml",
-        target_vars: 2,
-        kernel_const: "PILOT_VARS2",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Pilot,
-        base_name: "tt",
-        target_vars: 1,
-        kernel_const: "TT_PILOT_VARS1",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Pilot,
-        base_name: "tt",
-        target_vars: 2,
-        kernel_const: "TT_PILOT_VARS2",
-    },
-    KernelSpecializationSpec {
-        workload: KernelWorkloadSpec::Pilot,
-        base_name: "tt",
-        target_vars: 3,
-        kernel_const: "TT_PILOT_VARS3",
-    },
-];
+fn kernel_specializations()
+-> impl Iterator<Item = (KernelWorkloadSpec, &'static str, usize, String)> {
+    KernelBasis::ALL.into_iter().flat_map(|basis| {
+        basis
+            .search_kernel_target_vars()
+            .iter()
+            .map(move |&target_vars| (KernelWorkloadSpec::Search, basis, target_vars))
+            .chain(
+                basis
+                    .pilot_kernel_target_vars()
+                    .iter()
+                    .map(move |&target_vars| (KernelWorkloadSpec::Pilot, basis, target_vars)),
+            )
+            .map(|(workload, basis, target_vars)| {
+                (
+                    workload,
+                    basis.as_str(),
+                    target_vars,
+                    kernel_const(basis, workload, target_vars),
+                )
+            })
+    })
+}
 
 fn check_search_basis_targets(path: &str, basis_ty: &str) {
     let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path} not found: {e}"));
@@ -228,7 +209,43 @@ fn check_search_basis_targets(path: &str, basis_ty: &str) {
     assert!(
         compact.contains(&expected),
         "{path} must define Targets through search_basis::StandardTargets<{basis_ty}>; \
-         build.rs SEARCH_TARGETS is the source for host target names/vars and device target order"
+         expr_dag::target_catalog is the source for host target names/vars and device target order"
+    );
+    println!("cargo:rerun-if-changed={path}");
+}
+
+fn parse_static_const_u32(src: &str, path: &str, name: &str) -> u32 {
+    for line in src.lines() {
+        if !line.contains("static constexpr") || !line.contains(name) {
+            continue;
+        }
+        let Some((_, rhs)) = line.split_once('=') else {
+            panic!("{path}: constexpr {name} declaration is missing '='");
+        };
+        return rhs
+            .split(';')
+            .next()
+            .unwrap_or(rhs)
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("{path}: constexpr {name} value is not u32: {e}"));
+    }
+    panic!("{path}: missing static constexpr {name}");
+}
+
+fn check_search_basis_metadata(path: &str, basis: KernelBasis) {
+    let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path} not found: {e}"));
+    let arity = parse_static_const_u32(&src, path, "ARITY");
+    let max_target_vars = parse_static_const_u32(&src, path, "MAX_TARGET_VARS");
+    assert_eq!(
+        arity,
+        basis.arity(),
+        "{path} ARITY={arity} drifted from KernelBasis::{basis:?}"
+    );
+    assert_eq!(
+        max_target_vars,
+        basis.max_vars() as u32,
+        "{path} MAX_TARGET_VARS={max_target_vars} drifted from KernelBasis::{basis:?}"
     );
     println!("cargo:rerun-if-changed={path}");
 }
@@ -278,36 +295,34 @@ fn rewrite_kernel_max_leaves() -> u32 {
 
 fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32) {
     let path = std::path::Path::new(out_dir).join("kernel_config.rs");
-    let target_names = SEARCH_TARGETS
-        .iter()
-        .map(|target| format!("{:?}", target.name))
+    let target_names = search_targets()
+        .map(|target| format!("{:?}", target.name()))
         .collect::<Vec<_>>()
         .join(", ");
-    let target_vars = SEARCH_TARGETS
-        .iter()
-        .map(|target| target.target_vars.to_string())
+    let target_vars = search_targets()
+        .map(|target| target.target_vars().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    let targets = SEARCH_TARGETS
-        .iter()
+    let targets = search_targets()
         .map(|target| {
             format!(
                 "SearchTargetSpec {{ name: {:?}, device_ty: {:?}, target_vars: {} }}",
-                target.name, target.device_ty, target.target_vars
+                target.name(),
+                device_ty(target),
+                target.target_vars()
             )
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let kernel_specializations = KERNEL_SPECIALIZATIONS
-        .iter()
-        .map(|spec| {
+    let kernel_specializations = kernel_specializations()
+        .map(|(workload, base_name, target_vars, kernel_const)| {
             format!(
                 "KernelSpecialization {{ workload: KernelWorkload::{}, base_name: {:?}, \
                  target_vars: {}, kernel_name: crate::kernels::{} }}",
-                spec.workload.variant(),
-                spec.base_name,
-                spec.target_vars,
-                spec.kernel_const
+                workload.variant(),
+                base_name,
+                target_vars,
+                kernel_const
             )
         })
         .collect::<Vec<_>>()
@@ -343,13 +358,17 @@ fn write_generated_kernel_config(out_dir: &str, max_hits: usize, max_leaves: u32
 
 fn write_generated_search_targets(out_dir: &str) {
     let path = std::path::Path::new(out_dir).join("generated_search_targets.cuh");
-    let target_types = SEARCH_TARGETS
-        .iter()
-        .map(|target| format!("    {}<Basis>", target.device_ty))
+    let target_builders = search_targets()
+        .map(render_target_builder)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let target_types = search_targets()
+        .map(|target| format!("    {}<Basis>", device_ty(target)))
         .collect::<Vec<_>>()
         .join(",\n");
     let contents = format!(
-        "// Generated by build.rs from SEARCH_TARGETS; do not edit.\n\
+        "// Generated by build.rs from expr_dag::target_catalog; do not edit.\n\
+{target_builders}\n\n\
 template <class Basis>\n\
 using StandardTargets = std::tuple<\n{target_types}>;\n"
     );
@@ -417,6 +436,8 @@ fn main() {
     check_form_class_constants();
     check_search_basis_targets("src/eml_search_basis.cuh", "EmlSearchBasis");
     check_search_basis_targets("src/tt_search_basis.cuh", "TtSearchBasis");
+    check_search_basis_metadata("src/eml_search_basis.cuh", KernelBasis::Eml);
+    check_search_basis_metadata("src/tt_search_basis.cuh", KernelBasis::Tt);
 
     // Opt-in device-side rule tracing. Each fired declarative rule
     // printf's its Meta::name. Slow; for debugging only.

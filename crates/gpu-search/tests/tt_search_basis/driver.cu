@@ -146,6 +146,32 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                 && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(6)
                     == Leaf::VAR2);
 
+    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1, LeafPolicy::FullExtendedReal>() == 5
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(0)
+                    == Leaf::NEGINF
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(1)
+                    == Leaf::ZERO
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(2)
+                    == Leaf::ONE
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(3)
+                    == Leaf::POSINF
+                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(4)
+                    == Leaf::VAR0);
+
+    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2, LeafPolicy::FullExtendedReal>() == 6
+                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(0)
+                    == Leaf::NEGINF
+                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(1)
+                    == Leaf::ZERO
+                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(2)
+                    == Leaf::ONE
+                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(3)
+                    == Leaf::POSINF
+                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(4)
+                    == Leaf::VAR0
+                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(5)
+                    == Leaf::VAR1);
+
     Runtime::init(&s);
     out[i++] = (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
                     &s, Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(1))

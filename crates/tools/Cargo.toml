@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 expr-dag = { path = "../dag" }
+tree-search = { path = "../search" }
 egglog = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use expr_dag::target_catalog::{self, TargetKind};
 use expr_dag::{DagOps, NodeId};
 
 #[cfg(test)]
@@ -68,12 +69,13 @@ fn dag_targets(count: usize, f: fn(&mut dyn DagOps, &[NodeId]) -> NodeId) -> Vec
 }
 
 fn target(
+    kind: TargetKind,
     desc: &'static str,
     c_expr: &'static str,
-    target_vars: usize,
     eval_points: Vec<Vec<(i64, u64)>>,
     targets: Vec<TargetMatch>,
 ) -> TargetDef {
+    let target_vars = kind.target_vars();
     assert!(
         target_vars > 0,
         "target '{desc}' must have at least one variable"
@@ -105,120 +107,113 @@ fn target_ln(dag: &mut dyn DagOps, vars: &[NodeId]) -> NodeId {
 }
 
 pub fn get_target(name: &str) -> Result<TargetDef, String> {
-    match name {
-        "add" => Ok(target(
+    let kind = target_catalog::get(name).ok_or_else(|| {
+        format!(
+            "Unknown target: {name}. Available: {}",
+            target_catalog::names_csv()
+        )
+    })?;
+    match kind {
+        TargetKind::Add => Ok(target(
+            kind,
             "x + y",
             "x + y",
-            2,
             points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
             rats(&[(5, 1), (8, 1), (12, 1)]),
         )),
-        "sub" => Ok(target(
+        TargetKind::Sub => Ok(target(
+            kind,
             "x - y",
             "x - y",
-            2,
             points2(&[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))]),
             rats(&[(2, 1), (5, 1), (7, 1)]),
         )),
-        "mul" => Ok(target(
+        TargetKind::Mul => Ok(target(
+            kind,
             "x * y",
             "x * y",
-            2,
             points2(&[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))]),
             rats(&[(6, 1), (15, 1), (35, 1)]),
         )),
-        "div" => Ok(target(
+        TargetKind::Div => Ok(target(
+            kind,
             "x / y",
             "x / y",
-            2,
             points2(&[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))]),
             rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
-        "neg" => Ok(target(
+        TargetKind::Neg => Ok(target(
+            kind,
             "-x",
             "(-x)",
-            1,
             points1(&[(2, 1), (3, 1), (5, 1)]),
             rats(&[(-2, 1), (-3, 1), (-5, 1)]),
         )),
-        "recip" => Ok(target(
+        TargetKind::Recip => Ok(target(
+            kind,
             "1/x",
             "(1.0 / x)",
-            1,
             points1(&[(2, 1), (3, 1), (5, 1)]),
             rats(&[(1, 2), (1, 3), (1, 5)]),
         )),
-        "sqr" => Ok(target(
+        TargetKind::Sqr => Ok(target(
+            kind,
             "x^2",
             "(x * x)",
-            1,
             points1(&[(2, 1), (3, 1), (5, 1)]),
             rats(&[(4, 1), (9, 1), (25, 1)]),
         )),
-        "half" => Ok(target(
+        TargetKind::Half => Ok(target(
+            kind,
             "x/2",
             "(x / 2.0)",
-            1,
             points1(&[(4, 1), (6, 1), (10, 1)]),
             rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
-        "sqrt" => Ok(target(
+        TargetKind::Sqrt => Ok(target(
+            kind,
             "sqrt(x)",
             "sqrt(x)",
-            1,
             points1(&[(4, 1), (9, 1), (25, 1)]),
             rats(&[(2, 1), (3, 1), (5, 1)]),
         )),
-        "exp" => {
+        TargetKind::Exp => {
             let eval_points = points1(&[(2, 1), (3, 1), (5, 1)]);
             Ok(target(
+                kind,
                 "exp(x)",
                 "exp(x)",
-                1,
                 eval_points.clone(),
                 dag_targets(eval_points.len(), target_exp),
             ))
         }
-        "ln" => {
+        TargetKind::Ln => {
             let eval_points = points1(&[(2, 1), (3, 1), (5, 1)]);
             Ok(target(
+                kind,
                 "ln(x)",
                 "log(x)",
-                1,
                 eval_points.clone(),
                 dag_targets(eval_points.len(), target_ln),
             ))
         }
-        _ => Err(format!("Unknown target: {name}")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const TARGETS: &[(&str, usize)] = &[
-        ("exp", 1),
-        ("ln", 1),
-        ("neg", 1),
-        ("recip", 1),
-        ("sub", 2),
-        ("add", 2),
-        ("mul", 2),
-        ("div", 2),
-        ("sqr", 1),
-        ("half", 1),
-        ("sqrt", 1),
-    ];
+    use expr_dag::target_catalog::KernelTargetExpr;
 
     #[test]
     fn target_metadata_matches_eval_points() {
-        for &(name, target_vars) in TARGETS {
+        for &spec in target_catalog::TARGET_CATALOG {
+            let name = spec.name();
             let target = get_target(name).unwrap();
-            assert_eq!(target.target_vars, target_vars, "{name}");
+            assert_eq!(target.target_vars, spec.target_vars(), "{name}");
             assert_eq!(target.eval_points.len(), target.targets.len(), "{name}");
             for point in &target.eval_points {
-                assert_eq!(point.len(), target_vars, "{name}");
+                assert_eq!(point.len(), spec.target_vars(), "{name}");
                 assert!(
                     point.iter().all(|&(_, den)| den != 97),
                     "{name} still uses a sentinel eval-point denominator"
@@ -227,6 +222,46 @@ mod tests {
                     point.iter().all(|&(num, _)| num != 97),
                     "{name} still uses a sentinel eval-point numerator"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_kernel_target_exprs_match_tree_search_targets() {
+        for kind in target_catalog::gpu_rewrite_targets() {
+            let name = kind.name();
+            let kernel_expr = kind
+                .kernel_expr()
+                .unwrap_or_else(|| panic!("GPU target {name} missing kernel expression"));
+            let target = get_target(name).unwrap();
+            assert_eq!(
+                kernel_expr.target_vars(),
+                target.target_vars,
+                "{name} kernel expr arity drifted from target metadata"
+            );
+
+            for (idx, point) in target.eval_points.iter().enumerate() {
+                let mut dag = ExprDag::new();
+                let vars = point
+                    .iter()
+                    .map(|&(p, q)| dag.rat(p, q))
+                    .collect::<Vec<_>>();
+                let actual = eval_kernel_target_expr(&mut dag, kernel_expr, &vars);
+                match target.targets[idx] {
+                    TargetMatch::Rat(p, q) => {
+                        assert!(
+                            dag.is_rat(actual, p, q),
+                            "{name} kernel expr disagrees with rational target at point {point:?}"
+                        );
+                    }
+                    TargetMatch::Dag(f) => {
+                        let expected = f(&mut dag, &vars);
+                        assert_eq!(
+                            actual, expected,
+                            "{name} kernel expr disagrees with DAG target at point {point:?}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -245,6 +280,67 @@ mod tests {
         }
     }
 
+    fn eval_kernel_target_expr(
+        dag: &mut dyn DagOps,
+        expr: &KernelTargetExpr,
+        vars: &[NodeId],
+    ) -> NodeId {
+        match expr {
+            KernelTargetExpr::Var(idx) => vars[*idx as usize],
+            KernelTargetExpr::Rat(value) => dag.rat(*value as i64, 1),
+            KernelTargetExpr::Exp(child) => {
+                let child = eval_kernel_target_expr(dag, child, vars);
+                dag.exp(child)
+            }
+            KernelTargetExpr::Ln(child) => {
+                let child = eval_kernel_target_expr(dag, child, vars);
+                dag.ln(child)
+            }
+            KernelTargetExpr::Recip(child) => {
+                let child = eval_kernel_target_expr(dag, child, vars);
+                kernel_recip(dag, child)
+            }
+            KernelTargetExpr::Sub(left, right) => {
+                let left = eval_kernel_target_expr(dag, left, vars);
+                let right = eval_kernel_target_expr(dag, right, vars);
+                dag.sub(left, right)
+            }
+            KernelTargetExpr::Add(left, right) => {
+                let left = eval_kernel_target_expr(dag, left, vars);
+                let right = eval_kernel_target_expr(dag, right, vars);
+                kernel_add(dag, left, right)
+            }
+            KernelTargetExpr::Mul(left, right) => {
+                let left = eval_kernel_target_expr(dag, left, vars);
+                let right = eval_kernel_target_expr(dag, right, vars);
+                kernel_mul(dag, left, right)
+            }
+        }
+    }
+
+    fn kernel_neg(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
+        let zero = dag.rat(0, 1);
+        dag.sub(zero, x)
+    }
+
+    fn kernel_add(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
+        let neg_y = kernel_neg(dag, y);
+        dag.sub(x, neg_y)
+    }
+
+    fn kernel_mul(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
+        let ln_x = dag.ln(x);
+        let ln_y = dag.ln(y);
+        let sum = kernel_add(dag, ln_x, ln_y);
+        dag.exp(sum)
+    }
+
+    fn kernel_recip(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
+        let ln_x = dag.ln(x);
+        let neg_ln_x = kernel_neg(dag, ln_x);
+        dag.exp(neg_ln_x)
+    }
+
     #[test]
     fn c_arg_lists_are_variable_count_driven() {
         assert_eq!(c_args_for_vars(1), "double x");
@@ -259,15 +355,24 @@ mod tests {
     #[cfg(feature = "gpu")]
     #[test]
     fn gpu_rewrite_target_manifest_matches_local_targets() {
+        let expected_gpu_targets: Vec<_> = target_catalog::gpu_rewrite_targets()
+            .map(|entry| entry.name())
+            .collect();
+        assert_eq!(
+            gpu_search::gpu_search_rewrite_supported_targets(),
+            expected_gpu_targets.as_slice()
+        );
         for &name in gpu_search::gpu_search_rewrite_supported_targets() {
             let target = get_target(name).unwrap_or_else(|e| {
                 panic!("gpu-search exposes target '{name}' missing from tree-search: {e}")
             });
+            let spec = target_catalog::get(name).unwrap();
             assert_eq!(
                 gpu_search::gpu_search_rewrite_target_vars(name),
-                Some(target.target_vars),
+                Some(spec.target_vars()),
                 "{name}"
             );
+            assert_eq!(target.target_vars, spec.target_vars(), "{name}");
         }
     }
 }

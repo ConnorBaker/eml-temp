@@ -131,6 +131,17 @@ fn scheme_a_target_fingerprint_matches_fp128_lo() {
 }
 
 #[test]
+fn scheme_a_target_fingerprints_cover_gpu_target_catalog() {
+    for target in expr_dag::target_catalog::gpu_rewrite_targets() {
+        assert!(
+            scheme_a_target_fingerprint(target.name()).is_some(),
+            "Scheme A target fingerprint missing catalog target {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn default_binary_seeds_scheme_a_has_all_four_leaves() {
     let seeds = default_binary_seeds_scheme_a();
     assert_eq!(seeds.len(), 4, "EML has four binary-pipeline seeds");

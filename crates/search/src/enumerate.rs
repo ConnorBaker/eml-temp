@@ -111,12 +111,13 @@ impl FixedSearchBase<3> for Tt {
     }
 }
 
-pub trait FixedLeafPolicy<const TARGET_VARS: usize> {
+pub trait LeafValuePolicy {
     const POLICY: LeafPolicy;
 
-    fn num_types() -> u64;
+    fn num_types_for(target_vars: usize) -> u64;
 
-    fn fill_values(
+    fn fill_values_for_vars(
+        target_vars: usize,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
         var_values: &mut [NodeId; MAX_STACK_LEAVES],
@@ -124,15 +125,10 @@ pub trait FixedLeafPolicy<const TARGET_VARS: usize> {
     ) -> usize;
 }
 
-pub struct MinimalLeaves;
-pub struct FullExtendedRealLeaves;
-
-impl<const TARGET_VARS: usize> FixedLeafPolicy<TARGET_VARS> for MinimalLeaves {
-    const POLICY: LeafPolicy = LeafPolicy::Minimal;
-
+pub trait FixedLeafPolicy<const TARGET_VARS: usize>: LeafValuePolicy {
     #[inline]
     fn num_types() -> u64 {
-        (TARGET_VARS + 2) as u64
+        Self::num_types_for(TARGET_VARS)
     }
 
     #[inline]
@@ -142,56 +138,119 @@ impl<const TARGET_VARS: usize> FixedLeafPolicy<TARGET_VARS> for MinimalLeaves {
         var_values: &mut [NodeId; MAX_STACK_LEAVES],
         leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
     ) -> usize {
-        debug_assert_eq!(eval_point.len(), TARGET_VARS);
+        Self::fill_values_for_vars(TARGET_VARS, dag, eval_point, var_values, leaf_values)
+    }
+}
+
+pub struct MinimalLeaves;
+pub struct FullExtendedRealLeaves;
+
+impl LeafValuePolicy for MinimalLeaves {
+    const POLICY: LeafPolicy = LeafPolicy::Minimal;
+
+    #[inline]
+    fn num_types_for(target_vars: usize) -> u64 {
+        (target_vars + 2) as u64
+    }
+
+    #[inline]
+    fn fill_values_for_vars(
+        target_vars: usize,
+        dag: &mut SearchDag,
+        eval_point: &[(i64, u64)],
+        var_values: &mut [NodeId; MAX_STACK_LEAVES],
+        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+    ) -> usize {
+        debug_assert_eq!(eval_point.len(), target_vars);
         assert!(
-            TARGET_VARS + 2 <= MAX_STACK_LEAVES,
-            "minimal fixed leaf map supports at most {} target variables",
+            target_vars + 2 <= MAX_STACK_LEAVES,
+            "minimal leaf map supports at most {} target variables",
             MAX_STACK_LEAVES - 2
         );
         leaf_values[0] = dag.rat(1, 1);
-        for idx in 0..TARGET_VARS {
+        for idx in 0..target_vars {
             let (num, den) = eval_point[idx];
             let var = dag.rat(num, den);
             var_values[idx] = var;
             leaf_values[idx + 1] = var;
         }
-        leaf_values[TARGET_VARS + 1] = dag.neginf();
-        TARGET_VARS + 2
+        leaf_values[target_vars + 1] = dag.neginf();
+        target_vars + 2
     }
 }
 
-impl<const TARGET_VARS: usize> FixedLeafPolicy<TARGET_VARS> for FullExtendedRealLeaves {
+impl<const TARGET_VARS: usize> FixedLeafPolicy<TARGET_VARS> for MinimalLeaves {}
+
+impl LeafValuePolicy for FullExtendedRealLeaves {
     const POLICY: LeafPolicy = LeafPolicy::FullExtendedReal;
 
     #[inline]
-    fn num_types() -> u64 {
-        (TARGET_VARS + 4) as u64
+    fn num_types_for(target_vars: usize) -> u64 {
+        (target_vars + 4) as u64
     }
 
     #[inline]
-    fn fill_values(
+    fn fill_values_for_vars(
+        target_vars: usize,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
         var_values: &mut [NodeId; MAX_STACK_LEAVES],
         leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
     ) -> usize {
-        debug_assert_eq!(eval_point.len(), TARGET_VARS);
+        debug_assert_eq!(eval_point.len(), target_vars);
         assert!(
-            TARGET_VARS + 4 <= MAX_STACK_LEAVES,
-            "full fixed leaf map supports at most {} target variables",
+            target_vars + 4 <= MAX_STACK_LEAVES,
+            "full leaf map supports at most {} target variables",
             MAX_STACK_LEAVES - 4
         );
         leaf_values[0] = dag.neginf();
         leaf_values[1] = dag.rat(0, 1);
         leaf_values[2] = dag.rat(1, 1);
         leaf_values[3] = dag.posinf();
-        for idx in 0..TARGET_VARS {
+        for idx in 0..target_vars {
             let (num, den) = eval_point[idx];
             let var = dag.rat(num, den);
             var_values[idx] = var;
             leaf_values[idx + 4] = var;
         }
-        TARGET_VARS + 4
+        target_vars + 4
+    }
+}
+
+impl<const TARGET_VARS: usize> FixedLeafPolicy<TARGET_VARS> for FullExtendedRealLeaves {}
+
+#[inline]
+pub fn num_leaf_types(policy: LeafPolicy, target_vars: usize) -> u64 {
+    match policy {
+        LeafPolicy::Minimal => MinimalLeaves::num_types_for(target_vars),
+        LeafPolicy::FullExtendedReal => FullExtendedRealLeaves::num_types_for(target_vars),
+    }
+}
+
+#[inline]
+pub fn fill_leaf_values_for_policy(
+    policy: LeafPolicy,
+    target_vars: usize,
+    dag: &mut SearchDag,
+    eval_point: &[(i64, u64)],
+    var_values: &mut [NodeId; MAX_STACK_LEAVES],
+    leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+) -> usize {
+    match policy {
+        LeafPolicy::Minimal => MinimalLeaves::fill_values_for_vars(
+            target_vars,
+            dag,
+            eval_point,
+            var_values,
+            leaf_values,
+        ),
+        LeafPolicy::FullExtendedReal => FullExtendedRealLeaves::fill_values_for_vars(
+            target_vars,
+            dag,
+            eval_point,
+            var_values,
+            leaf_values,
+        ),
     }
 }
 
@@ -332,7 +391,7 @@ pub fn format_tree_sexp_nary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use expr_dag::Tt;
+    use expr_dag::{Base, Expr, LeafKind, Tt};
 
     #[test]
     fn fuss_catalan_binary_and_ternary_known_values() {
@@ -352,5 +411,97 @@ mod tests {
 
         assert_eq!(sexp, "(T (One) (Var 0) (Var 1))");
         assert_eq!(offset, 3);
+    }
+
+    #[test]
+    fn leaf_value_policies_match_base_leaf_order() {
+        let eval_point = [(2, 1), (3, 1), (5, 2)];
+
+        for policy in [LeafPolicy::Minimal, LeafPolicy::FullExtendedReal] {
+            let leaves = Eml.leaves_for_policy(eval_point.len(), policy);
+            let mut dag = SearchDag::new();
+            let mut vars = [NodeId::ZERO; MAX_STACK_LEAVES];
+            let mut values = [NodeId::ZERO; MAX_STACK_LEAVES];
+
+            let len = fill_leaf_values_for_policy(
+                policy,
+                eval_point.len(),
+                &mut dag,
+                &eval_point,
+                &mut vars,
+                &mut values,
+            );
+
+            assert_eq!(len, leaves.len());
+            for (leaf, value) in leaves.iter().zip(values[..len].iter()) {
+                assert_eq!(
+                    *dag.get(*value),
+                    expected_leaf_expr(leaf.kind, &eval_point),
+                    "leaf {:?} should match Base::leaves_for_policy order",
+                    leaf.kind
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_and_dynamic_leaf_policies_fill_identically() {
+        let eval_point = [(2, 1), (3, 1), (5, 2)];
+
+        assert_fixed_dynamic_fill_equal::<MinimalLeaves, 3>(LeafPolicy::Minimal, &eval_point);
+        assert_fixed_dynamic_fill_equal::<FullExtendedRealLeaves, 3>(
+            LeafPolicy::FullExtendedReal,
+            &eval_point,
+        );
+    }
+
+    fn expected_leaf_expr(kind: LeafKind, eval_point: &[(i64, u64)]) -> Expr {
+        match kind {
+            LeafKind::NegInf => Expr::NegInf,
+            LeafKind::Zero => Expr::Rat(0, 1),
+            LeafKind::One => Expr::Rat(1, 1),
+            LeafKind::PosInf => Expr::PosInf,
+            LeafKind::Var(idx) => {
+                let (num, den) = eval_point[idx];
+                Expr::Rat(num, den)
+            }
+        }
+    }
+
+    fn assert_fixed_dynamic_fill_equal<P, const TARGET_VARS: usize>(
+        policy: LeafPolicy,
+        eval_point: &[(i64, u64); TARGET_VARS],
+    ) where
+        P: FixedLeafPolicy<TARGET_VARS>,
+    {
+        let mut fixed_dag = SearchDag::new();
+        let mut fixed_vars = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut fixed_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let fixed_len = P::fill_values(
+            &mut fixed_dag,
+            eval_point,
+            &mut fixed_vars,
+            &mut fixed_values,
+        );
+
+        let mut dynamic_dag = SearchDag::new();
+        let mut dynamic_vars = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut dynamic_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let dynamic_len = fill_leaf_values_for_policy(
+            policy,
+            TARGET_VARS,
+            &mut dynamic_dag,
+            eval_point,
+            &mut dynamic_vars,
+            &mut dynamic_values,
+        );
+
+        assert_eq!(fixed_len, dynamic_len);
+        for idx in 0..fixed_len {
+            assert_eq!(
+                *fixed_dag.get(fixed_values[idx]),
+                *dynamic_dag.get(dynamic_values[idx])
+            );
+        }
     }
 }

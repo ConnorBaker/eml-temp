@@ -115,6 +115,7 @@
 //! fine empirically; the 128-bit version is forward-looking.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
+use expr_dag::target_catalog::{KernelTargetExpr, TargetKind};
 use rayon::prelude::*;
 
 #[cfg(feature = "scheme-a")]
@@ -1209,16 +1210,12 @@ pub fn binary_fp_with_commutativity(
 }
 
 pub fn binary_fp(disc: u8, left: u128, right: u128) -> u128 {
-    binary_fp_with_commutativity(disc, left, right, is_eml_commutative_disc(disc))
-}
-
-/// Matches the kernel's disc layout: 9=Sub (non-commutative),
-/// 10=Add, 11=Mul (commutative). Kept as a small free function so
-/// the sort condition in `binary_fp` and any future caller share
-/// one predicate.
-#[inline]
-fn is_eml_commutative_disc(disc: u8) -> bool {
-    disc == 10 || disc == 11
+    binary_fp_with_commutativity(
+        disc,
+        left,
+        right,
+        FrontierDiscLayout::eml().is_commutative(disc),
+    )
 }
 
 /// Rat literal fingerprint: (disc=Rat, value). Exposed `pub(crate)`
@@ -1253,56 +1250,193 @@ pub fn default_binary_seeds_tt() -> Vec<(u8, u128)> {
     ]
 }
 
-pub fn target_fingerprint(name: &str) -> Option<u128> {
-    let h_var0 = nullary_fingerprint(3);
-    let h_var1 = nullary_fingerprint(4);
-    match name {
-        "mul" => Some(binary_fp(11, h_var0, h_var1)),
-        "sub" => Some(binary_fp(9, h_var0, h_var1)),
-        "add" => Some(binary_fp(10, h_var0, h_var1)),
-        "exp" => Some(unary_fp(6, h_var0)),
-        "ln" => Some(unary_fp(7, h_var0)),
-        "sqr" => Some(binary_fp(11, h_var0, h_var0)),
-        "recip" => Some(unary_fp(8, h_var0)),
-        "neg" => {
-            // neg(x) = Sub(0, x). Pool: RatZero at idx 1, Var0 at idx 5.
-            let h_zero = rat_fingerprint(0);
-            Some(binary_fp(9, h_zero, h_var0))
+pub(crate) fn frontier_target_kind(name: &str) -> Option<TargetKind> {
+    let target = expr_dag::target_catalog::get(name)?;
+    target.gpu_supported().then_some(target)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FrontierDiscLayout {
+    rat: u8,
+    exp: u8,
+    ln: u8,
+    recip: u8,
+    sub: u8,
+    add: u8,
+    mul: u8,
+}
+
+impl FrontierDiscLayout {
+    pub(crate) const fn eml() -> Self {
+        Self {
+            rat: 5,
+            exp: 6,
+            ln: 7,
+            recip: 8,
+            sub: 9,
+            add: 10,
+            mul: 11,
         }
-        "div" => {
-            // div(x, y) = Mul(x, Recip(y)). Mul is commutative, so
-            // binary_fp sorts its children by hash internally.
-            let h_recip_y = unary_fp(8, h_var1);
-            Some(binary_fp(11, h_var0, h_recip_y))
+    }
+
+    pub(crate) const fn tt() -> Self {
+        Self {
+            rat: 6,
+            exp: 7,
+            ln: 8,
+            recip: 9,
+            sub: 10,
+            add: 11,
+            mul: 12,
         }
-        _ => None,
+    }
+
+    pub(crate) const fn rat_disc(self) -> u8 {
+        self.rat
+    }
+
+    pub(crate) const fn exp_disc(self) -> u8 {
+        self.exp
+    }
+
+    pub(crate) const fn ln_disc(self) -> u8 {
+        self.ln
+    }
+
+    pub(crate) const fn recip_disc(self) -> u8 {
+        self.recip
+    }
+
+    pub(crate) const fn sub_disc(self) -> u8 {
+        self.sub
+    }
+
+    pub(crate) const fn add_disc(self) -> u8 {
+        self.add
+    }
+
+    pub(crate) const fn mul_disc(self) -> u8 {
+        self.mul
+    }
+
+    #[inline]
+    pub(crate) fn is_commutative(self, disc: u8) -> bool {
+        disc == self.add || disc == self.mul
     }
 }
 
-pub fn tt_target_fingerprint(name: &str) -> Option<u128> {
-    let h_var0 = nullary_fingerprint(3);
-    let h_var1 = nullary_fingerprint(4);
-    let tt_binary = |disc, left, right| {
-        binary_fp_with_commutativity(disc, left, right, matches!(disc, 11 | 12))
-    };
-    match name {
-        "mul" => Some(tt_binary(12, h_var0, h_var1)),
-        "sub" => Some(tt_binary(10, h_var0, h_var1)),
-        "add" => Some(tt_binary(11, h_var0, h_var1)),
-        "exp" => Some(unary_fp(7, h_var0)),
-        "ln" => Some(unary_fp(8, h_var0)),
-        "sqr" => Some(tt_binary(12, h_var0, h_var0)),
-        "recip" => Some(unary_fp(9, h_var0)),
-        "neg" => {
-            let h_zero = rat_fingerprint_with_disc(6, 0);
-            Some(tt_binary(10, h_zero, h_var0))
-        }
-        "div" => {
-            let h_recip_y = unary_fp(9, h_var1);
-            Some(tt_binary(12, h_var0, h_recip_y))
-        }
-        _ => None,
+pub(crate) trait TargetFingerprintOps {
+    type Fingerprint: Copy;
+
+    fn nullary(disc: u8) -> Self::Fingerprint;
+    fn rat(disc: u8, value: i8) -> Self::Fingerprint;
+    fn unary(disc: u8, child: Self::Fingerprint) -> Self::Fingerprint;
+    fn binary(
+        disc: u8,
+        left: Self::Fingerprint,
+        right: Self::Fingerprint,
+        is_commutative: bool,
+    ) -> Self::Fingerprint;
+}
+
+struct Fp128TargetOps;
+
+impl TargetFingerprintOps for Fp128TargetOps {
+    type Fingerprint = u128;
+
+    #[inline]
+    fn nullary(disc: u8) -> Self::Fingerprint {
+        nullary_fingerprint(disc)
     }
+
+    #[inline]
+    fn rat(disc: u8, value: i8) -> Self::Fingerprint {
+        rat_fingerprint_with_disc(disc, value)
+    }
+
+    #[inline]
+    fn unary(disc: u8, child: Self::Fingerprint) -> Self::Fingerprint {
+        unary_fp(disc, child)
+    }
+
+    #[inline]
+    fn binary(
+        disc: u8,
+        left: Self::Fingerprint,
+        right: Self::Fingerprint,
+        is_commutative: bool,
+    ) -> Self::Fingerprint {
+        binary_fp_with_commutativity(disc, left, right, is_commutative)
+    }
+}
+
+pub(crate) fn target_fingerprint_for_ops<O: TargetFingerprintOps>(
+    kind: TargetKind,
+    layout: FrontierDiscLayout,
+) -> O::Fingerprint {
+    let expr = kind
+        .kernel_expr()
+        .unwrap_or_else(|| panic!("GPU target {} missing kernel expression", kind.name()));
+    target_expr_fingerprint_for_ops::<O>(expr, layout)
+}
+
+fn target_expr_fingerprint_for_ops<O: TargetFingerprintOps>(
+    expr: &KernelTargetExpr,
+    layout: FrontierDiscLayout,
+) -> O::Fingerprint {
+    match expr {
+        KernelTargetExpr::Var(idx) => O::nullary(3 + *idx),
+        KernelTargetExpr::Rat(value) => O::rat(layout.rat_disc(), *value),
+        KernelTargetExpr::Exp(child) => O::unary(
+            layout.exp_disc(),
+            target_expr_fingerprint_for_ops::<O>(child, layout),
+        ),
+        KernelTargetExpr::Ln(child) => O::unary(
+            layout.ln_disc(),
+            target_expr_fingerprint_for_ops::<O>(child, layout),
+        ),
+        KernelTargetExpr::Recip(child) => O::unary(
+            layout.recip_disc(),
+            target_expr_fingerprint_for_ops::<O>(child, layout),
+        ),
+        KernelTargetExpr::Sub(left, right) => {
+            let disc = layout.sub_disc();
+            O::binary(
+                disc,
+                target_expr_fingerprint_for_ops::<O>(left, layout),
+                target_expr_fingerprint_for_ops::<O>(right, layout),
+                layout.is_commutative(disc),
+            )
+        }
+        KernelTargetExpr::Add(left, right) => {
+            let disc = layout.add_disc();
+            O::binary(
+                disc,
+                target_expr_fingerprint_for_ops::<O>(left, layout),
+                target_expr_fingerprint_for_ops::<O>(right, layout),
+                layout.is_commutative(disc),
+            )
+        }
+        KernelTargetExpr::Mul(left, right) => {
+            let disc = layout.mul_disc();
+            O::binary(
+                disc,
+                target_expr_fingerprint_for_ops::<O>(left, layout),
+                target_expr_fingerprint_for_ops::<O>(right, layout),
+                layout.is_commutative(disc),
+            )
+        }
+    }
+}
+
+pub fn target_fingerprint(name: &str) -> Option<u128> {
+    frontier_target_kind(name)
+        .map(|kind| target_fingerprint_for_ops::<Fp128TargetOps>(kind, FrontierDiscLayout::eml()))
+}
+
+pub fn tt_target_fingerprint(name: &str) -> Option<u128> {
+    frontier_target_kind(name)
+        .map(|kind| target_fingerprint_for_ops::<Fp128TargetOps>(kind, FrontierDiscLayout::tt()))
 }
 
 pub struct FrontierSearchResult {
@@ -2460,6 +2594,26 @@ mod hook_tests {
             Some(binary_fp_with_commutativity(10, h_var1, h_var0, false)),
             "TT Sub disc 10 must not be treated as commutative"
         );
+    }
+
+    #[test]
+    fn frontier_target_fingerprints_cover_gpu_target_catalog() {
+        for target in expr_dag::target_catalog::gpu_rewrite_targets() {
+            assert!(
+                target_fingerprint(target.name()).is_some(),
+                "EML frontier target fingerprint missing catalog target {}",
+                target.name()
+            );
+            assert!(
+                tt_target_fingerprint(target.name()).is_some(),
+                "TT frontier target fingerprint missing catalog target {}",
+                target.name()
+            );
+        }
+        assert!(target_fingerprint("half").is_none());
+        assert!(target_fingerprint("sqrt").is_none());
+        assert!(tt_target_fingerprint("half").is_none());
+        assert!(tt_target_fingerprint("sqrt").is_none());
     }
 
     #[test]

@@ -46,6 +46,21 @@ fn ptx_text_at(path: &str) -> String {
     })
 }
 
+fn generated_kernel_ptx_path(
+    workload: gpu_search::kernel_manifest::AotKernelWorkload,
+    base_name: &str,
+) -> String {
+    use gpu_search::kernel_manifest::AotKernelWorkload;
+
+    match (workload, base_name) {
+        (AotKernelWorkload::Search, "eml") => search_ptx_path(),
+        (AotKernelWorkload::Search, "tt") => tt_search_ptx_path(),
+        (AotKernelWorkload::Pilot, "eml") => pilot_ptx_path(),
+        (AotKernelWorkload::Pilot, "tt") => tt_pilot_ptx_path(),
+        _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
+    }
+}
+
 /// Reads the search kernel PTX. The other kernels each have
 /// their own reader; call them by name rather than reaching through
 /// sibling paths so that a build.rs rename surfaces here and not in
@@ -116,29 +131,28 @@ fn kernel_ptx_line_count_within_budget() {
 /// Missing them indicates a launch-bounds or visibility regression.
 #[test]
 fn both_batched_kernels_present() {
-    use gpu_search::kernels;
-    let ptx = ptx_text();
+    use gpu_search::kernel_manifest::{self, AotKernelWorkload};
+
+    let search_specs = kernel_manifest::all_kernel_specializations()
+        .into_iter()
+        .filter(|spec| spec.workload == AotKernelWorkload::Search)
+        .collect::<Vec<_>>();
     assert!(
-        ptx.contains(kernels::SEARCH_VARS1),
-        "vars1 batched kernel ({}) missing from PTX",
-        kernels::SEARCH_VARS1
+        search_specs.len() >= 2,
+        "generated manifest should contain search kernels"
     );
-    assert!(
-        ptx.contains(kernels::SEARCH_VARS2),
-        "vars2 batched kernel ({}) missing from PTX",
-        kernels::SEARCH_VARS2
-    );
-    let tt_ptx = ptx_text_at(&tt_search_ptx_path());
-    assert!(
-        tt_ptx.contains(kernels::TT_SEARCH_VARS1),
-        "TT vars1 batched kernel ({}) missing from PTX",
-        kernels::TT_SEARCH_VARS1
-    );
-    assert!(
-        tt_ptx.contains(kernels::TT_SEARCH_VARS2),
-        "TT vars2 batched kernel ({}) missing from PTX",
-        kernels::TT_SEARCH_VARS2
-    );
+    for spec in search_specs {
+        let path = generated_kernel_ptx_path(spec.workload, spec.base_name);
+        let ptx = ptx_text_at(&path);
+        assert!(
+            ptx.contains(spec.kernel_name),
+            "generated search kernel {:?}/{} vars{} ({}) missing from PTX",
+            spec.workload,
+            spec.base_name,
+            spec.target_vars,
+            spec.kernel_name
+        );
+    }
 }
 
 /// vprintf-free check extends to the non-search PTX blobs: none of the
@@ -193,17 +207,22 @@ fn production_ptx_has_no_extended_leaf_globals() {
 /// Expected entry points are present in each PTX blob.
 #[test]
 fn per_kernel_entry_points_present() {
+    use gpu_search::kernel_manifest;
     use gpu_search::kernels;
-    let tt_search = ptx_text_at(&tt_search_ptx_path());
-    assert!(tt_search.contains(kernels::TT_SEARCH_VARS1));
-    assert!(tt_search.contains(kernels::TT_SEARCH_VARS2));
-    let pilot = ptx_text_at(&pilot_ptx_path());
-    assert!(pilot.contains(kernels::PILOT_VARS1));
-    assert!(pilot.contains(kernels::PILOT_VARS2));
-    let tt_pilot = ptx_text_at(&tt_pilot_ptx_path());
-    assert!(tt_pilot.contains(kernels::TT_PILOT_VARS1));
-    assert!(tt_pilot.contains(kernels::TT_PILOT_VARS2));
-    assert!(tt_pilot.contains(kernels::TT_PILOT_VARS3));
+
+    for spec in kernel_manifest::all_kernel_specializations() {
+        let path = generated_kernel_ptx_path(spec.workload, spec.base_name);
+        let ptx = ptx_text_at(&path);
+        assert!(
+            ptx.contains(spec.kernel_name),
+            "generated {:?}/{} vars{} kernel ({}) missing from PTX",
+            spec.workload,
+            spec.base_name,
+            spec.target_vars,
+            spec.kernel_name
+        );
+    }
+
     let frontier = ptx_text_at(&frontier_ptx_path());
     assert!(frontier.contains(kernels::FRONTIER_BINARY));
     let tt_frontier = ptx_text_at(&tt_frontier_ptx_path());
