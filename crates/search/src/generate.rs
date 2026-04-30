@@ -206,9 +206,7 @@ impl TargetPlan for DynamicTarget<'_> {
     fn matches(&self, idx: usize, dag: &mut SearchDag, result: NodeId, vars: &[NodeId]) -> bool {
         match &self.target.targets[idx] {
             TargetMatch::Rat(p, q) => dag.is_rat(result, *p, *q),
-            TargetMatch::KernelExpr(expr) => {
-                result == targets::eval_kernel_target_expr(dag, expr, vars)
-            }
+            TargetMatch::KernelExpr(expr) => result == expr.eval(dag, vars),
         }
     }
 }

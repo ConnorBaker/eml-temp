@@ -1,5 +1,7 @@
 //! Shared target metadata for CPU search and GPU rewrite manifests.
 
+use crate::{DagOps, NodeId};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TargetKind {
     Exp,
@@ -43,6 +45,63 @@ impl KernelTargetExpr {
             }
         }
     }
+
+    pub fn eval<D: DagOps + ?Sized>(self, dag: &mut D, vars: &[NodeId]) -> NodeId {
+        match self {
+            Self::Var(idx) => vars[idx as usize],
+            Self::Rat(value) => dag.rat(value as i64, 1),
+            Self::Exp(child) => {
+                let child = child.eval(dag, vars);
+                dag.exp(child)
+            }
+            Self::Ln(child) => {
+                let child = child.eval(dag, vars);
+                dag.ln(child)
+            }
+            Self::Recip(child) => {
+                let child = child.eval(dag, vars);
+                kernel_recip(dag, child)
+            }
+            Self::Sub(left, right) => {
+                let left = left.eval(dag, vars);
+                let right = right.eval(dag, vars);
+                dag.sub(left, right)
+            }
+            Self::Add(left, right) => {
+                let left = left.eval(dag, vars);
+                let right = right.eval(dag, vars);
+                kernel_add(dag, left, right)
+            }
+            Self::Mul(left, right) => {
+                let left = left.eval(dag, vars);
+                let right = right.eval(dag, vars);
+                kernel_mul(dag, left, right)
+            }
+        }
+    }
+}
+
+fn kernel_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
+    let zero = dag.rat(0, 1);
+    dag.sub(zero, x)
+}
+
+fn kernel_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
+    let neg_y = kernel_neg(dag, y);
+    dag.sub(x, neg_y)
+}
+
+fn kernel_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
+    let ln_x = dag.ln(x);
+    let ln_y = dag.ln(y);
+    let sum = kernel_add(dag, ln_x, ln_y);
+    dag.exp(sum)
+}
+
+fn kernel_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
+    let ln_x = dag.ln(x);
+    let neg_ln_x = kernel_neg(dag, ln_x);
+    dag.exp(neg_ln_x)
 }
 
 static VAR0_EXPR: KernelTargetExpr = KernelTargetExpr::Var(0);

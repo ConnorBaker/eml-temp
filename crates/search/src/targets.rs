@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind};
-use expr_dag::{DagOps, Expr, ExprDag, NodeId};
+use expr_dag::{Expr, ExprDag};
 
 #[derive(Clone, Copy)]
 pub enum TargetMatch {
@@ -113,74 +113,13 @@ fn kernel_target_matches(kind: TargetKind, eval_points: &[Vec<(i64, u64)>]) -> V
                 .iter()
                 .map(|&(p, q)| dag.rat(p, q))
                 .collect::<Vec<_>>();
-            let result = eval_kernel_target_expr(&mut dag, expr, &vars);
+            let result = expr.eval(&mut dag, &vars);
             match *dag.get(result) {
                 Expr::Rat(p, q) => TargetMatch::Rat(p, q),
                 _ => TargetMatch::KernelExpr(expr),
             }
         })
         .collect()
-}
-
-pub fn eval_kernel_target_expr(
-    dag: &mut dyn DagOps,
-    expr: &KernelTargetExpr,
-    vars: &[NodeId],
-) -> NodeId {
-    match expr {
-        KernelTargetExpr::Var(idx) => vars[*idx as usize],
-        KernelTargetExpr::Rat(value) => dag.rat(*value as i64, 1),
-        KernelTargetExpr::Exp(child) => {
-            let child = eval_kernel_target_expr(dag, child, vars);
-            dag.exp(child)
-        }
-        KernelTargetExpr::Ln(child) => {
-            let child = eval_kernel_target_expr(dag, child, vars);
-            dag.ln(child)
-        }
-        KernelTargetExpr::Recip(child) => {
-            let child = eval_kernel_target_expr(dag, child, vars);
-            kernel_recip(dag, child)
-        }
-        KernelTargetExpr::Sub(left, right) => {
-            let left = eval_kernel_target_expr(dag, left, vars);
-            let right = eval_kernel_target_expr(dag, right, vars);
-            dag.sub(left, right)
-        }
-        KernelTargetExpr::Add(left, right) => {
-            let left = eval_kernel_target_expr(dag, left, vars);
-            let right = eval_kernel_target_expr(dag, right, vars);
-            kernel_add(dag, left, right)
-        }
-        KernelTargetExpr::Mul(left, right) => {
-            let left = eval_kernel_target_expr(dag, left, vars);
-            let right = eval_kernel_target_expr(dag, right, vars);
-            kernel_mul(dag, left, right)
-        }
-    }
-}
-
-fn kernel_neg(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
-    let zero = dag.rat(0, 1);
-    dag.sub(zero, x)
-}
-
-fn kernel_add(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
-    let neg_y = kernel_neg(dag, y);
-    dag.sub(x, neg_y)
-}
-
-fn kernel_mul(dag: &mut dyn DagOps, x: NodeId, y: NodeId) -> NodeId {
-    let ln_x = dag.ln(x);
-    let ln_y = dag.ln(y);
-    let sum = kernel_add(dag, ln_x, ln_y);
-    dag.exp(sum)
-}
-
-fn kernel_recip(dag: &mut dyn DagOps, x: NodeId) -> NodeId {
-    let ln_x = dag.ln(x);
-    let neg_ln_x = kernel_neg(dag, ln_x);
-    dag.exp(neg_ln_x)
 }
 
 pub fn get_target(name: &str) -> Result<TargetDef, String> {
@@ -307,7 +246,7 @@ mod tests {
                     .iter()
                     .map(|&(p, q)| dag.rat(p, q))
                     .collect::<Vec<_>>();
-                let actual = eval_kernel_target_expr(&mut dag, kernel_expr, &vars);
+                let actual = kernel_expr.eval(&mut dag, &vars);
                 match target.targets[idx] {
                     TargetMatch::Rat(p, q) => {
                         assert!(
@@ -316,7 +255,7 @@ mod tests {
                         );
                     }
                     TargetMatch::KernelExpr(expr) => {
-                        let expected = eval_kernel_target_expr(&mut dag, expr, &vars);
+                        let expected = expr.eval(&mut dag, &vars);
                         assert_eq!(
                             actual, expected,
                             "{name} kernel expr disagrees with DAG target at point {point:?}"
@@ -335,7 +274,7 @@ mod tests {
         match target.targets[0] {
             TargetMatch::KernelExpr(expr) => {
                 let expected = dag.exp(x);
-                assert_eq!(eval_kernel_target_expr(&mut dag, expr, &[x]), expected);
+                assert_eq!(expr.eval(&mut dag, &[x]), expected);
             }
             TargetMatch::Rat(_, _) => panic!("exp must be represented as a kernel expression"),
         }
