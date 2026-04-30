@@ -38,8 +38,7 @@ pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
 
 pub fn gpu_search_rewrite_supports_target_for_base(base_name: &str, name: &str) -> bool {
     search_target_expected_vars(name).is_some_and(|target_vars| {
-        crate::launch_common::kernel_specialization(KernelWorkload::Search, base_name, target_vars)
-            .is_some()
+        kernel_for(KernelWorkload::Search, "search", base_name, target_vars).is_ok()
     })
 }
 

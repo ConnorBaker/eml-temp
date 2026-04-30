@@ -11,9 +11,21 @@
 #include "../../rewrite/algebra_laws.cuh"
 #include "../../rewrite_kernel_config.cuh"
 #include "../../backend/gpu/tt/handlers.cuh"
+#include "../../backend/gpu/tt/traits.cuh"
 #include "theory.cuh"
 
 namespace theory::tt {
+
+static_assert(backend::gpu::BasisTraitsComplete<backend::gpu::tt::tt_tag>,
+              "backend::gpu::BasisTraits<tt_tag> specialization is "
+              "incomplete — see backend/gpu/basis_traits.cuh for the "
+              "required member list.");
+
+static_assert(
+    backend::gpu::BasisTraits<backend::gpu::tt::tt_tag>::sort_commutative_before_hylo,
+    "TT commutative rules are authored in canonical child order; pre-hylo "
+    "sorting must stay enabled unless every operand-order-sensitive rule "
+    "is mirrored.");
 
 static_assert(rewrite::TheoryExhaustiveFor<TtTheory::Sig, TtTheory>::value,
               "Every op in TtTheory::Sig must have a ProgramFor specialization.");

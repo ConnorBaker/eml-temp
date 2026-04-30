@@ -152,13 +152,17 @@ pub fn search_expr_to_kernel(expr: &Sexp, basis: KernelBasis) -> Result<Sexp, St
     let Some(head) = items.first().and_then(Sexp::atom) else {
         return Err(format!("malformed expression: {expr}"));
     };
+    let args = &items[1..];
 
-    match (head, &items[1..]) {
+    if args.is_empty() {
+        if let Some(idx) = kernel_var_index(head) {
+            return kernel_var(idx, basis);
+        }
+    }
+
+    match (head, args) {
         ("One", []) => Ok(kernel_rat(1, 1)),
         ("NegInf" | "PosInf" | "Undef", []) => Ok(expr.clone()),
-        ("Var0", []) => kernel_var(0, basis),
-        ("Var1", []) => kernel_var(1, basis),
-        ("Var2", []) => kernel_var(2, basis),
         ("Var", [idx]) => {
             let idx = idx
                 .atom()
@@ -230,10 +234,7 @@ pub fn expand_basis_op(basis: KernelBasis, children: &[Sexp]) -> Result<Sexp, St
         (basis, children) => Err(format!(
             "basis {} expects {} kernel operands, got {}",
             basis.as_str(),
-            match basis {
-                KernelBasis::Eml => 2,
-                KernelBasis::Tt => 3,
-            },
+            basis.arity(),
             children.len()
         )),
     }
@@ -254,15 +255,16 @@ fn is_kernel_expr_with_vars(expr: &Sexp, max_vars: usize) -> bool {
             let Some(head) = items.first().and_then(Sexp::atom) else {
                 return false;
             };
-            let valid = match (head, items.len()) {
-                ("Var0" | "Var1" | "Var2", 1) => {
-                    kernel_var_index(head).is_some_and(|idx| idx < max_vars)
+            let valid = if items.len() == 1 {
+                kernel_var_index(head).is_some_and(|idx| idx < max_vars)
+                    || matches!(head, "Undef" | "NegInf" | "PosInf")
+            } else {
+                match (head, items.len()) {
+                    ("Exp" | "Ln" | "Recip" | "bigint" | "from-string", 2) => true,
+                    ("Rat", 2) => true,
+                    ("Mul" | "Sub" | "Add" | "bigrat", 3) => true,
+                    _ => false,
                 }
-                ("Undef" | "NegInf" | "PosInf", 1) => true,
-                ("Exp" | "Ln" | "Recip" | "bigint" | "from-string", 2) => true,
-                ("Rat", 2) => true,
-                ("Mul" | "Sub" | "Add" | "bigrat", 3) => true,
-                _ => false,
             };
             valid
                 && items[1..]

@@ -779,7 +779,7 @@ impl DagOps for ExprDag {
 /// This mirrors the CUDA kernels' bounded per-thread pool discipline: all
 /// intern tables are fixed arrays, `clear()` resets lengths only, and any
 /// capacity miss is an explicit error instead of a hidden allocation.
-pub const CPU_SEARCH_POOL_SIZE: usize = 128;
+pub const CPU_SEARCH_POOL_SIZE: usize = 256;
 pub type SearchDag = FixedExprDag<CPU_SEARCH_POOL_SIZE>;
 
 #[derive(Clone)]

@@ -6,38 +6,10 @@
  */
 
 #include "tt_search_basis.cuh"
+#include "kernel_entrypoint_macros.cuh"
 #include "rewrite_search_kernel.cuh"
 
-extern "C" __global__ void search_kernel_tt_vars1_batched(
-    const uint8_t* __restrict__ all_bytecodes,
-    uint32_t       num_instrs,
-    uint32_t       num_leaves,
-    uint32_t       num_shapes,
-    uint64_t       assignments_per_shape,
-    uint32_t       target_id,
-    uint64_t*      hit_global_ids,
-    uint32_t*      hit_count,
-    uint32_t*      overflow_count
-) {
-    search_kernel_batched_impl<TtSearchBasis, TargetVars::Vars1>(
-        all_bytecodes, num_instrs, num_leaves, num_shapes,
-        assignments_per_shape, target_id,
-        hit_global_ids, hit_count, overflow_count);
-}
-
-extern "C" __global__ void search_kernel_tt_vars2_batched(
-    const uint8_t* __restrict__ all_bytecodes,
-    uint32_t       num_instrs,
-    uint32_t       num_leaves,
-    uint32_t       num_shapes,
-    uint64_t       assignments_per_shape,
-    uint32_t       target_id,
-    uint64_t*      hit_global_ids,
-    uint32_t*      hit_count,
-    uint32_t*      overflow_count
-) {
-    search_kernel_batched_impl<TtSearchBasis, TargetVars::Vars2>(
-        all_bytecodes, num_instrs, num_leaves, num_shapes,
-        assignments_per_shape, target_id,
-        hit_global_ids, hit_count, overflow_count);
-}
+GPU_SEARCH_DEFINE_SEARCH_KERNEL(
+    search_kernel_tt_vars1_batched, TtSearchBasis, Vars1)
+GPU_SEARCH_DEFINE_SEARCH_KERNEL(
+    search_kernel_tt_vars2_batched, TtSearchBasis, Vars2)

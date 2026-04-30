@@ -473,7 +473,8 @@ fn main() {
                 // analyzes each layer, so early-termination isn't useful.
                 eprintln!("Running {base} frontier up to K={max_k} to build R_k...");
                 let result = if basis == SearchBasis::Tt {
-                    let seeds = gpu_search::default_binary_seeds_tt();
+                    let seeds =
+                        gpu_search::default_frontier_seeds_tt_for_vars(basis.arity() as usize);
                     render_witness = tt_witness_to_sexp;
                     audit_one = audit_layer_with_tt;
                     audit_faithful = audit_layer_with_tt_faithful;
@@ -492,7 +493,7 @@ fn main() {
                         }
                     }
                 } else {
-                    let seeds = gpu_search::default_binary_seeds();
+                    let seeds = gpu_search::default_frontier_seeds_for_vars(basis.arity() as usize);
                     render_witness = witness_to_sexp;
                     audit_one = audit_layer_with;
                     audit_faithful = audit_layer_with_faithful;

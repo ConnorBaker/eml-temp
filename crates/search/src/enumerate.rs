@@ -12,23 +12,31 @@ pub use expr_dag::shape::fuss_catalan_table;
 /// CPU and GPU search intentionally share this bounded per-candidate shape:
 /// searches that need more leaves should add a new explicit specialization
 /// instead of silently falling back to heap allocation in the hot loop.
-pub const MAX_STACK_LEAVES: usize = 16;
+pub const MAX_FIXED_LEAVES: usize = 32;
+
+/// Maximum number of distinct leaf values materialized per evaluation point.
+///
+/// This bounds the leaf alphabet `{constants..., Vars...}`, not the number of
+/// leaves in a candidate tree. Keeping it separate from [`MAX_FIXED_LEAVES`]
+/// avoids bloating the hot-loop `NodeId` scratch when we add deeper tree
+/// specializations.
+pub const MAX_LEAF_VALUES: usize = 16;
 
 /// Decode leaf code into a stack-allocated array (no heap allocation).
-/// Supports up to `MAX_STACK_LEAVES` leaves. Panics if
-/// `num_leaves > MAX_STACK_LEAVES`.
+/// Supports up to `MAX_FIXED_LEAVES` leaves. Panics if
+/// `num_leaves > MAX_FIXED_LEAVES`.
 #[inline(always)]
 pub fn leaf_code_to_stack(
     num_leaves: u32,
     mut code: u64,
     num_types: u64,
-) -> ([u8; MAX_STACK_LEAVES], usize) {
+) -> ([u8; MAX_FIXED_LEAVES], usize) {
     let n = num_leaves as usize;
     assert!(
-        n <= MAX_STACK_LEAVES,
-        "leaf_code_to_stack supports at most {MAX_STACK_LEAVES} leaves, got {n}"
+        n <= MAX_FIXED_LEAVES,
+        "leaf_code_to_stack supports at most {MAX_FIXED_LEAVES} leaves, got {n}"
     );
-    let mut leaves = [0u8; MAX_STACK_LEAVES];
+    let mut leaves = [0u8; MAX_FIXED_LEAVES];
     for i in (0..n).rev() {
         leaves[i] = (code % num_types) as u8;
         code /= num_types;
@@ -43,8 +51,8 @@ pub fn leaf_code_to_fixed<const NUM_LEAVES: usize>(
     num_types: u64,
 ) -> [u8; NUM_LEAVES] {
     assert!(
-        NUM_LEAVES <= MAX_STACK_LEAVES,
-        "leaf_code_to_fixed supports at most {MAX_STACK_LEAVES} leaves, got {NUM_LEAVES}"
+        NUM_LEAVES <= MAX_FIXED_LEAVES,
+        "leaf_code_to_fixed supports at most {MAX_FIXED_LEAVES} leaves, got {NUM_LEAVES}"
     );
     let mut leaves = [0u8; NUM_LEAVES];
     for i in (0..NUM_LEAVES).rev() {
@@ -120,8 +128,8 @@ pub trait LeafValuePolicy {
         target_vars: usize,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize;
 }
 
@@ -135,8 +143,8 @@ pub trait FixedLeafPolicy<const TARGET_VARS: usize>: LeafValuePolicy {
     fn fill_values(
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize {
         Self::fill_values_for_vars(TARGET_VARS, dag, eval_point, var_values, leaf_values)
     }
@@ -158,14 +166,14 @@ impl LeafValuePolicy for MinimalLeaves {
         target_vars: usize,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize {
         debug_assert_eq!(eval_point.len(), target_vars);
         assert!(
-            target_vars + 2 <= MAX_STACK_LEAVES,
+            target_vars + 2 <= MAX_LEAF_VALUES,
             "minimal leaf map supports at most {} target variables",
-            MAX_STACK_LEAVES - 2
+            MAX_LEAF_VALUES - 2
         );
         leaf_values[0] = dag.rat(1, 1);
         for idx in 0..target_vars {
@@ -194,14 +202,14 @@ impl LeafValuePolicy for FullExtendedRealLeaves {
         target_vars: usize,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize {
         debug_assert_eq!(eval_point.len(), target_vars);
         assert!(
-            target_vars + 4 <= MAX_STACK_LEAVES,
+            target_vars + 4 <= MAX_LEAF_VALUES,
             "full leaf map supports at most {} target variables",
-            MAX_STACK_LEAVES - 4
+            MAX_LEAF_VALUES - 4
         );
         leaf_values[0] = dag.neginf();
         leaf_values[1] = dag.rat(0, 1);
@@ -233,8 +241,8 @@ pub fn fill_leaf_values_for_policy(
     target_vars: usize,
     dag: &mut SearchDag,
     eval_point: &[(i64, u64)],
-    var_values: &mut [NodeId; MAX_STACK_LEAVES],
-    leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+    var_values: &mut [NodeId; MAX_LEAF_VALUES],
+    leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
 ) -> usize {
     match policy {
         LeafPolicy::Minimal => MinimalLeaves::fill_values_for_vars(
@@ -420,8 +428,8 @@ mod tests {
         for policy in [LeafPolicy::Minimal, LeafPolicy::FullExtendedReal] {
             let leaves = Eml.leaves_for_policy(eval_point.len(), policy);
             let mut dag = SearchDag::new();
-            let mut vars = [NodeId::ZERO; MAX_STACK_LEAVES];
-            let mut values = [NodeId::ZERO; MAX_STACK_LEAVES];
+            let mut vars = [NodeId::ZERO; MAX_LEAF_VALUES];
+            let mut values = [NodeId::ZERO; MAX_LEAF_VALUES];
 
             let len = fill_leaf_values_for_policy(
                 policy,
@@ -475,8 +483,8 @@ mod tests {
         P: FixedLeafPolicy<TARGET_VARS>,
     {
         let mut fixed_dag = SearchDag::new();
-        let mut fixed_vars = [NodeId::ZERO; MAX_STACK_LEAVES];
-        let mut fixed_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut fixed_vars = [NodeId::ZERO; MAX_LEAF_VALUES];
+        let mut fixed_values = [NodeId::ZERO; MAX_LEAF_VALUES];
         let fixed_len = P::fill_values(
             &mut fixed_dag,
             eval_point,
@@ -485,8 +493,8 @@ mod tests {
         );
 
         let mut dynamic_dag = SearchDag::new();
-        let mut dynamic_vars = [NodeId::ZERO; MAX_STACK_LEAVES];
-        let mut dynamic_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+        let mut dynamic_vars = [NodeId::ZERO; MAX_LEAF_VALUES];
+        let mut dynamic_values = [NodeId::ZERO; MAX_LEAF_VALUES];
         let dynamic_len = fill_leaf_values_for_policy(
             policy,
             TARGET_VARS,

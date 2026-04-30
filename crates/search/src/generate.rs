@@ -3,10 +3,10 @@
 use crate::basis::SearchBasis;
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
-    FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_STACK_LEAVES, MinimalLeaves,
-    evaluate_tree_specialized, evaluate_tree_tt_specialized, fill_leaf_values_for_policy,
-    format_tree_sexp_nary, fuss_catalan_table, increment_leaf_code, leaf_code_to_fixed,
-    num_leaf_types, pow_u64_const,
+    FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_FIXED_LEAVES, MAX_LEAF_VALUES,
+    MinimalLeaves, evaluate_tree_specialized, evaluate_tree_tt_specialized,
+    fill_leaf_values_for_policy, format_tree_sexp_nary, fuss_catalan_table, increment_leaf_code,
+    leaf_code_to_fixed, num_leaf_types, pow_u64_const,
 };
 use crate::kernel_rules::{ReductionCacheMeta, ReductionMode, build_reduction_preamble};
 use crate::targets::{self, TargetMatch};
@@ -25,8 +25,8 @@ trait LeafMap: Copy + Send + Sync {
         self,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize;
 }
 
@@ -70,8 +70,8 @@ where
         self,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize {
         P::fill_values(dag, eval_point, var_values, leaf_values)
     }
@@ -104,8 +104,8 @@ impl LeafMap for DynamicLeafMap {
         self,
         dag: &mut SearchDag,
         eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_STACK_LEAVES],
-        leaf_values: &mut [NodeId; MAX_STACK_LEAVES],
+        var_values: &mut [NodeId; MAX_LEAF_VALUES],
+        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize {
         fill_leaf_values_for_policy(
             self.policy,
@@ -126,28 +126,34 @@ trait TargetPlan: Copy + Send + Sync {
 }
 
 #[derive(Clone, Copy)]
-struct StaticRatTarget<const TARGET_VARS: usize, const NPOINTS: usize> {
-    eval_points: [[(i64, u64); TARGET_VARS]; NPOINTS],
-    expected: [(i64, u64); NPOINTS],
+enum StaticTargetMatch {
+    Rat(i64, u64),
+    KernelExpr(&'static target_catalog::KernelTargetExpr),
 }
 
-impl<const TARGET_VARS: usize, const NPOINTS: usize> StaticRatTarget<TARGET_VARS, NPOINTS> {
+#[derive(Clone, Copy)]
+struct StaticTarget<const TARGET_VARS: usize, const NPOINTS: usize> {
+    eval_points: [[(i64, u64); TARGET_VARS]; NPOINTS],
+    expected: [StaticTargetMatch; NPOINTS],
+}
+
+impl<const TARGET_VARS: usize, const NPOINTS: usize> StaticTarget<TARGET_VARS, NPOINTS> {
     fn from_target(target: &targets::TargetDef) -> Option<Self> {
         if target.target_vars != TARGET_VARS || target.eval_points.len() != NPOINTS {
             return None;
         }
         let mut eval_points = [[(0, 1); TARGET_VARS]; NPOINTS];
-        let mut expected = [(0, 1); NPOINTS];
+        let mut expected = [StaticTargetMatch::Rat(0, 1); NPOINTS];
         for idx in 0..NPOINTS {
             let point = &target.eval_points[idx];
             if point.len() != TARGET_VARS {
                 return None;
             }
             eval_points[idx].copy_from_slice(point);
-            let TargetMatch::Rat(p, q) = target.targets[idx] else {
-                return None;
+            expected[idx] = match target.targets[idx] {
+                TargetMatch::Rat(p, q) => StaticTargetMatch::Rat(p, q),
+                TargetMatch::KernelExpr(expr) => StaticTargetMatch::KernelExpr(expr),
             };
-            expected[idx] = (p, q);
         }
         Some(Self {
             eval_points,
@@ -157,7 +163,7 @@ impl<const TARGET_VARS: usize, const NPOINTS: usize> StaticRatTarget<TARGET_VARS
 }
 
 impl<const TARGET_VARS: usize, const NPOINTS: usize> TargetPlan
-    for StaticRatTarget<TARGET_VARS, NPOINTS>
+    for StaticTarget<TARGET_VARS, NPOINTS>
 {
     #[inline]
     fn target_vars(&self) -> usize {
@@ -175,9 +181,11 @@ impl<const TARGET_VARS: usize, const NPOINTS: usize> TargetPlan
     }
 
     #[inline]
-    fn matches(&self, idx: usize, dag: &mut SearchDag, result: NodeId, _vars: &[NodeId]) -> bool {
-        let (p, q) = self.expected[idx];
-        dag.is_rat(result, p, q)
+    fn matches(&self, idx: usize, dag: &mut SearchDag, result: NodeId, vars: &[NodeId]) -> bool {
+        match self.expected[idx] {
+            StaticTargetMatch::Rat(p, q) => dag.is_rat(result, p, q),
+            StaticTargetMatch::KernelExpr(expr) => result == expr.eval(dag, vars),
+        }
     }
 }
 
@@ -308,6 +316,22 @@ macro_rules! dispatch_fixed_leaf_count {
             14 => $with_leaves!(14),
             15 => $with_leaves!(15),
             16 => $with_leaves!(16),
+            17 => $with_leaves!(17),
+            18 => $with_leaves!(18),
+            19 => $with_leaves!(19),
+            20 => $with_leaves!(20),
+            21 => $with_leaves!(21),
+            22 => $with_leaves!(22),
+            23 => $with_leaves!(23),
+            24 => $with_leaves!(24),
+            25 => $with_leaves!(25),
+            26 => $with_leaves!(26),
+            27 => $with_leaves!(27),
+            28 => $with_leaves!(28),
+            29 => $with_leaves!(29),
+            30 => $with_leaves!(30),
+            31 => $with_leaves!(31),
+            32 => $with_leaves!(32),
             _ => $fallback,
         }
     };
@@ -367,9 +391,9 @@ where
     eprintln!("  K={k}: {num_shapes} shapes x {num_assignments} assignments = {total} trees");
 
     assert!(
-        NUM_LEAVES <= MAX_STACK_LEAVES,
+        NUM_LEAVES <= MAX_FIXED_LEAVES,
         "CPU search uses fixed per-candidate scratch and supports at most \
-         {MAX_STACK_LEAVES} leaves; K={k} for base '{}' has {NUM_LEAVES} leaves",
+         {MAX_FIXED_LEAVES} leaves; K={k} for base '{}' has {NUM_LEAVES} leaves",
         base.name()
     );
     assert!(
@@ -404,8 +428,8 @@ where
                         for pi in 0..target.num_points() {
                             let eval_point = target.eval_point(pi);
                             dag.clear();
-                            let mut var_stack = [NodeId::ZERO; MAX_STACK_LEAVES];
-                            let mut leaf_stack_values = [NodeId::ZERO; MAX_STACK_LEAVES];
+                            let mut var_stack = [NodeId::ZERO; MAX_LEAF_VALUES];
+                            let mut leaf_stack_values = [NodeId::ZERO; MAX_LEAF_VALUES];
                             let leaf_value_len = leaf_map.fill_values(
                                 dag.as_mut(),
                                 eval_point,
@@ -524,26 +548,34 @@ where
     M: LeafMap,
     E: TreeEval<B, ARITY>,
 {
-    macro_rules! try_static_rat_targets {
-        ($($target_vars:literal),+ $(,)?) => {
-            $(
-                if let Some(static_target) =
-                    StaticRatTarget::<$target_vars, 3>::from_target(target)
-                {
-                    return search_at_k_core(
-                        k,
-                        base,
-                        shape_counts,
-                        leaf_map,
-                        static_target,
-                        evaluator,
-                    );
-                }
-            )+
+    macro_rules! try_static_target {
+        ($target_vars:literal, $npoints:literal) => {
+            if let Some(static_target) = StaticTarget::<$target_vars, $npoints>::from_target(target)
+            {
+                return search_at_k_core(k, base, shape_counts, leaf_map, static_target, evaluator);
+            }
+        };
+    }
+    macro_rules! try_static_targets_for_vars {
+        ($target_vars:literal) => {
+            match target.eval_points.len() {
+                1 => try_static_target!($target_vars, 1),
+                2 => try_static_target!($target_vars, 2),
+                3 => try_static_target!($target_vars, 3),
+                4 => try_static_target!($target_vars, 4),
+                5 => try_static_target!($target_vars, 5),
+                6 => try_static_target!($target_vars, 6),
+                7 => try_static_target!($target_vars, 7),
+                8 => try_static_target!($target_vars, 8),
+                _ => {}
+            }
         };
     }
 
-    try_static_rat_targets!(1, 2, 3);
+    try_static_targets_for_vars!(1);
+    try_static_targets_for_vars!(2);
+    try_static_targets_for_vars!(3);
+    try_static_targets_for_vars!(4);
     search_at_k_core(
         k,
         base,

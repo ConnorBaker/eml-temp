@@ -268,18 +268,23 @@ pub(crate) fn split_join_index_fixed(
 }
 
 impl JoinDecomposition {
-    fn binary(a: u32, b: u32) -> Self {
+    fn from_parts(parts: &[u32]) -> Self {
+        assert!((2..=MAX_FRONTIER_ARITY).contains(&parts.len()));
+        let mut out = [0u32; MAX_FRONTIER_ARITY];
+        out[..parts.len()].copy_from_slice(parts);
         Self {
-            parts: [a, b, 0],
-            arity: 2,
+            parts: out,
+            arity: parts.len(),
         }
     }
 
+    fn binary(a: u32, b: u32) -> Self {
+        Self::from_parts(&[a, b])
+    }
+
+    #[allow(dead_code)]
     fn ternary(a: u32, b: u32, c: u32) -> Self {
-        Self {
-            parts: [a, b, c],
-            arity: 3,
-        }
+        Self::from_parts(&[a, b, c])
     }
 
     pub(crate) fn parts(&self) -> &[u32] {
@@ -287,56 +292,58 @@ impl JoinDecomposition {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn frontier_decompositions(k: u32) -> Vec<Decomposition> {
-    let mut decomps = Vec::new();
-    let mut a = 1u32;
-    while 2 * a + 1 <= k {
-        let b = k - a - 1;
-        decomps.push((a, b));
-        if a != b {
-            decomps.push((b, a));
-        }
-        a += 2;
-    }
-    decomps
+    frontier_decompositions_for_arity(k, 2)
+        .expect("arity 2 is supported")
+        .into_iter()
+        .map(|decomp| (decomp.parts[0], decomp.parts[1]))
+        .collect()
 }
 
 pub(crate) fn frontier_decompositions_for_arity(
     k: u32,
     arity: usize,
 ) -> Result<Vec<JoinDecomposition>, String> {
-    match arity {
-        2 => Ok(frontier_decompositions(k)
-            .into_iter()
-            .map(|(a, b)| JoinDecomposition::binary(a, b))
-            .collect()),
-        3 => {
-            let mut decomps = Vec::new();
-            let mut a = 1u32;
-            while a + 1 < k {
-                if (a - 1) % 3 != 0 {
-                    a += 1;
-                    continue;
-                }
-                let mut b = 1u32;
-                while a + b + 1 < k {
-                    if (b - 1) % 3 != 0 {
-                        b += 1;
-                        continue;
-                    }
-                    let c = k - a - b - 1;
-                    if c >= 1 && (c - 1) % 3 == 0 {
-                        decomps.push(JoinDecomposition::ternary(a, b, c));
-                    }
-                    b += 1;
-                }
-                a += 1;
-            }
-            Ok(decomps)
+    if !(2..=MAX_FRONTIER_ARITY).contains(&arity) {
+        return Err(format!(
+            "frontier driver supports arity 2..={MAX_FRONTIER_ARITY}, got arity {arity}"
+        ));
+    }
+
+    let mut decomps = Vec::new();
+    let mut parts = [0u32; MAX_FRONTIER_ARITY];
+    enumerate_frontier_decompositions(arity, 0, k.saturating_sub(1), &mut parts, &mut decomps);
+    Ok(decomps)
+}
+
+fn enumerate_frontier_decompositions(
+    arity: usize,
+    pos: usize,
+    remaining: u32,
+    parts: &mut [u32; MAX_FRONTIER_ARITY],
+    out: &mut Vec<JoinDecomposition>,
+) {
+    if pos == arity {
+        if remaining == 0 {
+            out.push(JoinDecomposition::from_parts(&parts[..arity]));
         }
-        _ => Err(format!(
-            "frontier driver supports arity 2 and 3, got arity {arity}"
-        )),
+        return;
+    }
+
+    let slots_left_after_this = arity - pos - 1;
+    let min_rest = slots_left_after_this as u32;
+    if remaining < min_rest {
+        return;
+    }
+
+    let max_size = remaining - min_rest;
+    let step = arity as u32;
+    let mut size = 1u32;
+    while size <= max_size {
+        parts[pos] = size;
+        enumerate_frontier_decompositions(arity, pos + 1, remaining - size, parts, out);
+        size += step;
     }
 }
 

@@ -63,15 +63,12 @@ fn sexp_ast_to_c(expr: &Sexp, base: &dyn Base) -> Option<String> {
         return Some(tpl);
     }
 
-    if args.len() == 1 {
-        let inner = sexp_ast_to_c(&args[0], base)?;
-        return unary_to_c(head, &inner);
-    }
-
-    if args.len() == 2 {
-        let left = sexp_ast_to_c(&args[0], base)?;
-        let right = sexp_ast_to_c(&args[1], base)?;
-        return binary_to_c(head, &left, &right);
+    if let Some(template) = c_op_template(head, args.len()) {
+        let children: Vec<String> = args
+            .iter()
+            .map(|arg| sexp_ast_to_c(arg, base))
+            .collect::<Option<_>>()?;
+        return Some(render_c_template(template, &children));
     }
 
     None
@@ -112,53 +109,58 @@ fn bigrat_atom_to_c(expr: &Sexp) -> Option<String> {
     }
 }
 
-fn unary_to_c(head: &str, inner: &str) -> Option<String> {
-    let fmt = match head {
-        "Exp" => "exp({})",
-        "Ln" | "Log" => "log({})",
-        "Recip" => "(1.0 / {})",
-        "Exp2" => "exp2({})",
-        "Log2" => "log2({})",
-        "Expm1" => "expm1({})",
-        "Log1p" => "log1p({})",
-        "Neg" => "(-{})",
-        "Sin" => "sin({})",
-        "Cos" => "cos({})",
-        "Tan" => "tan({})",
-        "Arcsin" => "asin({})",
-        "Arccos" => "acos({})",
-        "Arctan" => "atan({})",
-        "Sinh" => "sinh({})",
-        "Cosh" => "cosh({})",
-        "Tanh" => "tanh({})",
-        "Arcsinh" => "asinh({})",
-        "Arccosh" => "acosh({})",
-        "Arctanh" => "atanh({})",
-        "Sqrt" => "sqrt({})",
-        "Cbrt" => "cbrt({})",
-        "Fabs" => "fabs({})",
-        "Erf" => "erf({})",
-        "Erfc" => "erfc({})",
-        _ => return None,
-    };
-    Some(fmt.replace("{}", inner))
+const C_OPS: &[(&str, usize, &str)] = &[
+    ("Exp", 1, "exp({0})"),
+    ("Ln", 1, "log({0})"),
+    ("Log", 1, "log({0})"),
+    ("Recip", 1, "(1.0 / {0})"),
+    ("Exp2", 1, "exp2({0})"),
+    ("Log2", 1, "log2({0})"),
+    ("Expm1", 1, "expm1({0})"),
+    ("Log1p", 1, "log1p({0})"),
+    ("Neg", 1, "(-{0})"),
+    ("Sin", 1, "sin({0})"),
+    ("Cos", 1, "cos({0})"),
+    ("Tan", 1, "tan({0})"),
+    ("Arcsin", 1, "asin({0})"),
+    ("Arccos", 1, "acos({0})"),
+    ("Arctan", 1, "atan({0})"),
+    ("Sinh", 1, "sinh({0})"),
+    ("Cosh", 1, "cosh({0})"),
+    ("Tanh", 1, "tanh({0})"),
+    ("Arcsinh", 1, "asinh({0})"),
+    ("Arccosh", 1, "acosh({0})"),
+    ("Arctanh", 1, "atanh({0})"),
+    ("Sqrt", 1, "sqrt({0})"),
+    ("Cbrt", 1, "cbrt({0})"),
+    ("Fabs", 1, "fabs({0})"),
+    ("Erf", 1, "erf({0})"),
+    ("Erfc", 1, "erfc({0})"),
+    ("Add", 2, "({0} + {1})"),
+    ("Sub", 2, "({0} - {1})"),
+    ("Mul", 2, "({0} * {1})"),
+    ("Div", 2, "({0} / {1})"),
+    ("Pow", 2, "pow({0}, {1})"),
+    ("Atan2", 2, "atan2({0}, {1})"),
+    ("Fmin", 2, "fmin({0}, {1})"),
+    ("Fmax", 2, "fmax({0}, {1})"),
+    ("Copysign", 2, "copysign({0}, {1})"),
+    ("Remainder", 2, "remainder({0}, {1})"),
+];
+
+fn c_op_template(head: &str, arity: usize) -> Option<&'static str> {
+    C_OPS
+        .iter()
+        .find(|&&(name, op_arity, _)| name == head && op_arity == arity)
+        .map(|&(_, _, template)| template)
 }
 
-fn binary_to_c(head: &str, left: &str, right: &str) -> Option<String> {
-    let fmt = match head {
-        "Add" => "({L} + {R})",
-        "Sub" => "({L} - {R})",
-        "Mul" => "({L} * {R})",
-        "Div" => "({L} / {R})",
-        "Pow" => "pow({L}, {R})",
-        "Atan2" => "atan2({L}, {R})",
-        "Fmin" => "fmin({L}, {R})",
-        "Fmax" => "fmax({L}, {R})",
-        "Copysign" => "copysign({L}, {R})",
-        "Remainder" => "remainder({L}, {R})",
-        _ => return None,
-    };
-    Some(fmt.replace("{L}", left).replace("{R}", right))
+fn render_c_template(template: &str, children: &[String]) -> String {
+    let mut out = template.to_string();
+    for (idx, child) in children.iter().enumerate() {
+        out = out.replace(&format!("{{{idx}}}"), child);
+    }
+    out
 }
 
 #[cfg(test)]

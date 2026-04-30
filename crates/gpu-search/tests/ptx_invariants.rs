@@ -9,6 +9,7 @@
 //! them fails the corresponding test.
 
 use std::fs;
+use std::process::Command;
 
 /// One compile-time env var per kernel PTX, emitted by build.rs.
 /// Using env! (vs. re-deriving OUT_DIR) picks up THIS build's
@@ -17,27 +18,52 @@ use std::fs;
 fn search_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_SEARCH_PTX").to_string()
 }
+fn search_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_SEARCH_CUBIN").to_string()
+}
 fn tt_search_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_SEARCH_PTX").to_string()
+}
+fn tt_search_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN").to_string()
 }
 fn pilot_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_PILOT_PTX").to_string()
 }
+fn pilot_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_PILOT_CUBIN").to_string()
+}
 fn tt_pilot_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_PILOT_PTX").to_string()
+}
+fn tt_pilot_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_PILOT_CUBIN").to_string()
 }
 fn frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_FRONTIER_PTX").to_string()
 }
+fn frontier_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_FRONTIER_CUBIN").to_string()
+}
 fn tt_frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_FRONTIER_PTX").to_string()
+}
+fn tt_frontier_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN").to_string()
 }
 fn scatter_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_SCATTER_PTX").to_string()
 }
+fn scatter_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_SCATTER_CUBIN").to_string()
+}
 #[cfg(feature = "scheme-a")]
 fn scheme_a_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_SCHEME_A_PTX").to_string()
+}
+#[cfg(feature = "scheme-a")]
+fn scheme_a_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_SCHEME_A_CUBIN").to_string()
 }
 
 fn ptx_text_at(path: &str) -> String {
@@ -59,6 +85,35 @@ fn generated_kernel_ptx_path(
         (AotKernelWorkload::Pilot, "tt") => tt_pilot_ptx_path(),
         _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
     }
+}
+
+fn generated_kernel_cubin_path(
+    workload: gpu_search::kernel_manifest::AotKernelWorkload,
+    base_name: &str,
+) -> String {
+    use gpu_search::kernel_manifest::AotKernelWorkload;
+
+    match (workload, base_name) {
+        (AotKernelWorkload::Search, "eml") => search_cubin_path(),
+        (AotKernelWorkload::Search, "tt") => tt_search_cubin_path(),
+        (AotKernelWorkload::Pilot, "eml") => pilot_cubin_path(),
+        (AotKernelWorkload::Pilot, "tt") => tt_pilot_cubin_path(),
+        _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
+    }
+}
+
+fn cubin_symbols_at(path: &str) -> String {
+    let output = Command::new("cuobjdump")
+        .arg("--dump-elf-symbols")
+        .arg(path)
+        .output()
+        .unwrap_or_else(|e| panic!("failed to run cuobjdump for {path}: {e}"));
+    assert!(
+        output.status.success(),
+        "cuobjdump --dump-elf-symbols failed for {path}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// Reads the search kernel PTX. The other kernels each have
@@ -86,39 +141,30 @@ fn default_build_has_no_vprintf() {
     );
 }
 
-/// Kernel size sanity: PTX should stay within a budget. The production
-/// build emits line info for ncu source attribution, so budget the
-/// non-line-info body separately from total lines.
+/// Kernel size sanity: PTX body should stay within a budget. The production
+/// build emits line info for ncu source attribution, so source-mapping line
+/// churn must not be part of the regression signal.
 #[test]
-fn kernel_ptx_line_count_within_budget() {
-    for (name, path, max_total_lines, max_body_lines) in [
-        ("search", search_ptx_path(), 800_000, 650_000),
-        // Line info is deliberately always present for NCU source
-        // attribution. TT TUs include the larger ternary basis and
-        // target-var leaf maps, so keep TT-specific code-size budgets
-        // instead of weakening the EML/scatter budgets.
-        ("tt-search", tt_search_ptx_path(), 850_000, 690_000),
-        ("pilot", pilot_ptx_path(), 800_000, 650_000),
-        ("tt-pilot", tt_pilot_ptx_path(), 850_000, 690_000),
-        ("frontier", frontier_ptx_path(), 800_000, 650_000),
-        ("tt-frontier", tt_frontier_ptx_path(), 850_000, 690_000),
-        ("scatter", scatter_ptx_path(), 800_000, 650_000),
+fn kernel_ptx_body_line_count_within_budget() {
+    for (name, path, max_body_lines) in [
+        ("search", search_ptx_path(), 650_000),
+        // TT TUs include the larger ternary basis and target-var leaf maps,
+        // so keep TT-specific body budgets instead of weakening EML/scatter.
+        ("tt-search", tt_search_ptx_path(), 690_000),
+        ("pilot", pilot_ptx_path(), 650_000),
+        ("tt-pilot", tt_pilot_ptx_path(), 690_000),
+        ("frontier", frontier_ptx_path(), 650_000),
+        ("tt-frontier", tt_frontier_ptx_path(), 690_000),
+        ("scatter", scatter_ptx_path(), 650_000),
     ] {
         let ptx = ptx_text_at(&path);
-        let mut total_lines = 0usize;
         let mut body_lines = 0usize;
         for line in ptx.lines() {
-            total_lines += 1;
             let trimmed = line.trim_start();
             if !(trimmed.starts_with(".loc") || trimmed.starts_with(".file")) {
                 body_lines += 1;
             }
         }
-        assert!(
-            total_lines < max_total_lines,
-            "{name} PTX has {total_lines} total lines, exceeds budget of {max_total_lines}. \
-             Template expansion may have regressed; investigate."
-        );
         assert!(
             body_lines < max_body_lines,
             "{name} PTX has {body_lines} non-line-info lines, exceeds budget of {max_body_lines}. \
@@ -234,10 +280,49 @@ fn per_kernel_entry_points_present() {
     assert!(scatter.contains(kernels::SCATTER_SCATTER_OFFSETS));
 }
 
+/// The runtime loads exact-arch CUBINs by default, so mirror the PTX
+/// entry-point check against the CUBIN symbol table.
+#[test]
+fn per_kernel_entry_points_present_in_cubins() {
+    use gpu_search::kernel_manifest;
+    use gpu_search::kernels;
+
+    for spec in kernel_manifest::all_kernel_specializations() {
+        let path = generated_kernel_cubin_path(spec.workload, spec.base_name);
+        let symbols = cubin_symbols_at(&path);
+        assert!(
+            symbols.contains(spec.kernel_name),
+            "generated {:?}/{} vars{} kernel ({}) missing from CUBIN symbols",
+            spec.workload,
+            spec.base_name,
+            spec.target_vars,
+            spec.kernel_name
+        );
+    }
+
+    let frontier = cubin_symbols_at(&frontier_cubin_path());
+    assert!(frontier.contains(kernels::FRONTIER_BINARY));
+    let tt_frontier = cubin_symbols_at(&tt_frontier_cubin_path());
+    assert!(tt_frontier.contains(kernels::TT_FRONTIER_TERNARY));
+    let scatter = cubin_symbols_at(&scatter_cubin_path());
+    assert!(scatter.contains(kernels::SCATTER_NAIVE));
+    assert!(scatter.contains(kernels::SCATTER_WARP_AGGREGATED));
+    assert!(scatter.contains(kernels::SCATTER_COUNT_ONLY));
+    assert!(scatter.contains(kernels::SCATTER_SCATTER_OFFSETS));
+}
+
 #[cfg(feature = "scheme-a")]
 #[test]
 fn scheme_a_entry_point_present() {
     use gpu_search::kernels;
     let scheme_a = ptx_text_at(&scheme_a_ptx_path());
+    assert!(scheme_a.contains(kernels::FRONTIER_BINARY_SCHEME_A));
+}
+
+#[cfg(feature = "scheme-a")]
+#[test]
+fn scheme_a_entry_point_present_in_cubin() {
+    use gpu_search::kernels;
+    let scheme_a = cubin_symbols_at(&scheme_a_cubin_path());
     assert!(scheme_a.contains(kernels::FRONTIER_BINARY_SCHEME_A));
 }
