@@ -1531,10 +1531,6 @@ pub(crate) fn classify_eml_seed_leaf(leaf: u8) -> u8 {
     classify_seed_leaf(WitnessSyntax::Eml, leaf)
 }
 
-pub(crate) fn classify_tt_seed_leaf(leaf: u8) -> u8 {
-    classify_seed_leaf(WitnessSyntax::Tt, leaf)
-}
-
 fn classify_seed_leaves(seed_leaves: &[(u8, u128)], syntax: WitnessSyntax) -> Vec<(u8, u128, u8)> {
     seed_leaves
         .iter()
@@ -2591,8 +2587,14 @@ mod hook_tests {
         let leaves: Vec<u8> = seeds.iter().map(|(leaf, _)| *leaf).collect();
         assert_eq!(leaves, vec![LEAF_ONE, LEAF_VAR0, LEAF_VAR1, LEAF_TT_NEGINF]);
         assert_eq!(seeds[0].1, rat_fingerprint_with_disc(6, 1));
-        assert_eq!(classify_tt_seed_leaf(LEAF_TT_NEGINF), FORM_CLASS_NEGINF);
-        assert_eq!(classify_tt_seed_leaf(LEAF_TT_VAR2), FORM_CLASS_COMPOUND);
+        assert_eq!(
+            classify_seed_leaf(WitnessSyntax::Tt, LEAF_TT_NEGINF),
+            FORM_CLASS_NEGINF
+        );
+        assert_eq!(
+            classify_seed_leaf(WitnessSyntax::Tt, LEAF_TT_VAR2),
+            FORM_CLASS_COMPOUND
+        );
     }
 
     #[test]

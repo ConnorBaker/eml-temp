@@ -268,10 +268,19 @@ fn scheme_a_target_fingerprint_for(
 /// Seed fingerprints for the Scheme A 64-bit space, parallel to
 /// `launch_frontier::default_binary_seeds`. Returned as `(leaf_byte,
 /// SchemeAFingerprint)` tuples.
-pub fn default_binary_seeds_scheme_a() -> Vec<(u8, SchemeAFingerprint)> {
+pub fn default_frontier_seeds_scheme_a_for_vars(
+    target_vars: usize,
+) -> Vec<(u8, SchemeAFingerprint)> {
     crate::launch_frontier::default_frontier_seeds_for_ops::<SchemeATargetOps>(
         crate::witness::WitnessSyntax::Eml,
-        2,
+        target_vars,
         crate::launch_frontier::FrontierDiscLayout::eml().rat_disc(),
     )
+}
+
+/// Seed fingerprints for the Scheme A 64-bit space, parallel to
+/// `launch_frontier::default_binary_seeds`. Returned as `(leaf_byte,
+/// SchemeAFingerprint)` tuples.
+pub fn default_binary_seeds_scheme_a() -> Vec<(u8, SchemeAFingerprint)> {
+    default_frontier_seeds_scheme_a_for_vars(2)
 }

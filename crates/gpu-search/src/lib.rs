@@ -221,9 +221,9 @@ pub use equiv_audit::{
 pub use expr_dag::{Base, ExprDag, Leaf, LeafKind, LeafPolicy, NodeId};
 pub use launch_frontier::{
     FrontierSearchResult, FrontierWorkspace, JoinOutputs, default_binary_seeds,
-    default_binary_seeds_tt, run_frontier_search, run_frontier_search_tt,
-    run_frontier_search_tt_with, run_frontier_search_with, target_fingerprint,
-    tt_target_fingerprint,
+    default_binary_seeds_tt, default_frontier_seeds_for_vars, default_frontier_seeds_tt_for_vars,
+    run_frontier_search, run_frontier_search_tt, run_frontier_search_tt_with,
+    run_frontier_search_with, target_fingerprint, tt_target_fingerprint,
 };
 /// Fingerprint helpers — the CPU half of a contract the GPU kernel
 /// implements in `kernel_pilot_fingerprint.cuh::pool_subtree_hash`.

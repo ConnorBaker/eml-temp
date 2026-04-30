@@ -36,9 +36,9 @@ use rayon::prelude::*;
 use crate::launch_frontier::{
     BasisFrontierHooks, EML_FRONTIER_SPEC, EmlFrontierHooks, FORM_CLASS_NAMES, FrontierBasisSpec,
     FrontierIndex, FrontierLevel, JoinIndex, JoinOutputs, LayerTiming, MAX_FRONTIER_ARITY,
-    NUM_FORM_CLASSES, TT_FRONTIER_SPEC, TtFrontierHooks, frontier_decompositions_for_arity,
-    launch_frontier_join, launch_frontier_join_ternary, packed_filtered_levels_at_pos,
-    split_join_index_fixed,
+    NUM_FORM_CLASSES, TT_FRONTIER_SPEC, TtFrontierHooks, classify_seed_leaf,
+    frontier_decompositions_for_arity, launch_frontier_join, launch_frontier_join_ternary,
+    packed_filtered_levels_at_pos, split_join_index_fixed,
 };
 use crate::module_image::load_kernel_module;
 
@@ -322,7 +322,7 @@ fn run_candidate_ext_search_basis_with<H: BasisFrontierHooks>(
     let mut index = FrontierIndex::default();
     let seed_leaves_classified: Vec<(u8, u128, u8)> = seed_leaves
         .iter()
-        .map(|&(leaf, fp)| (leaf, fp, (spec.classify_seed_leaf)(leaf)))
+        .map(|&(leaf, fp)| (leaf, fp, classify_seed_leaf(spec.syntax, leaf)))
         .collect();
     index.seed_from_leaves_classified(&seed_leaves_classified);
 

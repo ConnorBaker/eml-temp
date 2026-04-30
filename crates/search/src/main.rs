@@ -43,6 +43,17 @@ fn supported_gpu_targets() -> String {
     gpu_search::gpu_search_rewrite_supported_targets().join(", ")
 }
 
+#[cfg(feature = "gpu")]
+fn gpu_target_vars_or_exit(target: &str) -> usize {
+    gpu_search::gpu_search_rewrite_target_vars(target).unwrap_or_else(|| {
+        eprintln!(
+            "unknown target '{target}'; supported: {}",
+            supported_gpu_targets()
+        );
+        std::process::exit(1);
+    })
+}
+
 #[derive(Parser)]
 #[command(
     name = "tree-search",
@@ -674,6 +685,7 @@ fn main() {
             #[cfg(all(feature = "gpu", feature = "candidate-ext", not(feature = "scheme-a")))]
             if driver == "ext" {
                 let basis = resolve_basis(&base);
+                let target_vars = gpu_target_vars_or_exit(&target);
                 let target_fp = (if basis == SearchBasis::Tt {
                     gpu_search::tt_target_fingerprint(&target)
                 } else {
@@ -692,7 +704,7 @@ fn main() {
                 };
                 let start = std::time::Instant::now();
                 let result = if basis == SearchBasis::Tt {
-                    let seeds = gpu_search::default_binary_seeds_tt();
+                    let seeds = gpu_search::default_frontier_seeds_tt_for_vars(target_vars);
                     gpu_search::candidate_ext::run_candidate_ext_search_tt(
                         &seeds,
                         Some(target_fp),
@@ -700,7 +712,7 @@ fn main() {
                         cfg,
                     )
                 } else {
-                    let seeds = gpu_search::default_binary_seeds();
+                    let seeds = gpu_search::default_frontier_seeds_for_vars(target_vars);
                     gpu_search::candidate_ext::run_candidate_ext_search(
                         &seeds,
                         Some(target_fp),
@@ -816,6 +828,7 @@ fn main() {
             // the measurement context.
             #[cfg(all(feature = "gpu", feature = "scheme-a"))]
             {
+                let target_vars = gpu_target_vars_or_exit(&target);
                 if basis == SearchBasis::Tt {
                     let target_fp =
                         gpu_search::tt_target_fingerprint(&target).unwrap_or_else(|| {
@@ -825,7 +838,7 @@ fn main() {
                             );
                             std::process::exit(1);
                         });
-                    let seeds = gpu_search::default_binary_seeds_tt();
+                    let seeds = gpu_search::default_frontier_seeds_tt_for_vars(target_vars);
                     let start = std::time::Instant::now();
                     match gpu_search::run_frontier_search_tt(&seeds, Some(target_fp), max_k) {
                         Ok(r) => {
@@ -869,7 +882,8 @@ fn main() {
                         );
                         std::process::exit(1);
                     });
-                let seeds = gpu_search::launch_frontier::default_binary_seeds_sa();
+                let seeds =
+                    gpu_search::scheme_a::default_frontier_seeds_scheme_a_for_vars(target_vars);
                 let start = std::time::Instant::now();
                 match gpu_search::launch_frontier::run_frontier_search_scheme_a(
                     &seeds,
@@ -912,6 +926,7 @@ fn main() {
             }
             #[cfg(all(feature = "gpu", not(feature = "scheme-a")))]
             {
+                let target_vars = gpu_target_vars_or_exit(&target);
                 let (target_fp, seeds, run_tt) = match basis {
                     SearchBasis::Eml => {
                         let target_fp =
@@ -922,7 +937,11 @@ fn main() {
                                 );
                                 std::process::exit(1);
                             });
-                        (target_fp, gpu_search::default_binary_seeds(), false)
+                        (
+                            target_fp,
+                            gpu_search::default_frontier_seeds_for_vars(target_vars),
+                            false,
+                        )
                     }
                     SearchBasis::Tt => {
                         let target_fp =
@@ -933,7 +952,11 @@ fn main() {
                                 );
                                 std::process::exit(1);
                             });
-                        (target_fp, gpu_search::default_binary_seeds_tt(), true)
+                        (
+                            target_fp,
+                            gpu_search::default_frontier_seeds_tt_for_vars(target_vars),
+                            true,
+                        )
                     }
                 };
                 let start = std::time::Instant::now();
