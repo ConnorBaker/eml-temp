@@ -211,24 +211,16 @@ fn workload_name(workload: KernelWorkloadSpec) -> &'static str {
     }
 }
 
-fn pascal_ident(name: &str) -> String {
-    let mut out = String::new();
-    let mut capitalize_next = true;
-    for ch in name.chars() {
-        if ch == '_' || ch == '-' {
-            capitalize_next = true;
-        } else if capitalize_next {
-            out.extend(ch.to_uppercase());
-            capitalize_next = false;
-        } else {
-            out.push(ch);
-        }
-    }
-    out
+fn basis_pascal(basis: KernelBasis) -> String {
+    basis.rust_ident().to_string()
 }
 
-fn basis_pascal(basis: KernelBasis) -> String {
-    pascal_ident(basis.as_str())
+fn basis_code_ident(basis: KernelBasis) -> String {
+    basis.rust_ident().to_ascii_lowercase()
+}
+
+fn basis_const_prefix(basis: KernelBasis) -> String {
+    basis.rust_ident().to_ascii_uppercase()
 }
 
 fn basis_search_ty(basis: KernelBasis) -> String {
@@ -256,11 +248,14 @@ fn kernel_entry_name(
             format!("pilot_fingerprint_kernel_vars{target_vars}_batched")
         }
         (_, KernelWorkloadSpec::Search) => {
-            format!("search_kernel_{}_vars{target_vars}_batched", basis.as_str())
+            format!(
+                "search_kernel_{}_vars{target_vars}_batched",
+                basis_code_ident(basis)
+            )
         }
         (_, KernelWorkloadSpec::Pilot) => format!(
             "pilot_fingerprint_kernel_{}_vars{target_vars}_batched",
-            basis.as_str()
+            basis_code_ident(basis)
         ),
     }
 }
@@ -279,14 +274,14 @@ fn kernel_const_ident(
     } else {
         format!(
             "{}_{workload_name}_VARS{target_vars}",
-            basis.as_str().to_ascii_uppercase()
+            basis_const_prefix(basis)
         )
     }
 }
 
 fn basis_kernel_specializations()
 -> impl Iterator<Item = (KernelWorkloadSpec, KernelBasis, usize, String, String)> {
-    KernelBasis::ALL.into_iter().flat_map(|basis| {
+    KernelBasis::ALL.iter().copied().flat_map(|basis| {
         basis
             .search_kernel_target_vars()
             .iter()
@@ -320,13 +315,13 @@ fn target_vars_variant(target_vars: usize) -> String {
 fn generated_entrypoint_src_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
     format!(
         "generated_kernel_{}_{}.cu",
-        basis.as_str(),
+        basis_code_ident(basis),
         workload_name(workload)
     )
 }
 
 fn generated_frontier_src_name(basis: KernelBasis) -> String {
-    format!("generated_kernel_{}_frontier.cu", basis.as_str())
+    format!("generated_kernel_{}_frontier.cu", basis_code_ident(basis))
 }
 
 fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
@@ -342,7 +337,11 @@ fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String
     if basis == KernelBasis::Tt && workload == KernelWorkloadSpec::Pilot {
         return "kernel_tt_pilot".to_string();
     }
-    format!("kernel_{}_{}", basis.as_str(), workload_name(workload))
+    format!(
+        "kernel_{}_{}",
+        basis_code_ident(basis),
+        workload_name(workload)
+    )
 }
 
 fn kernel_module_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
@@ -356,9 +355,15 @@ fn kernel_module_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> Strin
 fn frontier_entry_name(basis: KernelBasis) -> Option<String> {
     match basis.arity() {
         2 if basis == KernelBasis::Eml => Some("frontier_join_kernel_binary".to_string()),
-        2 => Some(format!("frontier_join_kernel_{}_binary", basis.as_str())),
+        2 => Some(format!(
+            "frontier_join_kernel_{}_binary",
+            basis_code_ident(basis)
+        )),
         3 if basis == KernelBasis::Tt => Some("frontier_join_kernel_tt_ternary".to_string()),
-        3 => Some(format!("frontier_join_kernel_{}_ternary", basis.as_str())),
+        3 => Some(format!(
+            "frontier_join_kernel_{}_ternary",
+            basis_code_ident(basis)
+        )),
         _ => None,
     }
 }
@@ -366,15 +371,9 @@ fn frontier_entry_name(basis: KernelBasis) -> Option<String> {
 fn frontier_kernel_const_ident(basis: KernelBasis) -> Option<String> {
     match basis.arity() {
         2 if basis == KernelBasis::Eml => Some("FRONTIER_BINARY".to_string()),
-        2 => Some(format!(
-            "{}_FRONTIER_BINARY",
-            basis.as_str().to_ascii_uppercase()
-        )),
+        2 => Some(format!("{}_FRONTIER_BINARY", basis_const_prefix(basis))),
         3 if basis == KernelBasis::Tt => Some("TT_FRONTIER_TERNARY".to_string()),
-        3 => Some(format!(
-            "{}_FRONTIER_TERNARY",
-            basis.as_str().to_ascii_uppercase()
-        )),
+        3 => Some(format!("{}_FRONTIER_TERNARY", basis_const_prefix(basis))),
         _ => None,
     }
 }
@@ -394,7 +393,7 @@ fn frontier_kernel_image_stem(basis: KernelBasis) -> Option<String> {
     if basis == KernelBasis::Tt {
         return Some("kernel_tt_frontier".to_string());
     }
-    frontier_entry_name(basis).map(|_| format!("kernel_{}_frontier", basis.as_str()))
+    frontier_entry_name(basis).map(|_| format!("kernel_{}_frontier", basis_code_ident(basis)))
 }
 
 fn frontier_module_ident_for(basis: KernelBasis) -> Option<String> {
@@ -404,7 +403,7 @@ fn frontier_module_ident_for(basis: KernelBasis) -> Option<String> {
     if basis == KernelBasis::Tt {
         return Some("TT_FRONTIER".to_string());
     }
-    frontier_entry_name(basis).map(|_| format!("{}_FRONTIER", basis.as_str().to_ascii_uppercase()))
+    frontier_entry_name(basis).map(|_| format!("{}_FRONTIER", basis_const_prefix(basis)))
 }
 
 fn frontier_module_name(basis: KernelBasis) -> Option<String> {
@@ -416,7 +415,8 @@ fn frontier_module_name(basis: KernelBasis) -> Option<String> {
 
 fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
     KernelBasis::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .filter_map(|basis| {
             let stem = frontier_kernel_image_stem(basis)?;
             Some(KernelBuildSpec {
@@ -437,7 +437,8 @@ fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
 
 fn rewrite_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
     KernelBasis::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .flat_map(|basis| {
             [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot]
                 .into_iter()
@@ -530,7 +531,7 @@ fn render_leaf_enum(max_vars: usize) -> String {
 
 fn generated_basis_kind_specs() -> Vec<(String, String, u8, u8)> {
     let mut specs = Vec::new();
-    for basis in KernelBasis::ALL {
+    for &basis in KernelBasis::ALL {
         let base = basis.as_str().to_string();
         let mut disc = 0u8;
         for kind in ["Undef", "NegInf", "PosInf"] {
@@ -588,7 +589,8 @@ fn write_generated_basis_kind_tables(out_dir: &str) {
 }
 
 fn write_generated_basis_headers(out_dir: &str) {
-    for basis in KernelBasis::ALL {
+    for &basis in KernelBasis::ALL {
+        write_generated_include_wrappers(out_dir, basis);
         write_generated_search_basis(out_dir, basis);
         write_generated_syntax_kinds(out_dir, basis);
         write_generated_syntax_arity(out_dir, basis);
@@ -611,12 +613,106 @@ fn write_generated_basis_headers(out_dir: &str) {
 
 fn write_file(out_dir: &str, filename: String, contents: String) {
     let path = std::path::Path::new(out_dir).join(filename);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("failed to create {}: {e}", parent.display()));
+    }
     std::fs::write(&path, contents)
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
+fn write_generated_include_wrapper(out_dir: &str, path: String, generated_header: String) {
+    write_file(
+        out_dir,
+        path,
+        format!(
+            "#pragma once\n\
+             \n\
+             // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+             \n\
+             #include \"{generated_header}\"\n"
+        ),
+    );
+}
+
+fn write_generated_include_wrappers(out_dir: &str, basis: KernelBasis) {
+    let ns = basis_code_ident(basis);
+    for (path, generated_header) in [
+        (
+            format!("syntax/{ns}/kinds.cuh"),
+            format!("generated_syntax_{ns}_kinds.cuh"),
+        ),
+        (
+            format!("syntax/{ns}/arity.cuh"),
+            format!("generated_syntax_{ns}_arity.cuh"),
+        ),
+        (
+            format!("syntax/{ns}/expr.cuh"),
+            format!("generated_syntax_{ns}_expr.cuh"),
+        ),
+        (
+            format!("syntax/{ns}/dispatch.cuh"),
+            format!("generated_syntax_{ns}_dispatch.cuh"),
+        ),
+        (
+            format!("theory/{ns}/seeds.cuh"),
+            format!("generated_theory_{ns}_seeds.cuh"),
+        ),
+        (
+            format!("theory/{ns}/domains.cuh"),
+            format!("generated_theory_{ns}_domains.cuh"),
+        ),
+        (
+            format!("theory/{ns}/compute_properties.cuh"),
+            format!("generated_theory_{ns}_compute_properties.cuh"),
+        ),
+        (
+            format!("theory/{ns}/plan_properties.cuh"),
+            format!("generated_theory_{ns}_plan_properties.cuh"),
+        ),
+        (
+            format!("theory/{ns}/theory.cuh"),
+            format!("generated_theory_{ns}_theory.cuh"),
+        ),
+        (
+            format!("theory/{ns}/audits.cuh"),
+            format!("generated_theory_{ns}_audits.cuh"),
+        ),
+        (
+            format!("backend/gpu/{ns}/alg.cuh"),
+            format!("generated_backend_{ns}_alg.cuh"),
+        ),
+        (
+            format!("backend/gpu/{ns}/pool.cuh"),
+            format!("generated_backend_{ns}_pool.cuh"),
+        ),
+        (
+            format!("backend/gpu/{ns}/traits.cuh"),
+            format!("generated_backend_{ns}_traits.cuh"),
+        ),
+        (
+            format!("backend/gpu/{ns}/handlers.cuh"),
+            format!("generated_backend_{ns}_handlers.cuh"),
+        ),
+        (
+            format!("backend/gpu/{ns}/rewrite_logic.cuh"),
+            format!("generated_backend_{ns}_rewrite_logic.cuh"),
+        ),
+        (
+            format!("backend/gpu/{ns}/supported_shapes.cuh"),
+            format!("generated_backend_{ns}_supported_shapes.cuh"),
+        ),
+        (
+            format!("{ns}_search_basis.cuh"),
+            format!("generated_search_basis_{ns}.cuh"),
+        ),
+    ] {
+        write_generated_include_wrapper(out_dir, path, generated_header);
+    }
+}
+
 fn write_generated_search_basis(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let ty = basis_search_ty(basis);
     let runtime_ty = basis_runtime_ty(basis);
     let combine = render_cuda_basis_expr(basis.spec().operator, &ty);
@@ -667,7 +763,7 @@ fn write_generated_search_basis(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let max_vars = basis.max_vars();
     let var_structs = (0..max_vars)
         .map(|idx| {
@@ -831,9 +927,9 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_syntax_arity(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let pascal = basis_pascal(basis);
-    let vars = render_var_list(ns, basis.max_vars());
+    let vars = render_var_list(&ns, basis.max_vars());
     let comma_vars = if vars.is_empty() {
         String::new()
     } else {
@@ -889,7 +985,7 @@ fn write_generated_syntax_arity(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_syntax_expr(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -913,7 +1009,7 @@ fn write_generated_syntax_expr(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_syntax_dispatch(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -936,7 +1032,7 @@ fn write_generated_syntax_dispatch(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_theory_seeds(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let max_vars = basis.max_vars();
     let var_aliases = (0..max_vars)
         .map(|idx| {
@@ -1053,7 +1149,7 @@ fn write_generated_theory_seeds(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_theory_domains(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -1137,7 +1233,7 @@ fn write_generated_theory_domains(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_theory_compute_properties(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let theory_ty = basis_theory_ty(basis);
     let contents = format!(
         "#pragma once\n\
@@ -1225,7 +1321,7 @@ fn write_generated_theory_compute_properties(out_dir: &str, basis: KernelBasis) 
 }
 
 fn write_generated_theory_plan_properties(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -1249,7 +1345,7 @@ fn write_generated_theory_plan_properties(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_theory(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let theory_ty = basis_theory_ty(basis);
     let contents = format!(
         "#pragma once\n\
@@ -1320,7 +1416,7 @@ fn write_generated_theory(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_theory_audits(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let pascal = basis_pascal(basis);
     let theory_ty = basis_theory_ty(basis);
     let contents = format!(
@@ -1353,7 +1449,7 @@ fn write_generated_theory_audits(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_backend_alg(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -1383,7 +1479,7 @@ fn write_generated_backend_alg(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_backend_pool(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let pascal = basis_pascal(basis);
     let contents = format!(
         "#pragma once\n\
@@ -1448,7 +1544,7 @@ fn write_generated_backend_pool(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_backend_traits(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let pascal = basis_pascal(basis);
     let var_chain = (0..basis.max_vars())
         .map(|idx| {
@@ -1596,7 +1692,7 @@ fn write_generated_backend_traits(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_backend_handlers(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let pascal = basis_pascal(basis);
     let theory_ty = basis_theory_ty(basis);
     let runtime_ty = basis_runtime_ty(basis);
@@ -1647,7 +1743,7 @@ fn write_generated_backend_handlers(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_backend_rewrite_logic(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -1681,7 +1777,7 @@ fn write_generated_backend_rewrite_logic(out_dir: &str, basis: KernelBasis) {
 }
 
 fn write_generated_backend_supported_shapes(out_dir: &str, basis: KernelBasis) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let theory_ty = basis_theory_ty(basis);
     let contents = format!(
         "#pragma once\n\
@@ -2079,7 +2175,7 @@ fn write_generated_kernel_names(out_dir: &str) {
     for (_, _, _, const_ident, entry_name) in basis_kernel_specializations() {
         lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
     }
-    for basis in KernelBasis::ALL {
+    for &basis in KernelBasis::ALL {
         if let (Some(const_ident), Some(entry_name)) = (
             frontier_kernel_const_ident(basis),
             frontier_entry_name(basis),
@@ -2124,7 +2220,7 @@ using StandardTargets = std::tuple<\n{target_types}>;\n"
 }
 
 fn write_generated_kernel_entrypoint_sources(out_dir: &str) {
-    for basis in KernelBasis::ALL {
+    for &basis in KernelBasis::ALL {
         for workload in [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot] {
             write_generated_kernel_entrypoint_source(out_dir, basis, workload);
         }
@@ -2137,7 +2233,7 @@ fn write_generated_kernel_entrypoint_source(
     basis: KernelBasis,
     workload: KernelWorkloadSpec,
 ) {
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let basis_ty = basis_search_ty(basis);
     let source_name = generated_entrypoint_src_name(basis, workload);
     let body = match workload {
@@ -2177,7 +2273,7 @@ fn write_generated_kernel_entrypoint_source(
     let contents = format!(
         "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
          \n\
-         #include \"{ns}_search_basis.cuh\"\n\
+         #include \"generated_search_basis_{ns}.cuh\"\n\
          #include \"kernel_entrypoint_macros.cuh\"\n\
          #include \"{impl_header}\"\n\
          \n\
@@ -2193,13 +2289,13 @@ fn write_generated_frontier_entrypoint_source(out_dir: &str, basis: KernelBasis)
     let Some(define_macro) = frontier_define_macro(basis) else {
         return;
     };
-    let ns = basis.as_str();
+    let ns = basis_code_ident(basis);
     let basis_ty = basis_search_ty(basis);
     let source_name = generated_frontier_src_name(basis);
     let contents = format!(
         "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
          \n\
-         #include \"{ns}_search_basis.cuh\"\n\
+         #include \"generated_search_basis_{ns}.cuh\"\n\
          #include \"kernel_entrypoint_macros.cuh\"\n\
          #include \"kernel_pilot_fingerprint.cuh\"\n\
          #include \"kernel_frontier.cuh\"\n\
@@ -2260,7 +2356,8 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         .collect::<Vec<_>>()
         .join("\n");
     let rewrite_routes = KernelBasis::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .flat_map(|basis| {
             [
                 (
@@ -2285,6 +2382,21 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let frontier_routes = KernelBasis::ALL
+        .iter()
+        .copied()
+        .filter_map(|basis| {
+            let module_ident = frontier_module_ident_for(basis)?;
+            let kernel_const_ident = frontier_kernel_const_ident(basis)?;
+            Some(format!(
+                "        {:?} => Some((&{}, crate::kernels::{})),",
+                basis.as_str(),
+                module_ident,
+                kernel_const_ident
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let contents = format!(
         "{modules}\n\
          pub(crate) fn rewrite_module_for_base(\n\
@@ -2293,6 +2405,14 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
          ) -> Option<&'static KernelModuleSpec> {{\n\
              match (workload, base_name) {{\n\
 {rewrite_routes}\n\
+                 _ => None,\n\
+             }}\n\
+         }}\n\
+         pub(crate) fn frontier_module_for_base(\n\
+             base_name: &str,\n\
+         ) -> Option<(&'static KernelModuleSpec, &'static str)> {{\n\
+             match base_name {{\n\
+{frontier_routes}\n\
                  _ => None,\n\
              }}\n\
          }}\n"
@@ -2307,7 +2427,7 @@ fn module_ident_for(basis: KernelBasis, workload: KernelWorkloadSpec) -> String 
         (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => "PILOT".to_string(),
         _ => format!(
             "{}_{}",
-            basis.as_str().to_ascii_uppercase(),
+            basis_const_prefix(basis),
             workload_name(workload).to_ascii_uppercase()
         ),
     }
@@ -2329,8 +2449,11 @@ fn main() {
     emit_expr_dag_rerun_inputs();
     write_generated_basis_headers(&out_dir);
     check_form_class_constants();
-    for basis in KernelBasis::ALL {
-        let generated_basis = format!("{out_dir}/generated_search_basis_{}.cuh", basis.as_str());
+    for &basis in KernelBasis::ALL {
+        let generated_basis = format!(
+            "{out_dir}/generated_search_basis_{}.cuh",
+            basis_code_ident(basis)
+        );
         check_search_basis_targets(&generated_basis, &basis_search_ty(basis));
         check_search_basis_metadata(&generated_basis, basis);
     }

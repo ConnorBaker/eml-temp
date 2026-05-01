@@ -62,8 +62,8 @@
 //! ├── rewrite_search_kernel.cuh      — search impl template (shared Basis/Runtime)
 //! ├── rewrite_kernel_config.cuh      — POOL_SIZE / MAX_LEAVES / INTERN_CAP
 //! ├── backend/gpu/pool_machine.cuh   — per-thread State + intern helpers
-//! ├── eml_search_basis.cuh           — EML basis metadata, combine, Target dispatch
-//! ├── tt_search_basis.cuh            — TT basis metadata, ternary combine, Target dispatch
+//! ├── generated_search_basis_{eml,tt}.cuh
+//! │                                    — generated basis metadata, combine, Target dispatch
 //! ├── witness.rs                     — concrete frontier witness byte alphabet
 //! │
 //! ├── rewrite/                       — interpret_runtime, computes, plans, audits
@@ -186,22 +186,30 @@ pub mod kernel_manifest {
             })
             .collect()
     }
+
+    pub fn frontier_kernel_name(base_name: &str) -> Option<&'static str> {
+        crate::module_image::frontier_module_for_base(base_name).map(|(_, kernel_name)| kernel_name)
+    }
 }
 
 pub use equiv_audit::{
     AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, DEFAULT_AUDIT_THREADS, EquivalenceClass, FullAudit,
-    LayerAudit, audit_all_layers, audit_all_layers_tt, audit_layer, audit_layer_tt,
-    audit_layer_with, audit_layer_with_faithful, audit_layer_with_tt, audit_layer_with_tt_faithful,
-    build_eml_kernel_preamble, build_tt_preamble, eml_witness_to_kernel_sexp, sexp_to_witness,
-    sexp_to_witness_for_syntax, tt_sexp_to_witness, tt_witness_to_kernel_sexp, tt_witness_to_sexp,
-    witness_to_sexp, witness_to_sexp_for_syntax,
+    LayerAudit, audit_all_layers, audit_all_layers_basis, audit_all_layers_tt,
+    audit_all_layers_with_basis, audit_layer, audit_layer_tt, audit_layer_with,
+    audit_layer_with_basis, audit_layer_with_faithful, audit_layer_with_tt,
+    audit_layer_with_tt_faithful, build_eml_kernel_preamble, build_kernel_preamble,
+    build_tt_preamble, eml_witness_to_kernel_sexp, sexp_to_witness, sexp_to_witness_for_syntax,
+    tt_sexp_to_witness, tt_witness_to_kernel_sexp, tt_witness_to_sexp, witness_to_sexp,
+    witness_to_sexp_for_syntax,
 };
 pub use expr_dag::{Base, ExprDag, Leaf, LeafKind, LeafPolicy, NodeId};
 pub use launch_frontier::{
     FrontierSearchResult, FrontierWorkspace, JoinOutputs, default_binary_seeds,
-    default_binary_seeds_tt, default_frontier_seeds_for_vars, default_frontier_seeds_tt_for_vars,
-    run_frontier_search, run_frontier_search_tt, run_frontier_search_tt_with,
-    run_frontier_search_with, target_fingerprint, tt_target_fingerprint,
+    default_binary_seeds_tt, default_frontier_seeds_for_basis, default_frontier_seeds_for_vars,
+    default_frontier_seeds_tt_for_vars, run_frontier_search, run_frontier_search_for_basis,
+    run_frontier_search_for_basis_with, run_frontier_search_tt, run_frontier_search_tt_with,
+    run_frontier_search_with, target_fingerprint, target_fingerprint_for_basis,
+    tt_target_fingerprint,
 };
 /// Fingerprint helpers — the CPU half of a contract the GPU kernel
 /// implements in `kernel_pilot_fingerprint.cuh::pool_subtree_hash`.

@@ -115,6 +115,7 @@
 //! fine empirically; the 128-bit version is forward-looking.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
+use expr_dag::kernel_syntax::KernelBasis;
 use expr_dag::target_catalog::{
     KernelTargetBinaryOp, KernelTargetExprFolder, KernelTargetUnaryOp, TargetKind,
 };
@@ -123,7 +124,7 @@ use std::marker::PhantomData;
 
 #[cfg(feature = "scheme-a")]
 use crate::module_image::SCHEME_A;
-use crate::module_image::{FRONTIER, KernelModuleSpec, TT_FRONTIER, load_kernel_module};
+use crate::module_image::{KernelModuleSpec, frontier_module_for_base, load_kernel_module};
 pub use crate::witness::{
     LEAF_NEGINF, LEAF_ONE, LEAF_TT_NEGINF, LEAF_TT_VAR2, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS,
     OP_EML_WITNESS, OP_TT_WITNESS,
@@ -1269,18 +1270,18 @@ pub(crate) fn default_frontier_seeds_for_ops<O: TargetFingerprintOps>(
 }
 
 pub fn default_frontier_seeds_for_vars(target_vars: usize) -> Vec<(u8, u128)> {
-    default_frontier_seeds_for_ops::<Fp128TargetOps>(
-        WitnessSyntax::Eml,
-        target_vars,
-        FrontierDiscLayout::eml().rat_disc(),
-    )
+    default_frontier_seeds_for_basis(KernelBasis::Eml, target_vars)
 }
 
 pub fn default_frontier_seeds_tt_for_vars(target_vars: usize) -> Vec<(u8, u128)> {
+    default_frontier_seeds_for_basis(KernelBasis::Tt, target_vars)
+}
+
+pub fn default_frontier_seeds_for_basis(basis: KernelBasis, target_vars: usize) -> Vec<(u8, u128)> {
     default_frontier_seeds_for_ops::<Fp128TargetOps>(
-        WitnessSyntax::Tt,
+        WitnessSyntax::for_basis(basis),
         target_vars,
-        FrontierDiscLayout::tt().rat_disc(),
+        FrontierDiscLayout::for_basis(basis).rat_disc(),
     )
 }
 
@@ -1309,6 +1310,42 @@ pub(crate) struct FrontierDiscLayout {
 }
 
 impl FrontierDiscLayout {
+    pub(crate) fn for_basis(basis: KernelBasis) -> Self {
+        let rat = 3u8
+            .checked_add(
+                u8::try_from(basis.max_vars())
+                    .expect("basis max_vars must fit witness disc layout"),
+            )
+            .expect("basis max_vars overflowed witness disc layout");
+        let exp = rat
+            .checked_add(1)
+            .expect("basis max_vars overflowed witness disc layout");
+        let ln = rat
+            .checked_add(2)
+            .expect("basis max_vars overflowed witness disc layout");
+        let recip = rat
+            .checked_add(3)
+            .expect("basis max_vars overflowed witness disc layout");
+        let sub = rat
+            .checked_add(4)
+            .expect("basis max_vars overflowed witness disc layout");
+        let add = rat
+            .checked_add(5)
+            .expect("basis max_vars overflowed witness disc layout");
+        let mul = rat
+            .checked_add(6)
+            .expect("basis max_vars overflowed witness disc layout");
+        Self {
+            rat,
+            exp,
+            ln,
+            recip,
+            sub,
+            add,
+            mul,
+        }
+    }
+
     pub(crate) const fn eml() -> Self {
         Self {
             rat: 5,
@@ -1318,18 +1355,6 @@ impl FrontierDiscLayout {
             sub: 9,
             add: 10,
             mul: 11,
-        }
-    }
-
-    pub(crate) const fn tt() -> Self {
-        Self {
-            rat: 6,
-            exp: 7,
-            ln: 8,
-            recip: 9,
-            sub: 10,
-            add: 11,
-            mul: 12,
         }
     }
 
@@ -1455,13 +1480,17 @@ pub(crate) fn target_fingerprint_for_ops<O: TargetFingerprintOps>(
 }
 
 pub fn target_fingerprint(name: &str) -> Option<u128> {
-    frontier_target_kind(name)
-        .map(|kind| target_fingerprint_for_ops::<Fp128TargetOps>(kind, FrontierDiscLayout::eml()))
+    target_fingerprint_for_basis(KernelBasis::Eml, name)
 }
 
 pub fn tt_target_fingerprint(name: &str) -> Option<u128> {
-    frontier_target_kind(name)
-        .map(|kind| target_fingerprint_for_ops::<Fp128TargetOps>(kind, FrontierDiscLayout::tt()))
+    target_fingerprint_for_basis(KernelBasis::Tt, name)
+}
+
+pub fn target_fingerprint_for_basis(basis: KernelBasis, name: &str) -> Option<u128> {
+    frontier_target_kind(name).map(|kind| {
+        target_fingerprint_for_ops::<Fp128TargetOps>(kind, FrontierDiscLayout::for_basis(basis))
+    })
 }
 
 pub struct FrontierSearchResult {
@@ -1508,23 +1537,25 @@ pub(crate) struct FrontierBasisSpec {
     pub(crate) kernel_name: &'static str,
 }
 
-pub(crate) const EML_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
-    name: "eml",
-    arity: 2,
-    op_byte: OP_EML_WITNESS,
-    syntax: WitnessSyntax::Eml,
-    module: &FRONTIER,
-    kernel_name: crate::kernels::FRONTIER_BINARY,
-};
-
-pub(crate) const TT_FRONTIER_SPEC: FrontierBasisSpec = FrontierBasisSpec {
-    name: "tt",
-    arity: 3,
-    op_byte: OP_TT_WITNESS,
-    syntax: WitnessSyntax::Tt,
-    module: &TT_FRONTIER,
-    kernel_name: crate::kernels::TT_FRONTIER_TERNARY,
-};
+impl FrontierBasisSpec {
+    pub(crate) fn for_basis(basis: KernelBasis) -> Result<Self, String> {
+        let (module, kernel_name) = frontier_module_for_base(basis.as_str()).ok_or_else(|| {
+            format!(
+                "frontier has no AOT kernel image for base '{}' with arity {}",
+                basis.as_str(),
+                basis.arity()
+            )
+        })?;
+        Ok(Self {
+            name: basis.as_str(),
+            arity: basis.arity() as usize,
+            op_byte: OP_BASIS_WITNESS,
+            syntax: WitnessSyntax::for_basis(basis),
+            module,
+            kernel_name,
+        })
+    }
+}
 
 pub(crate) fn classify_seed_leaf(syntax: WitnessSyntax, leaf: u8) -> u8 {
     match syntax.decode_leaf(leaf) {
@@ -1613,8 +1644,7 @@ pub fn run_frontier_search(
     target_fingerprint: Option<u128>,
     max_k: u32,
 ) -> Result<FrontierSearchResult, String> {
-    let mut workspace = FrontierWorkspace::default();
-    run_frontier_search_with(seed_leaves, target_fingerprint, max_k, &mut workspace)
+    run_frontier_search_for_basis(KernelBasis::Eml, seed_leaves, target_fingerprint, max_k)
 }
 
 /// Drive TT's ternary frontier DP up to `max_k` with a fresh workspace.
@@ -1623,8 +1653,23 @@ pub fn run_frontier_search_tt(
     target_fingerprint: Option<u128>,
     max_k: u32,
 ) -> Result<FrontierSearchResult, String> {
+    run_frontier_search_for_basis(KernelBasis::Tt, seed_leaves, target_fingerprint, max_k)
+}
+
+pub fn run_frontier_search_for_basis(
+    basis: KernelBasis,
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+) -> Result<FrontierSearchResult, String> {
     let mut workspace = FrontierWorkspace::default();
-    run_frontier_search_tt_with(seed_leaves, target_fingerprint, max_k, &mut workspace)
+    run_frontier_search_for_basis_with(
+        basis,
+        seed_leaves,
+        target_fingerprint,
+        max_k,
+        &mut workspace,
+    )
 }
 
 /// Drive the frontier DP up to `max_k`, reusing the given workspace
@@ -1645,8 +1690,8 @@ pub fn run_frontier_search_with(
     max_k: u32,
     workspace: &mut FrontierWorkspace,
 ) -> Result<FrontierSearchResult, String> {
-    run_frontier_search_basis_with::<EmlFrontierHooks>(
-        EML_FRONTIER_SPEC,
+    run_frontier_search_for_basis_with(
+        KernelBasis::Eml,
         seed_leaves,
         target_fingerprint,
         max_k,
@@ -1661,13 +1706,61 @@ pub fn run_frontier_search_tt_with(
     max_k: u32,
     workspace: &mut FrontierWorkspace,
 ) -> Result<FrontierSearchResult, String> {
-    run_frontier_search_basis_with::<TtFrontierHooks>(
-        TT_FRONTIER_SPEC,
+    run_frontier_search_for_basis_with(
+        KernelBasis::Tt,
         seed_leaves,
         target_fingerprint,
         max_k,
         workspace,
     )
+}
+
+pub fn run_frontier_search_for_basis_with(
+    basis: KernelBasis,
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    workspace: &mut FrontierWorkspace,
+) -> Result<FrontierSearchResult, String> {
+    let spec = FrontierBasisSpec::for_basis(basis)?;
+    if basis == KernelBasis::Eml {
+        return run_frontier_search_basis_with::<EmlFrontierHooks>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            workspace,
+        );
+    }
+    if basis == KernelBasis::Tt {
+        return run_frontier_search_basis_with::<TtFrontierHooks>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            workspace,
+        );
+    }
+    match basis.arity() {
+        2 => run_frontier_search_basis_with::<NoFilterFrontierHooks<2>>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            workspace,
+        ),
+        3 => run_frontier_search_basis_with::<NoFilterFrontierHooks<3>>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            workspace,
+        ),
+        other => Err(format!(
+            "frontier host driver currently supports generated arity 2 or 3 kernels, got arity {other} for base '{}'",
+            basis.as_str()
+        )),
+    }
 }
 
 fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
@@ -2241,6 +2334,20 @@ pub trait BasisFrontierHooks {
             .filter(|&c| Self::is_undef_as_child_at(pos, c))
             .map(|c| histogram[c as usize])
             .sum()
+    }
+}
+
+pub struct NoFilterFrontierHooks<const ARITY_VALUE: u8>;
+
+impl<const ARITY_VALUE: u8> BasisFrontierHooks for NoFilterFrontierHooks<ARITY_VALUE> {
+    const ARITY: u8 = ARITY_VALUE;
+
+    fn is_undef_as_child_at(_pos: u8, _form_class: u8) -> bool {
+        false
+    }
+
+    fn filter_positions() -> &'static [u8] {
+        &[]
     }
 }
 

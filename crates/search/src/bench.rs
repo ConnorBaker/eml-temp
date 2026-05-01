@@ -165,14 +165,11 @@ impl KernelKind {
                 base.as_str(),
                 target_vars.expect("checked above"),
             ),
-            Self::Frontier => match base {
-                BenchBase::Eml => Some(gpu_search::kernels::FRONTIER_BINARY),
-                BenchBase::Tt => Some(gpu_search::kernels::TT_FRONTIER_TERNARY),
-            },
+            Self::Frontier => gpu_search::kernel_manifest::frontier_kernel_name(base.as_str()),
             #[cfg(feature = "scheme-a")]
             Self::FrontierSchemeA => match base {
                 BenchBase::Eml => Some(gpu_search::kernels::FRONTIER_BINARY_SCHEME_A),
-                BenchBase::Tt => None,
+                _ => None,
             },
         };
 

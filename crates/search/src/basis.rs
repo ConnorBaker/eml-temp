@@ -7,28 +7,7 @@
 use expr_dag::Base;
 use expr_dag::kernel_syntax::KernelBasis;
 
-macro_rules! search_basis_items {
-    ($m:ident) => {
-        $m! {
-            (
-                Eml,
-                expr_dag::Eml,
-                expr_dag::Eml,
-                expr_dag::Eml::ARITY,
-                expr_dag::Eml::UNDEF_PROPAGATES_LEFT
-            ),
-            (
-                Tt,
-                expr_dag::Tt,
-                expr_dag::Tt,
-                expr_dag::Tt::ARITY,
-                expr_dag::Tt::UNDEF_PROPAGATES_LEFT
-            ),
-        }
-    };
-}
-
-pub(crate) use search_basis_items;
+include!(concat!(env!("OUT_DIR"), "/search_basis_items.rs"));
 
 macro_rules! search_basis_consts {
     ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
@@ -76,10 +55,16 @@ impl SearchBasis {
     }
 
     pub fn boxed_base(self) -> Box<dyn Base> {
-        match self.kernel_basis() {
-            KernelBasis::Eml => Box::new(expr_dag::Eml),
-            KernelBasis::Tt => Box::new(expr_dag::Tt),
+        macro_rules! boxed {
+            ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
+                match self {
+                    $(SearchBasis::$variant => Box::new($base_expr),)+
+                    _ => unreachable!("invalid parsed search basis: {:?}", self),
+                }
+            };
         }
+
+        search_basis_items!(boxed)
     }
 
     pub fn sexp_tag(self) -> &'static str {

@@ -73,7 +73,7 @@ enum Commands {
     /// Verify a candidate basis covers a target-operation set via
     /// egglog saturation. See `basis_design.rs` for details.
     BasisDesign {
-        /// Base function: eml | tt
+        /// Base function
         #[arg(long, default_value = "eml")]
         base: String,
         /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast. Ignored

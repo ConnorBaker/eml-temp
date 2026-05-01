@@ -43,7 +43,7 @@ The basis boundary is still hand-maintained:
 - Rust `KernelBasis` / `SearchBasis` metadata and parse/dispatch cases
 - Rust `Base` implementations and CPU search application bodies
 - basis-to-kernel S-expression expansion
-- CUDA `eml_search_basis.cuh` / `tt_search_basis.cuh`
+- generated CUDA search-basis headers plus remaining compatibility wrappers
 - CUDA syntax namespaces that mostly differ by variable count
 - canonical seeds, `BasisTraits`, and pool-policy wiring
 - duplicated EML/TT standard elementary theory program lists
@@ -52,8 +52,9 @@ The basis boundary is still hand-maintained:
 
 ## BasisSpec
 
-Introduce a single basis specification model, initially as checked-in Rust data
-so the type model stabilizes before adding TOML/JSON ingestion.
+Introduce a single Rust basis specification model. Programmatic exploration emits
+Rust registry source through the same model; runtime TOML/JSON ingestion is
+intentionally not part of the design.
 
 Required fields:
 
@@ -102,7 +103,7 @@ consistently into CPU search, GPU search, witness rendering, and tests.
 
    Generate the basis tag, runtime alias, arity, max vars, leaf enum/order,
    `Targets` alias, and `combine(state*, children)` from `BasisSpec`. This
-   replaces hand-authored `eml_search_basis.cuh` and `tt_search_basis.cuh`.
+   replaces hand-authored per-basis search-basis implementation headers.
 
 4. **Generated AOT kernel manifests**
 
@@ -197,7 +198,27 @@ bases:
   `tree-search basis --commands` emits the reproducible AOT build, NCU, and
   gungraun command workflow for candidate-basis benchmarking.
 
-The deliberate boundary is still checked-in AOT specialization. New bases are
-added as `BasisSpec` entries and compiled before benchmarking; runtime-loaded
-TOML/JSON basis interpretation remains out of scope because it would put
-dynamic dispatch into hot search paths.
+The deliberate boundary is still AOT specialization. New bases are generated as
+Rust `basis_registry!` entries, pointed at the build with
+`EML_BASIS_REGISTRY_RS`, and compiled before benchmarking; runtime-loaded
+TOML/JSON basis interpretation remains out of scope because it would put dynamic
+dispatch into hot search paths.
+
+Current generalization status:
+
+- `expr-dag`'s build script emits the default EML/TT registry and can instead
+  consume a generated Rust registry file through `EML_BASIS_REGISTRY_RS`.
+- `expr_dag::kernel_syntax::render_basis_registry` is the supported
+  programmatic emission API for exploration code. Candidate generators construct
+  `BasisSpecDraft` values and emit the exact Rust source consumed by the AOT
+  build; the declared `rust_ident` is also used by generated Rust/CUDA/search
+  code so identifiers do not drift from display names.
+- `KernelBasis` is an indexed registry handle rather than a closed enum, while
+  compatibility associated constants (`KernelBasis::Eml`, `KernelBasis::Tt`)
+  remain for existing tests and wrappers.
+- `expr_dag::StaticKernelBase<IDX, ARITY, UNDEF_LEFT>` replaces dedicated CPU
+  evaluator structs. The `tree-search` build script generates `SearchBasis`
+  dispatch and concrete marker aliases from the active registry.
+- Frontier, witness, fingerprint, audit, and Candidate-Ext host APIs now have
+  basis-generic entry points. EML/TT-specific functions remain as compatibility
+  wrappers and for the two optimized frontier filter hooks.

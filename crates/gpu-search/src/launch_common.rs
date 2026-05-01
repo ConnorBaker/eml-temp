@@ -15,6 +15,7 @@ pub(crate) use kernel_config::{
 };
 
 use crate::module_image::{KernelModuleSpec, rewrite_module_for_base};
+use expr_dag::kernel_syntax::KernelBasis;
 
 pub(crate) struct KernelLaunchSpec {
     pub module_spec: &'static KernelModuleSpec,
@@ -80,7 +81,8 @@ pub(crate) fn kernel_for(
         .collect();
     if supported_for_base.is_empty() {
         return Err(format!(
-            "{mode} has no kernel image for base '{base_name}'. Supported GPU bases: eml, tt."
+            "{mode} has no kernel image for base '{base_name}'. Supported GPU bases: {}.",
+            KernelBasis::EXPECTED
         ));
     }
 
@@ -214,7 +216,7 @@ mod tests {
     fn generated_kernel_manifest_covers_expected_aot_shapes() {
         use expr_dag::kernel_syntax::KernelBasis;
 
-        for basis in KernelBasis::ALL {
+        for &basis in KernelBasis::ALL {
             assert_eq!(
                 supported_kernel_target_vars(KernelWorkload::Search, basis.as_str()).as_slice(),
                 basis.search_kernel_target_vars(),

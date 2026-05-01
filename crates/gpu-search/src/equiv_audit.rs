@@ -63,7 +63,7 @@ use std::collections::HashMap;
 
 use crate::launch_frontier::{FrontierIndex, FrontierLevel};
 pub use crate::witness::WitnessSyntax;
-use crate::witness::{OP_BASIS_WITNESS, OP_EML_WITNESS, WitnessLeaf};
+use crate::witness::{OP_BASIS_WITNESS, WitnessLeaf};
 
 /// Default safety threshold in [`AuditConfig::max_forms`]. Layers
 /// with more than this many forms are rejected unless the caller
@@ -198,7 +198,7 @@ pub fn build_tt_preamble() -> Result<String, String> {
     build_kernel_preamble(KernelBasis::Tt)
 }
 
-fn build_kernel_preamble(basis: KernelBasis) -> Result<String, String> {
+pub fn build_kernel_preamble(basis: KernelBasis) -> Result<String, String> {
     let path = basis.kernel_rule_path()?;
     std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -255,7 +255,11 @@ pub fn tt_witness_to_kernel_sexp(w: &[u8]) -> String {
     witness_to_kernel_sexp_for_basis(w, KernelBasis::Tt, WitnessSyntax::Tt)
 }
 
-fn witness_to_kernel_sexp_for_basis(w: &[u8], basis: KernelBasis, syntax: WitnessSyntax) -> String {
+pub fn witness_to_kernel_sexp_for_basis(
+    w: &[u8],
+    basis: KernelBasis,
+    syntax: WitnessSyntax,
+) -> String {
     let mut stack: Vec<Sexp> = Vec::with_capacity(16);
     for &op in w {
         if op == OP_BASIS_WITNESS {
@@ -368,29 +372,15 @@ pub fn sexp_to_witness_for_syntax(sexp: &str, syntax: WitnessSyntax) -> Option<V
                 *pos += 1;
                 Some(vec![syntax.neginf_leaf()])
             }
-            "EML" if syntax == WitnessSyntax::Eml => {
-                let left = parse(tokens, pos, syntax)?;
-                let right = parse(tokens, pos, syntax)?;
+            head if syntax.matches_op_name(head) => {
+                let mut out = Vec::new();
+                for _ in 0..syntax.arity() {
+                    out.extend_from_slice(&parse(tokens, pos, syntax)?);
+                }
                 if tokens.get(*pos)? != &")" {
                     return None;
                 }
                 *pos += 1;
-                let mut out = left;
-                out.extend_from_slice(&right);
-                out.push(OP_EML_WITNESS);
-                Some(out)
-            }
-            "T" if syntax == WitnessSyntax::Tt => {
-                let a = parse(tokens, pos, syntax)?;
-                let b = parse(tokens, pos, syntax)?;
-                let c = parse(tokens, pos, syntax)?;
-                if tokens.get(*pos)? != &")" {
-                    return None;
-                }
-                *pos += 1;
-                let mut out = a;
-                out.extend_from_slice(&b);
-                out.extend_from_slice(&c);
                 out.push(OP_BASIS_WITNESS);
                 Some(out)
             }
@@ -430,14 +420,7 @@ pub fn audit_layer_with(
     preamble: &str,
     config: &AuditConfig,
 ) -> Result<LayerAudit, String> {
-    audit_layer_with_mapper(
-        k,
-        level,
-        preamble,
-        config,
-        eml_witness_to_kernel_sexp,
-        |preamble, sexp| reduce_kernel(preamble, sexp, true),
-    )
+    audit_layer_with_basis(k, level, KernelBasis::Eml, preamble, config, true)
 }
 
 /// Audit an EML layer with only rules classified `kernel-faithful`.
@@ -451,14 +434,7 @@ pub fn audit_layer_with_faithful(
     preamble: &str,
     config: &AuditConfig,
 ) -> Result<LayerAudit, String> {
-    audit_layer_with_mapper(
-        k,
-        level,
-        preamble,
-        config,
-        eml_witness_to_kernel_sexp,
-        |preamble, sexp| reduce_kernel(preamble, sexp, false),
-    )
+    audit_layer_with_basis(k, level, KernelBasis::Eml, preamble, config, false)
 }
 
 /// Audit a TT layer using the generated kernel egglog rule file.
@@ -468,14 +444,7 @@ pub fn audit_layer_with_tt(
     preamble: &str,
     config: &AuditConfig,
 ) -> Result<LayerAudit, String> {
-    audit_layer_with_mapper(
-        k,
-        level,
-        preamble,
-        config,
-        tt_witness_to_kernel_sexp,
-        |preamble, sexp| reduce_kernel(preamble, sexp, true),
-    )
+    audit_layer_with_basis(k, level, KernelBasis::Tt, preamble, config, true)
 }
 
 /// Audit a TT layer with only rules classified `kernel-faithful`.
@@ -485,13 +454,25 @@ pub fn audit_layer_with_tt_faithful(
     preamble: &str,
     config: &AuditConfig,
 ) -> Result<LayerAudit, String> {
+    audit_layer_with_basis(k, level, KernelBasis::Tt, preamble, config, false)
+}
+
+pub fn audit_layer_with_basis(
+    k: u32,
+    level: &FrontierLevel,
+    basis: KernelBasis,
+    preamble: &str,
+    config: &AuditConfig,
+    include_mathematical_rules: bool,
+) -> Result<LayerAudit, String> {
+    let syntax = WitnessSyntax::for_basis(basis);
     audit_layer_with_mapper(
         k,
         level,
         preamble,
         config,
-        tt_witness_to_kernel_sexp,
-        |preamble, sexp| reduce_kernel(preamble, sexp, false),
+        move |w| witness_to_kernel_sexp_for_basis(w, basis, syntax),
+        move |preamble, sexp| reduce_kernel(preamble, sexp, include_mathematical_rules),
     )
 }
 
@@ -615,12 +596,44 @@ pub fn audit_all_layers_tt(
     audit_all_layers_with(index, config, &preamble, audit_layer_with_tt)
 }
 
-fn audit_all_layers_with(
+pub fn audit_all_layers_basis(
+    index: &FrontierIndex,
+    basis: KernelBasis,
+    config: &AuditConfig,
+    include_mathematical_rules: bool,
+) -> Result<FullAudit, String> {
+    let preamble = build_kernel_preamble(basis)?;
+    audit_all_layers_with_basis(index, basis, config, &preamble, include_mathematical_rules)
+}
+
+pub fn audit_all_layers_with_basis(
+    index: &FrontierIndex,
+    basis: KernelBasis,
+    config: &AuditConfig,
+    preamble: &str,
+    include_mathematical_rules: bool,
+) -> Result<FullAudit, String> {
+    audit_all_layers_with(index, config, preamble, |k, level, preamble, config| {
+        audit_layer_with_basis(
+            k,
+            level,
+            basis,
+            preamble,
+            config,
+            include_mathematical_rules,
+        )
+    })
+}
+
+fn audit_all_layers_with<F>(
     index: &FrontierIndex,
     config: &AuditConfig,
     preamble: &str,
-    audit_one: fn(u32, &FrontierLevel, &str, &AuditConfig) -> Result<LayerAudit, String>,
-) -> Result<FullAudit, String> {
+    audit_one: F,
+) -> Result<FullAudit, String>
+where
+    F: Fn(u32, &FrontierLevel, &str, &AuditConfig) -> Result<LayerAudit, String>,
+{
     let mut layers: Vec<LayerAudit> = Vec::new();
     let mut skipped_large: Vec<(u32, u32)> = Vec::new();
     let mut ks: Vec<u32> = index.levels.keys().copied().collect();

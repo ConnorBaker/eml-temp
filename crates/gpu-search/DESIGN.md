@@ -217,8 +217,8 @@ crates/gpu-search/src/
 ├── backend/gpu/pool_machine.cuh    # per-thread State + intern helpers
 ├── rewrite_search_kernel.cuh       # generic search loop
 ├── rewrite_kernel_config.cuh       # POOL_SIZE / MAX_LEAVES / INTERN_CAP
-├── eml_search_basis.cuh            # Leaf alphabet, combine, Target dispatch
-├── tt_search_basis.cuh             # TT leaf alphabet, combine, Target dispatch
+├── generated_search_basis_{eml,tt}.cuh
+│                                   # generated leaf alphabet, combine, Target dispatch
 ├── build.rs generates search/pilot/frontier entrypoint TUs into OUT_DIR
 ├── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
 └── kernel_scheme_a.cu              # optional Scheme A 64-bit frontier join
@@ -2160,7 +2160,7 @@ The abstraction-first pieces for TT search have landed:
   TT has a `SupportedShapes` tuple, `canonical_plan<Raw*>`
   specializations for its CallTree rules, `TtBackend`, and backend-side
   shape/plan audits. TT search and pilot entrypoint TUs are generated
-  from `BasisSpec` plus `tt_search_basis.cuh`, loaded as their own
+  from `BasisSpec` plus the generated TT search-basis header, loaded as their own
   CUBIN/PTX images, and `tree-search --base tt --gpu` routes to those
   kernels. TT pilot shares the generic pilot loop and basis-derived
   pool fingerprinting. TT frontier uses a generated frontier entrypoint
@@ -2217,8 +2217,8 @@ structurally and need no separate follow-up:
 
 ### Risk: `Target` / `build_target` integration
 
-`Targets = std::tuple<TargetExp, TargetLn, ...>` in
-`eml_search_basis.cuh` describes search endpoints (the expressions
+`Targets = std::tuple<TargetExp, TargetLn, ...>` in the generated
+search-basis header describes search endpoints (the expressions
 the search compares against), not rewrite rules. The rewrite
 framework must not accidentally absorb them into its machinery.
 
@@ -2421,7 +2421,7 @@ asserts every `static_assert` passes.
 | `rewrite_search_kernel.cuh` | Shared search loop (Basis/Runtime template) |
 | `rewrite_kernel_config.cuh` | `POOL_SIZE`, `MAX_LEAVES`, `INTERN_CAP`, `HYLO_STACK_SIZE` |
 | `backend/gpu/pool_machine.cuh` | `FlatPool<Policy>`, `intern_unary`, `intern_binary`, `intern_for<Op>`, `set_overflow`; per-basis `pool.cuh` generates `State` and `init_state` |
-| `eml_search_basis.cuh` | Leaf alphabet, `Combine<EmlRuntime>`, `Target` dispatch |
+| generated search-basis header | Leaf alphabet, basis `combine`, `Target` dispatch |
 | `kernel_pilot_fingerprint.cuh` | Basis-generic `pool_subtree_hash` + pilot implementation template |
 | `kernel_frontier.cuh` | Frontier implementation template |
 | generated `kernel_search` TU | EML search kernel entries (`search_kernel_rewrite_vars{1,2}_batched`) |

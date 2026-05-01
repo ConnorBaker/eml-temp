@@ -230,116 +230,93 @@ impl Leaf {
     }
 }
 
-/// EML base: eml(a, b) = exp(a) - ln(b)
-pub struct Eml;
+/// Runtime-selected generated basis. This is object-safe plumbing for CLI,
+/// codegen, and other non-hot paths; CPU enumeration uses [`StaticKernelBase`]
+/// so arity and left-Undef propagation remain compile-time constants.
+#[derive(Clone, Copy, Debug)]
+pub struct KernelBase {
+    basis: KernelBasis,
+}
 
-impl Eml {
-    pub const BASIS: KernelBasis = KernelBasis::Eml;
-    pub const ARITY: usize = 2;
-    pub const UNDEF_PROPAGATES_LEFT: bool = true;
+impl KernelBase {
+    pub const fn new(basis: KernelBasis) -> Self {
+        Self { basis }
+    }
 
-    #[inline(always)]
-    pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
-        Self::BASIS.eval_operator(dag, &[left, right])
+    pub const fn basis(self) -> KernelBasis {
+        self.basis
     }
 }
 
-impl Base for Eml {
+impl Base for KernelBase {
     #[inline]
     fn arity(&self) -> usize {
-        Eml::BASIS.arity() as usize
+        self.basis.arity() as usize
     }
+
     #[inline]
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
         debug_assert_eq!(
             children.len(),
             self.arity(),
-            "Eml base has arity {}",
+            "{} base has arity {}",
+            self.name(),
             self.arity()
         );
-        Self::BASIS.eval_operator(dag, children)
-    }
-    #[inline]
-    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
-        self.apply_to(dag, left, right)
-    }
-    #[inline]
-    fn name(&self) -> &str {
-        Eml::BASIS.as_str()
-    }
-    #[inline]
-    fn sexp_tag(&self) -> &str {
-        Eml::BASIS.sexp_tag()
-    }
-    #[inline]
-    fn c_template(&self) -> &str {
-        Eml::BASIS.c_template()
-    }
-    fn c_header(&self) -> String {
-        Eml::BASIS.c_header().to_string()
-    }
-    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![(Eml::BASIS.sexp_tag(), Eml::BASIS.egglog_constructor_args())]
-    }
-
-    fn undef_propagates_left(&self) -> bool {
-        Eml::BASIS.spec().undef_propagates_left
-    }
-}
-
-/// TT base: T(a, b, c) = exp(a) * ln(c) * recip(ln(a)) * recip(exp(b)).
-///
-/// The CPU `ExprDag` still has no dedicated `Mul` / `Recip` nodes, so
-/// TT is assembled from the existing `Exp`, `Ln`, and `Sub` primitives
-/// using logarithmic identities.
-pub struct Tt;
-
-impl Tt {
-    pub const BASIS: KernelBasis = KernelBasis::Tt;
-    pub const ARITY: usize = 3;
-    pub const UNDEF_PROPAGATES_LEFT: bool = true;
-}
-
-impl Base for Tt {
-    #[inline]
-    fn arity(&self) -> usize {
-        Tt::BASIS.arity() as usize
-    }
-
-    #[inline]
-    fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
-        self.apply_n_to(dag, children)
+        self.basis.eval_operator(dag, children)
     }
 
     #[inline]
     fn name(&self) -> &str {
-        Tt::BASIS.as_str()
+        self.basis.as_str()
     }
 
     #[inline]
     fn sexp_tag(&self) -> &str {
-        Tt::BASIS.sexp_tag()
+        self.basis.sexp_tag()
     }
 
     #[inline]
     fn c_template(&self) -> &str {
-        Tt::BASIS.c_template()
+        self.basis.c_template()
     }
 
     fn c_header(&self) -> String {
-        Tt::BASIS.c_header().to_string()
+        self.basis.c_header().to_string()
     }
 
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![(Tt::BASIS.sexp_tag(), Tt::BASIS.egglog_constructor_args())]
+        vec![(self.basis.sexp_tag(), self.basis.egglog_constructor_args())]
     }
 
     fn undef_propagates_left(&self) -> bool {
-        Tt::BASIS.spec().undef_propagates_left
+        self.basis.spec().undef_propagates_left
     }
 }
 
-impl Tt {
+/// Compile-time-specialized generated basis. The basis index, arity, and
+/// left-Undef contract are emitted from the basis registry so new generated
+/// bases get monomorphized CPU enumeration without dedicated evaluator types.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StaticKernelBase<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>;
+
+impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>
+    StaticKernelBase<BASIS_INDEX, BASE_ARITY, UNDEF_LEFT>
+{
+    pub const BASIS: KernelBasis = KernelBasis::from_index(BASIS_INDEX);
+    pub const ARITY: usize = BASE_ARITY;
+    pub const UNDEF_PROPAGATES_LEFT: bool = UNDEF_LEFT;
+
+    pub const fn new() -> Self {
+        Self
+    }
+
+    #[inline(always)]
+    pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
+        debug_assert_eq!(BASE_ARITY, 2, "apply_to is binary-only");
+        Self::BASIS.eval_operator(dag, &[left, right])
+    }
+
     #[inline(always)]
     pub fn apply3_to<D: DagOps + ?Sized>(
         &self,
@@ -348,15 +325,111 @@ impl Tt {
         b: NodeId,
         c: NodeId,
     ) -> NodeId {
-        self.apply_n_to(dag, &[a, b, c])
+        debug_assert_eq!(BASE_ARITY, 3, "apply3_to is ternary-only");
+        Self::BASIS.eval_operator(dag, &[a, b, c])
     }
 
     #[inline(always)]
     pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId {
-        debug_assert_eq!(children.len(), Self::ARITY, "TT base has arity 3");
+        debug_assert_eq!(
+            children.len(),
+            BASE_ARITY,
+            "{} base has arity {}",
+            Self::BASIS.as_str(),
+            BASE_ARITY
+        );
         Self::BASIS.eval_operator(dag, children)
     }
 }
+
+impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool> Base
+    for StaticKernelBase<BASIS_INDEX, BASE_ARITY, UNDEF_LEFT>
+{
+    #[inline]
+    fn arity(&self) -> usize {
+        debug_assert_eq!(Self::BASIS.arity() as usize, BASE_ARITY);
+        BASE_ARITY
+    }
+
+    #[inline]
+    fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
+        self.apply_n_to(dag, children)
+    }
+
+    #[inline]
+    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
+        self.apply_to(dag, left, right)
+    }
+
+    #[inline]
+    fn name(&self) -> &str {
+        Self::BASIS.as_str()
+    }
+
+    #[inline]
+    fn sexp_tag(&self) -> &str {
+        Self::BASIS.sexp_tag()
+    }
+
+    #[inline]
+    fn c_template(&self) -> &str {
+        Self::BASIS.c_template()
+    }
+
+    fn c_header(&self) -> String {
+        Self::BASIS.c_header().to_string()
+    }
+
+    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
+        vec![(
+            Self::BASIS.sexp_tag(),
+            Self::BASIS.egglog_constructor_args(),
+        )]
+    }
+
+    fn undef_propagates_left(&self) -> bool {
+        UNDEF_LEFT
+    }
+}
+
+macro_rules! basis_registry {
+    (
+        expected: $expected:literal;
+        entries: [
+            $(
+                (
+                    $ident:ident,
+                    $idx:literal,
+                    name: $name:literal,
+                    sexp_tag: $sexp_tag:literal,
+                    sexp_aliases: [$($sexp_alias:literal),* $(,)?],
+                    arity: $arity:literal,
+                    max_vars: $max_vars:literal,
+                    c_template: $c_template:literal,
+                    c_header: $c_header:literal,
+                    egglog_constructor_args: $egglog_constructor_args:literal,
+                    default_basis_ops: [$($default_basis_op:literal),* $(,)?],
+                    default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
+                    search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
+                    pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
+                    kernel_rule_rel: $kernel_rule_rel:literal,
+                    operator: $operator:expr,
+                    undef_propagates_left: $undef_propagates_left:literal,
+                    profile_k: $profile_k:literal $(,)?
+                )
+            ),+ $(,)?
+        ];
+    ) => {
+        $(
+            pub type $ident = StaticKernelBase<$idx, $arity, $undef_propagates_left>;
+            #[allow(non_upper_case_globals)]
+            pub const $ident: $ident =
+                StaticKernelBase::<$idx, $arity, $undef_propagates_left>::new();
+        )+
+    };
+}
+
+include!(concat!(env!("OUT_DIR"), "/basis_registry_generated.rs"));
 
 /// A node ID in the expression DAG.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

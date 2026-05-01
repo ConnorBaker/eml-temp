@@ -6,6 +6,8 @@
 //! vector, while frontier witnesses store concrete basis-local leaf
 //! bytes and can be replayed without extra context.
 
+use expr_dag::kernel_syntax::KernelBasis;
+
 /// Basis witness opcode: pop the basis arity's children, combine.
 pub const OP_BASIS_WITNESS: u8 = 255;
 /// OP_EML: pop two, combine.
@@ -25,9 +27,8 @@ pub const LEAF_TT_VAR2: u8 = 3;
 pub const LEAF_TT_NEGINF: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WitnessSyntax {
-    Eml,
-    Tt,
+pub struct WitnessSyntax {
+    basis: KernelBasis,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,42 +48,59 @@ pub struct WitnessAlphabet {
 }
 
 impl WitnessSyntax {
-    pub const fn alphabet(self) -> WitnessAlphabet {
-        match self {
-            Self::Eml => WitnessAlphabet {
-                op_name: "EML",
-                arity: 2,
-                var_count: 2,
-                neginf_leaf: LEAF_NEGINF,
-                op_byte: OP_EML_WITNESS,
-            },
-            Self::Tt => WitnessAlphabet {
-                op_name: "T",
-                arity: 3,
-                var_count: 3,
-                neginf_leaf: LEAF_TT_NEGINF,
-                op_byte: OP_TT_WITNESS,
-            },
+    #[allow(non_upper_case_globals)]
+    pub const Eml: Self = Self {
+        basis: KernelBasis::Eml,
+    };
+    #[allow(non_upper_case_globals)]
+    pub const Tt: Self = Self {
+        basis: KernelBasis::Tt,
+    };
+
+    pub const fn for_basis(basis: KernelBasis) -> Self {
+        Self { basis }
+    }
+
+    pub const fn basis(self) -> KernelBasis {
+        self.basis
+    }
+
+    pub fn alphabet(self) -> WitnessAlphabet {
+        let var_count = self.basis.max_vars();
+        assert!(
+            var_count <= u8::MAX as usize - 2,
+            "witness leaf encoding supports at most 253 variables"
+        );
+        WitnessAlphabet {
+            op_name: self.basis.sexp_tag(),
+            arity: self.basis.arity() as usize,
+            var_count: var_count as u8,
+            neginf_leaf: 1 + var_count as u8,
+            op_byte: OP_BASIS_WITNESS,
         }
     }
 
-    pub const fn op_name(self) -> &'static str {
+    pub fn op_name(self) -> &'static str {
         self.alphabet().op_name
     }
 
-    pub const fn arity(self) -> usize {
+    pub fn matches_op_name(self, name: &str) -> bool {
+        self.basis.matches_sexp_tag(name)
+    }
+
+    pub fn arity(self) -> usize {
         self.alphabet().arity
     }
 
-    pub const fn var_to_leaf(self, idx: u32) -> Option<u8> {
+    pub fn var_to_leaf(self, idx: u32) -> Option<u8> {
         self.alphabet().var_to_leaf(idx)
     }
 
-    pub const fn neginf_leaf(self) -> u8 {
+    pub fn neginf_leaf(self) -> u8 {
         self.alphabet().neginf_leaf
     }
 
-    pub const fn decode_leaf(self, leaf: u8) -> Option<WitnessLeaf> {
+    pub fn decode_leaf(self, leaf: u8) -> Option<WitnessLeaf> {
         self.alphabet().decode_leaf(leaf)
     }
 

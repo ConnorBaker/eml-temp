@@ -795,7 +795,7 @@ impl CanonPool {
     }
 
     /// EML combine: `eml(x, y) = sub(exp(x), ln(y))`. Mirrors
-    /// `EmlSearchBasis::combine` in `src/eml_search_basis.cuh`.
+    /// `EmlSearchBasis::combine` in the generated EML search-basis header.
     fn combine_eml(&mut self, x: CanonId, y: CanonId) -> CanonId {
         let ex = self.exp(x);
         let ly = self.ln(y);
@@ -1032,7 +1032,7 @@ pub enum RecheckOutcome {
 }
 
 /// Perform a single recheck via the CPU pool machine. Mirrors the
-/// semantics of `Basis::combine` in `eml_search_basis.cuh`: each
+/// semantics of `Basis::combine` in the generated EML search-basis header: each
 /// OP_EML step in the witness emits `sub(exp(·), ln(·))` with the
 /// standard EML rewrites.
 ///

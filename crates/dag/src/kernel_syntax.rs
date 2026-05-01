@@ -1,14 +1,28 @@
 //! Shared kernel-vocabulary S-expression helpers.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::sexp::{Sexp, atom, list, parse};
 use crate::{DagOps, NodeId, target_catalog};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum KernelBasis {
-    Eml,
-    Tt,
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct KernelBasis {
+    index: u8,
+}
+
+impl KernelBasis {
+    pub const fn from_index(index: u8) -> Self {
+        Self { index }
+    }
+
+    pub const fn index(self) -> usize {
+        self.index as usize
+    }
+
+    pub const fn index_u8(self) -> u8 {
+        self.index
+    }
 }
 
 /// Basis-operator expression over the canonical kernel vocabulary.
@@ -114,14 +128,43 @@ impl BasisExpr {
             }
         }
     }
+
+    pub fn to_registry_rust(self) -> String {
+        match self {
+            Self::Arg(idx) => format!("BasisExpr::Arg({idx})"),
+            Self::Rat(value) => format!("BasisExpr::Rat({value})"),
+            Self::NegInf => "BasisExpr::NegInf".to_string(),
+            Self::PosInf => "BasisExpr::PosInf".to_string(),
+            Self::Undef => "BasisExpr::Undef".to_string(),
+            Self::Exp(child) => format!("BasisExpr::Exp(&{})", child.to_registry_rust()),
+            Self::Ln(child) => format!("BasisExpr::Ln(&{})", child.to_registry_rust()),
+            Self::Recip(child) => format!("BasisExpr::Recip(&{})", child.to_registry_rust()),
+            Self::Add(left, right) => format!(
+                "BasisExpr::Add(&{}, &{})",
+                left.to_registry_rust(),
+                right.to_registry_rust()
+            ),
+            Self::Sub(left, right) => format!(
+                "BasisExpr::Sub(&{}, &{})",
+                left.to_registry_rust(),
+                right.to_registry_rust()
+            ),
+            Self::Mul(left, right) => format!(
+                "BasisExpr::Mul(&{}, &{})",
+                left.to_registry_rust(),
+                right.to_registry_rust()
+            ),
+        }
+    }
 }
 
 /// Declarative basis metadata used by Rust-side search, reduction, and CUDA
-/// build manifests. EML and TT are currently checked-in specs; this structure
-/// is intentionally shaped so later basis files can generate the same data.
+/// build manifests. Entries are emitted by the AOT basis registry generated at
+/// build time.
 #[derive(Clone, Copy, Debug)]
 pub struct BasisSpec {
     pub basis: KernelBasis,
+    pub rust_ident: &'static str,
     pub name: &'static str,
     pub sexp_tag: &'static str,
     pub sexp_aliases: &'static [&'static str],
@@ -137,6 +180,7 @@ pub struct BasisSpec {
     pub kernel_rule_rel: &'static str,
     pub operator: &'static BasisExpr,
     pub undef_propagates_left: bool,
+    pub profile_k: u32,
 }
 
 impl BasisSpec {
@@ -145,92 +189,313 @@ impl BasisSpec {
     }
 }
 
-static ARG0: BasisExpr = BasisExpr::Arg(0);
-static ARG1: BasisExpr = BasisExpr::Arg(1);
-static ARG2: BasisExpr = BasisExpr::Arg(2);
+/// Programmatic basis declaration used by exploration tools that emit an AOT
+/// registry for `EML_BASIS_REGISTRY_RS`.
+///
+/// This is deliberately Rust data, not a config-file schema. Exploration code
+/// can enumerate, filter, and rank candidate [`BasisExpr`] values using normal
+/// Rust, then call [`render_basis_registry`] to produce the source file consumed
+/// by `expr-dag`'s build script.
+#[derive(Clone, Copy, Debug)]
+pub struct BasisSpecDraft<'a> {
+    pub rust_ident: &'a str,
+    pub name: &'a str,
+    pub sexp_tag: &'a str,
+    pub sexp_aliases: &'a [&'a str],
+    pub arity: u32,
+    pub max_vars: usize,
+    pub c_template: &'a str,
+    pub c_header: &'a str,
+    pub egglog_constructor_args: &'a str,
+    pub default_basis_ops: &'a [&'a str],
+    pub default_basis_leaves: &'a [&'a str],
+    pub search_kernel_target_vars: &'a [usize],
+    pub pilot_kernel_target_vars: &'a [usize],
+    pub kernel_rule_rel: &'a str,
+    pub operator: &'a BasisExpr,
+    pub undef_propagates_left: bool,
+    pub profile_k: u32,
+}
 
-static EML_EXP_ARG0: BasisExpr = BasisExpr::Exp(&ARG0);
-static EML_LN_ARG1: BasisExpr = BasisExpr::Ln(&ARG1);
-static EML_OPERATOR: BasisExpr = BasisExpr::Sub(&EML_EXP_ARG0, &EML_LN_ARG1);
+pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, String> {
+    if entries.is_empty() {
+        return Err("basis registry must contain at least one basis".to_string());
+    }
+    validate_basis_drafts(entries)?;
+    let expected = entries
+        .iter()
+        .map(|entry| entry.name)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let mut out = String::new();
+    out.push_str("basis_registry! {\n");
+    out.push_str(&format!("    expected: {expected:?};\n"));
+    out.push_str("    entries: [\n");
+    for (idx, entry) in entries.iter().enumerate() {
+        out.push_str("        (\n");
+        out.push_str(&format!("            {},\n", entry.rust_ident));
+        out.push_str(&format!("            {idx},\n"));
+        out.push_str(&format!("            name: {:?},\n", entry.name));
+        out.push_str(&format!("            sexp_tag: {:?},\n", entry.sexp_tag));
+        out.push_str(&format!(
+            "            sexp_aliases: {},\n",
+            render_str_array(entry.sexp_aliases)
+        ));
+        out.push_str(&format!("            arity: {},\n", entry.arity));
+        out.push_str(&format!("            max_vars: {},\n", entry.max_vars));
+        out.push_str(&format!(
+            "            c_template: {:?},\n",
+            entry.c_template
+        ));
+        out.push_str(&format!("            c_header: {:?},\n", entry.c_header));
+        out.push_str(&format!(
+            "            egglog_constructor_args: {:?},\n",
+            entry.egglog_constructor_args
+        ));
+        out.push_str(&format!(
+            "            default_basis_ops: {},\n",
+            render_str_array(entry.default_basis_ops)
+        ));
+        out.push_str(&format!(
+            "            default_basis_leaves: {},\n",
+            render_str_array(entry.default_basis_leaves)
+        ));
+        out.push_str(&format!(
+            "            search_kernel_target_vars: {},\n",
+            render_usize_array(entry.search_kernel_target_vars)
+        ));
+        out.push_str(&format!(
+            "            pilot_kernel_target_vars: {},\n",
+            render_usize_array(entry.pilot_kernel_target_vars)
+        ));
+        out.push_str(&format!(
+            "            kernel_rule_rel: {:?},\n",
+            entry.kernel_rule_rel
+        ));
+        out.push_str(&format!(
+            "            operator: {},\n",
+            entry.operator.to_registry_rust()
+        ));
+        out.push_str(&format!(
+            "            undef_propagates_left: {},\n",
+            entry.undef_propagates_left
+        ));
+        out.push_str(&format!("            profile_k: {},\n", entry.profile_k));
+        out.push_str("        ),\n");
+    }
+    out.push_str("    ];\n");
+    out.push_str("}\n");
+    Ok(out)
+}
 
-static TT_EXP_ARG0: BasisExpr = BasisExpr::Exp(&ARG0);
-static TT_EXP_ARG1: BasisExpr = BasisExpr::Exp(&ARG1);
-static TT_LN_ARG0: BasisExpr = BasisExpr::Ln(&ARG0);
-static TT_LN_ARG2: BasisExpr = BasisExpr::Ln(&ARG2);
-static TT_RECIP_EXP_ARG1: BasisExpr = BasisExpr::Recip(&TT_EXP_ARG1);
-static TT_RECIP_LN_ARG0: BasisExpr = BasisExpr::Recip(&TT_LN_ARG0);
-static TT_EXP_RATIO: BasisExpr = BasisExpr::Mul(&TT_EXP_ARG0, &TT_RECIP_EXP_ARG1);
-static TT_LOG_RATIO: BasisExpr = BasisExpr::Mul(&TT_LN_ARG2, &TT_RECIP_LN_ARG0);
-static TT_OPERATOR: BasisExpr = BasisExpr::Mul(&TT_EXP_RATIO, &TT_LOG_RATIO);
+fn validate_basis_drafts(entries: &[BasisSpecDraft<'_>]) -> Result<(), String> {
+    let mut rust_idents = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut sexp_tags = BTreeSet::new();
+    for entry in entries {
+        validate_basis_draft(entry)?;
+        if !rust_idents.insert(entry.rust_ident) {
+            return Err(format!(
+                "duplicate basis Rust identifier {:?}",
+                entry.rust_ident
+            ));
+        }
+        if !names.insert(entry.name) {
+            return Err(format!("duplicate basis name {:?}", entry.name));
+        }
+        if !sexp_tags.insert(entry.sexp_tag) {
+            return Err(format!(
+                "duplicate basis S-expression tag {:?}",
+                entry.sexp_tag
+            ));
+        }
+        for alias in entry.sexp_aliases {
+            if !sexp_tags.insert(*alias) {
+                return Err(format!(
+                    "duplicate basis S-expression tag or alias {:?}",
+                    alias
+                ));
+            }
+        }
+    }
+    Ok(())
+}
 
-static EML_SPEC: BasisSpec = BasisSpec {
-    basis: KernelBasis::Eml,
-    name: "eml",
-    sexp_tag: "EML",
-    sexp_aliases: &[],
-    arity: 2,
-    max_vars: 2,
-    c_template: "eml({0}, {1})",
-    c_header: "#pragma once\n\
-               #include <math.h>\n\n\
-               static inline double eml(double a, double b) {\n\
-               \x20\x20return exp(a) - log(b);\n\
-               }\n",
-    egglog_constructor_args: " Expr Expr",
-    default_basis_ops: &["EML"],
-    default_basis_leaves: &["One", "NegInf"],
-    search_kernel_target_vars: &[1, 2],
-    pilot_kernel_target_vars: &[1, 2],
-    kernel_rule_rel: "bases/eml/kernel_rules.egg",
-    operator: &EML_OPERATOR,
-    undef_propagates_left: true,
-};
+fn validate_basis_draft(entry: &BasisSpecDraft<'_>) -> Result<(), String> {
+    if entry.arity < 2 {
+        return Err(format!("basis '{}' has arity < 2", entry.name));
+    }
+    if !entry
+        .rust_ident
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+        || !entry
+            .rust_ident
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+    {
+        return Err(format!(
+            "basis '{}' has invalid Rust identifier {:?}",
+            entry.name, entry.rust_ident
+        ));
+    }
+    if let Some(max_arg) = entry.operator.max_arg() {
+        if max_arg as usize >= entry.arity as usize {
+            return Err(format!(
+                "basis '{}' operator references Arg{max_arg}, beyond arity {}",
+                entry.name, entry.arity
+            ));
+        }
+    }
+    if entry.max_vars < entry.arity as usize {
+        return Err(format!(
+            "basis '{}' max_vars={} is smaller than arity={}",
+            entry.name, entry.max_vars, entry.arity
+        ));
+    }
+    if entry.max_vars > 246 {
+        return Err(format!(
+            "basis '{}' max_vars={} exceeds the frontier discriminator layout limit of 246",
+            entry.name, entry.max_vars
+        ));
+    }
+    for target_vars in entry
+        .search_kernel_target_vars
+        .iter()
+        .chain(entry.pilot_kernel_target_vars.iter())
+    {
+        if *target_vars == 0 {
+            return Err(format!(
+                "basis '{}' has a zero target-var count in kernel specialization list",
+                entry.name
+            ));
+        }
+        if *target_vars > entry.max_vars {
+            return Err(format!(
+                "basis '{}' target_vars={} exceeds max_vars={}",
+                entry.name, target_vars, entry.max_vars
+            ));
+        }
+    }
+    Ok(())
+}
 
-static TT_SPEC: BasisSpec = BasisSpec {
-    basis: KernelBasis::Tt,
-    name: "tt",
-    sexp_tag: "T",
-    sexp_aliases: &["TT"],
-    arity: 3,
-    max_vars: 3,
-    c_template: "tt({0}, {1}, {2})",
-    c_header: "#pragma once\n\
-               #include <math.h>\n\n\
-               static inline double tt(double a, double b, double c) {\n\
-               \x20\x20return exp(a) * log(c) / (log(a) * exp(b));\n\
-               }\n",
-    egglog_constructor_args: " Expr Expr Expr",
-    default_basis_ops: &["T"],
-    default_basis_leaves: &["One", "NegInf"],
-    search_kernel_target_vars: &[1, 2],
-    pilot_kernel_target_vars: &[1, 2, 3],
-    kernel_rule_rel: "bases/tt/rules.egg",
-    operator: &TT_OPERATOR,
-    undef_propagates_left: true,
-};
+fn render_str_array(values: &[&str]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(|value| format!("{value:?}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+fn render_usize_array(values: &[usize]) -> String {
+    format!(
+        "[{}]",
+        values
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+macro_rules! basis_registry {
+    (
+        expected: $expected:literal;
+        entries: [
+            $(
+                (
+                    $ident:ident,
+                    $idx:literal,
+                    name: $name:literal,
+                    sexp_tag: $sexp_tag:literal,
+                    sexp_aliases: [$($sexp_alias:literal),* $(,)?],
+                    arity: $arity:literal,
+                    max_vars: $max_vars:literal,
+                    c_template: $c_template:literal,
+                    c_header: $c_header:literal,
+                    egglog_constructor_args: $egglog_constructor_args:literal,
+                    default_basis_ops: [$($default_basis_op:literal),* $(,)?],
+                    default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
+                    search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
+                    pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
+                    kernel_rule_rel: $kernel_rule_rel:literal,
+                    operator: $operator:expr,
+                    undef_propagates_left: $undef_propagates_left:literal,
+                    profile_k: $profile_k:literal $(,)?
+                )
+            ),+ $(,)?
+        ];
+    ) => {
+        impl KernelBasis {
+            $(
+                #[allow(non_upper_case_globals)]
+                pub const $ident: Self = Self::from_index($idx);
+            )+
+
+            pub const ALL: &'static [Self] = &[$(Self::$ident),+];
+            pub const EXPECTED: &'static str = $expected;
+        }
+
+        static BASIS_SPECS: &[BasisSpec] = &[
+            $(
+                BasisSpec {
+                    basis: KernelBasis::$ident,
+                    rust_ident: stringify!($ident),
+                    name: $name,
+                    sexp_tag: $sexp_tag,
+                    sexp_aliases: &[$($sexp_alias),*],
+                    arity: $arity,
+                    max_vars: $max_vars,
+                    c_template: $c_template,
+                    c_header: $c_header,
+                    egglog_constructor_args: $egglog_constructor_args,
+                    default_basis_ops: &[$($default_basis_op),*],
+                    default_basis_leaves: &[$($default_basis_leaf),*],
+                    search_kernel_target_vars: &[$($search_kernel_target_var),*],
+                    pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
+                    kernel_rule_rel: $kernel_rule_rel,
+                    operator: &$operator,
+                    undef_propagates_left: $undef_propagates_left,
+                    profile_k: $profile_k,
+                }
+            ),+
+        ];
+    };
+}
+
+include!(concat!(env!("OUT_DIR"), "/basis_registry_generated.rs"));
 
 impl KernelBasis {
-    pub const ALL: [Self; 2] = [Self::Eml, Self::Tt];
-    pub const EXPECTED: &'static str = "eml | tt";
-
     pub fn parse_name(name: &str) -> Result<Self, String> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|basis| basis.as_str() == name)
             .ok_or_else(|| format!("unknown kernel basis '{name}'; expected {}", Self::EXPECTED))
     }
 
     pub fn from_sexp_tag(tag: &str) -> Option<Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|basis| basis.matches_sexp_tag(tag))
     }
 
     pub fn spec(self) -> &'static BasisSpec {
-        match self {
-            Self::Eml => &EML_SPEC,
-            Self::Tt => &TT_SPEC,
-        }
+        let spec = BASIS_SPECS
+            .get(self.index())
+            .unwrap_or_else(|| panic!("invalid kernel basis index {}", self.index()));
+        assert_eq!(
+            spec.basis, self,
+            "basis registry index drift: requested {:?}, found {:?}",
+            self, spec.basis
+        );
+        spec
     }
 
     pub fn matches_sexp_tag(self, tag: &str) -> bool {
@@ -266,6 +531,10 @@ impl KernelBasis {
 
     pub fn as_str(self) -> &'static str {
         self.spec().name
+    }
+
+    pub fn rust_ident(self) -> &'static str {
+        self.spec().rust_ident
     }
 
     pub fn max_vars(self) -> usize {
@@ -310,6 +579,10 @@ impl KernelBasis {
 
     pub fn kernel_rule_rel(self) -> &'static str {
         self.spec().kernel_rule_rel
+    }
+
+    pub fn profile_k(self) -> u32 {
+        self.spec().profile_k
     }
 
     pub fn kernel_rule_path(self) -> Result<PathBuf, String> {
@@ -432,7 +705,12 @@ pub fn expand_basis_op(basis: KernelBasis, children: &[Sexp]) -> Result<Sexp, St
 }
 
 pub fn is_kernel_expr(expr: &Sexp) -> bool {
-    is_kernel_expr_with_vars(expr, KernelBasis::Tt.max_vars())
+    let max_vars = KernelBasis::ALL
+        .iter()
+        .map(|basis| basis.max_vars())
+        .max()
+        .unwrap_or(0);
+    is_kernel_expr_with_vars(expr, max_vars)
 }
 
 pub fn is_kernel_expr_for_basis(expr: &Sexp, basis: KernelBasis) -> bool {
@@ -557,11 +835,13 @@ mod tests {
 
     #[test]
     fn kernel_rule_paths_are_basis_specific() {
-        assert_eq!(KernelBasis::ALL, [KernelBasis::Eml, KernelBasis::Tt]);
+        assert_eq!(KernelBasis::ALL, &[KernelBasis::Eml, KernelBasis::Tt]);
         assert_eq!(KernelBasis::Eml.arity(), 2);
         assert_eq!(KernelBasis::Tt.arity(), 3);
         assert_eq!(KernelBasis::Eml.sexp_tag(), "EML");
         assert_eq!(KernelBasis::Tt.sexp_tag(), "T");
+        assert_eq!(KernelBasis::Eml.rust_ident(), "Eml");
+        assert_eq!(KernelBasis::Tt.rust_ident(), "Tt");
         assert_eq!(KernelBasis::Eml.c_template(), "eml({0}, {1})");
         assert_eq!(KernelBasis::Tt.c_template(), "tt({0}, {1}, {2})");
         assert_eq!(KernelBasis::Eml.egglog_constructor_args(), " Expr Expr");
@@ -574,10 +854,103 @@ mod tests {
         assert_eq!(KernelBasis::Tt.search_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Eml.pilot_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Tt.pilot_kernel_target_vars(), [1, 2, 3]);
+        assert_eq!(KernelBasis::Eml.profile_k(), 17);
+        assert_eq!(KernelBasis::Tt.profile_k(), 13);
         assert_eq!(
             KernelBasis::Eml.kernel_rule_rel(),
             "bases/eml/kernel_rules.egg"
         );
         assert_eq!(KernelBasis::Tt.kernel_rule_rel(), "bases/tt/rules.egg");
+    }
+
+    #[test]
+    fn programmatic_registry_renderer_emits_rust_basis_entries() {
+        let op = BasisExpr::Sub(
+            &BasisExpr::Exp(&BasisExpr::Arg(0)),
+            &BasisExpr::Ln(&BasisExpr::Arg(1)),
+        );
+        let registry = render_basis_registry(&[BasisSpecDraft {
+            rust_ident: "Trial",
+            name: "trial",
+            sexp_tag: "Trial",
+            sexp_aliases: &[],
+            arity: 2,
+            max_vars: 2,
+            c_template: "trial({0}, {1})",
+            c_header: "#pragma once\n",
+            egglog_constructor_args: " Expr Expr",
+            default_basis_ops: &["Trial"],
+            default_basis_leaves: &["One", "NegInf"],
+            search_kernel_target_vars: &[1, 2],
+            pilot_kernel_target_vars: &[1, 2],
+            kernel_rule_rel: "bases/trial/rules.egg",
+            operator: &op,
+            undef_propagates_left: true,
+            profile_k: 9,
+        }])
+        .unwrap();
+        assert!(registry.contains("expected: \"trial\";"));
+        assert!(registry.contains("Trial,"));
+        assert!(registry.contains("operator: BasisExpr::Sub(&BasisExpr::Exp(&BasisExpr::Arg(0))"));
+        assert!(registry.contains("profile_k: 9"));
+    }
+
+    #[test]
+    fn programmatic_registry_renderer_rejects_out_of_arity_operator() {
+        let op = BasisExpr::Arg(2);
+        let err = render_basis_registry(&[BasisSpecDraft {
+            rust_ident: "Bad",
+            name: "bad",
+            sexp_tag: "Bad",
+            sexp_aliases: &[],
+            arity: 2,
+            max_vars: 2,
+            c_template: "bad({0}, {1})",
+            c_header: "",
+            egglog_constructor_args: " Expr Expr",
+            default_basis_ops: &["Bad"],
+            default_basis_leaves: &["One", "NegInf"],
+            search_kernel_target_vars: &[1],
+            pilot_kernel_target_vars: &[1],
+            kernel_rule_rel: "bases/bad/rules.egg",
+            operator: &op,
+            undef_propagates_left: false,
+            profile_k: 3,
+        }])
+        .unwrap_err();
+        assert!(err.contains("Arg2"));
+    }
+
+    #[test]
+    fn programmatic_registry_renderer_rejects_drift_prone_metadata() {
+        let op = BasisExpr::Arg(0);
+        let draft = BasisSpecDraft {
+            rust_ident: "Trial",
+            name: "trial",
+            sexp_tag: "Trial",
+            sexp_aliases: &[],
+            arity: 2,
+            max_vars: 2,
+            c_template: "trial({0}, {1})",
+            c_header: "#pragma once\n",
+            egglog_constructor_args: " Expr Expr",
+            default_basis_ops: &["Trial"],
+            default_basis_leaves: &["One", "NegInf"],
+            search_kernel_target_vars: &[3],
+            pilot_kernel_target_vars: &[1],
+            kernel_rule_rel: "bases/trial/rules.egg",
+            operator: &op,
+            undef_propagates_left: true,
+            profile_k: 9,
+        };
+        let err = render_basis_registry(&[draft]).unwrap_err();
+        assert!(err.contains("target_vars=3"));
+
+        let duplicate = BasisSpecDraft {
+            search_kernel_target_vars: &[1],
+            ..draft
+        };
+        let err = render_basis_registry(&[duplicate, duplicate]).unwrap_err();
+        assert!(err.contains("duplicate basis Rust identifier"));
     }
 }

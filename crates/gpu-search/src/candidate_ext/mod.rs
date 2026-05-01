@@ -53,8 +53,9 @@ pub mod spill;
 pub use btree::{ENTRY_BYTES, EarlyAggBtree, Entry};
 pub use driver::{
     CandidateExtConfig, CandidateExtResult, CandidateExtWorkspace, LayerExtTiming,
-    run_candidate_ext_search, run_candidate_ext_search_tt, run_candidate_ext_search_tt_with,
-    run_candidate_ext_search_with,
+    run_candidate_ext_search, run_candidate_ext_search_for_basis,
+    run_candidate_ext_search_for_basis_with, run_candidate_ext_search_tt,
+    run_candidate_ext_search_tt_with, run_candidate_ext_search_with,
 };
 pub use merge::kway_merge;
 pub use registry::FpRegistry;

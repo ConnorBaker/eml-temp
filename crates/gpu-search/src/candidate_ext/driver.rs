@@ -31,14 +31,15 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use cudarc::driver::{CudaContext, CudaFunction};
+use expr_dag::kernel_syntax::KernelBasis;
 use rayon::prelude::*;
 
 use crate::launch_frontier::{
-    BasisFrontierHooks, EML_FRONTIER_SPEC, EmlFrontierHooks, FORM_CLASS_NAMES, FrontierBasisSpec,
-    FrontierIndex, FrontierLevel, JoinIndex, JoinOutputs, LayerTiming, MAX_FRONTIER_ARITY,
-    NUM_FORM_CLASSES, TT_FRONTIER_SPEC, TtFrontierHooks, classify_seed_leaf,
-    frontier_decompositions_for_arity, launch_frontier_join, launch_frontier_join_ternary,
-    packed_filtered_levels_at_pos, split_join_index_fixed,
+    BasisFrontierHooks, EmlFrontierHooks, FORM_CLASS_NAMES, FrontierBasisSpec, FrontierIndex,
+    FrontierLevel, JoinIndex, JoinOutputs, LayerTiming, MAX_FRONTIER_ARITY, NUM_FORM_CLASSES,
+    NoFilterFrontierHooks, TtFrontierHooks, classify_seed_leaf, frontier_decompositions_for_arity,
+    launch_frontier_join, launch_frontier_join_ternary, packed_filtered_levels_at_pos,
+    split_join_index_fixed,
 };
 use crate::module_image::load_kernel_module;
 
@@ -202,9 +203,26 @@ pub fn run_candidate_ext_search(
     max_k: u32,
     config: CandidateExtConfig,
 ) -> Result<CandidateExtResult, String> {
+    run_candidate_ext_search_for_basis(
+        KernelBasis::Eml,
+        seed_leaves,
+        target_fingerprint,
+        max_k,
+        config,
+    )
+}
+
+pub fn run_candidate_ext_search_for_basis(
+    basis: KernelBasis,
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    config: CandidateExtConfig,
+) -> Result<CandidateExtResult, String> {
     let mut workspace = CandidateExtWorkspace::new(&config)
         .map_err(|e| format!("Candidate-Ext workspace init: {e}"))?;
-    run_candidate_ext_search_with(
+    run_candidate_ext_search_for_basis_with(
+        basis,
         seed_leaves,
         target_fingerprint,
         max_k,
@@ -220,14 +238,12 @@ pub fn run_candidate_ext_search_tt(
     max_k: u32,
     config: CandidateExtConfig,
 ) -> Result<CandidateExtResult, String> {
-    let mut workspace = CandidateExtWorkspace::new(&config)
-        .map_err(|e| format!("Candidate-Ext workspace init: {e}"))?;
-    run_candidate_ext_search_tt_with(
+    run_candidate_ext_search_for_basis(
+        KernelBasis::Tt,
         seed_leaves,
         target_fingerprint,
         max_k,
-        &config,
-        &mut workspace,
+        config,
     )
 }
 
@@ -240,8 +256,8 @@ pub fn run_candidate_ext_search_with(
     config: &CandidateExtConfig,
     workspace: &mut CandidateExtWorkspace,
 ) -> Result<CandidateExtResult, String> {
-    run_candidate_ext_search_basis_with::<EmlFrontierHooks>(
-        EML_FRONTIER_SPEC,
+    run_candidate_ext_search_for_basis_with(
+        KernelBasis::Eml,
         seed_leaves,
         target_fingerprint,
         max_k,
@@ -258,14 +274,67 @@ pub fn run_candidate_ext_search_tt_with(
     config: &CandidateExtConfig,
     workspace: &mut CandidateExtWorkspace,
 ) -> Result<CandidateExtResult, String> {
-    run_candidate_ext_search_basis_with::<TtFrontierHooks>(
-        TT_FRONTIER_SPEC,
+    run_candidate_ext_search_for_basis_with(
+        KernelBasis::Tt,
         seed_leaves,
         target_fingerprint,
         max_k,
         config,
         workspace,
     )
+}
+
+pub fn run_candidate_ext_search_for_basis_with(
+    basis: KernelBasis,
+    seed_leaves: &[(u8, u128)],
+    target_fingerprint: Option<u128>,
+    max_k: u32,
+    config: &CandidateExtConfig,
+    workspace: &mut CandidateExtWorkspace,
+) -> Result<CandidateExtResult, String> {
+    let spec = FrontierBasisSpec::for_basis(basis)?;
+    if basis == KernelBasis::Eml {
+        return run_candidate_ext_search_basis_with::<EmlFrontierHooks>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            config,
+            workspace,
+        );
+    }
+    if basis == KernelBasis::Tt {
+        return run_candidate_ext_search_basis_with::<TtFrontierHooks>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            config,
+            workspace,
+        );
+    }
+    match basis.arity() {
+        2 => run_candidate_ext_search_basis_with::<NoFilterFrontierHooks<2>>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            config,
+            workspace,
+        ),
+        3 => run_candidate_ext_search_basis_with::<NoFilterFrontierHooks<3>>(
+            spec,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            config,
+            workspace,
+        ),
+        other => Err(format!(
+            "Candidate-Ext currently supports generated frontier arity 2 or 3, got arity {other} for base '{}'",
+            basis.as_str()
+        )),
+    }
 }
 
 fn run_candidate_ext_search_basis_with<H: BasisFrontierHooks>(

@@ -2,6 +2,7 @@
 name = "tree-search"
 version = "0.1.0"
 edition = "2024"
+build = "build.rs"
 
 [dependencies]
 expr-dag = { path = "../dag" }
@@ -32,6 +33,9 @@ scheme-a = ["gpu", "gpu-search/scheme-a"]
 # K. See `docs/research/radix_partitioning.md` §10 E6 and
 # `crates/gpu-search/src/candidate_ext/`. Implies `gpu`.
 candidate-ext = ["gpu", "gpu-search/candidate-ext"]
+
+[build-dependencies]
+expr-dag = { path = "../dag" }
 
 [dev-dependencies]
 gungraun = { workspace = true }
