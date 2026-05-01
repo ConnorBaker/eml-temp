@@ -10,8 +10,6 @@ basis_registry! {
             max_vars: 2,
             c_template: "eml({0}, {1})",
             c_header: "#pragma once\n#include <math.h>\n\nstatic inline double eml(double a, double b) {\n  return exp(a) - log(b);\n}\n",
-            default_basis_ops: ["EML"],
-            default_basis_leaves: ["One", "NegInf"],
             search_kernel_target_vars: [1, 2],
             pilot_kernel_target_vars: [1, 2],
             operator: BasisExpr::Sub(&BasisExpr::Exp(&BasisExpr::Arg(0)), &BasisExpr::Ln(&BasisExpr::Arg(1))),
@@ -27,8 +25,6 @@ basis_registry! {
             max_vars: 3,
             c_template: "tt({0}, {1}, {2})",
             c_header: "#pragma once\n#include <math.h>\n\nstatic inline double tt(double a, double b, double c) {\n  return exp(a) * log(c) / (log(a) * exp(b));\n}\n",
-            default_basis_ops: ["T"],
-            default_basis_leaves: ["One", "NegInf"],
             search_kernel_target_vars: [1, 2],
             pilot_kernel_target_vars: [1, 2, 3],
             operator: BasisExpr::Mul(

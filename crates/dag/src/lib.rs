@@ -349,8 +349,6 @@ macro_rules! basis_registry {
                     max_vars: $max_vars:literal,
                     c_template: $c_template:literal,
                     c_header: $c_header:literal,
-                    default_basis_ops: [$($default_basis_op:literal),* $(,)?],
-                    default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
                     pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
                     operator: $operator:expr,

@@ -71,14 +71,6 @@ impl SearchBasis {
         self.kernel_basis().sexp_tag()
     }
 
-    pub fn default_basis_ops(self) -> &'static [&'static str] {
-        self.kernel_basis().default_basis_ops()
-    }
-
-    pub fn default_basis_leaves(self) -> &'static [&'static str] {
-        self.kernel_basis().default_basis_leaves()
-    }
-
     pub fn kernel_basis(self) -> KernelBasis {
         self.0
     }
@@ -106,10 +98,6 @@ mod tests {
         assert!(!SearchBasis::Tt.valid_k(17));
         assert_eq!(SearchBasis::Eml.sexp_tag(), "EML");
         assert_eq!(SearchBasis::Tt.sexp_tag(), "T");
-        assert_eq!(SearchBasis::Eml.default_basis_ops(), ["EML"]);
-        assert_eq!(SearchBasis::Tt.default_basis_ops(), ["T"]);
-        assert_eq!(SearchBasis::Eml.default_basis_leaves(), ["One", "NegInf"]);
-        assert_eq!(SearchBasis::Tt.default_basis_leaves(), ["One", "NegInf"]);
         assert_eq!(SearchBasis::Eml.kernel_basis(), KernelBasis::Eml);
         assert_eq!(SearchBasis::Tt.kernel_basis(), KernelBasis::Tt);
     }

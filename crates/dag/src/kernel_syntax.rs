@@ -266,8 +266,6 @@ pub struct BasisSpec {
     pub max_vars: usize,
     pub c_template: &'static str,
     pub c_header: &'static str,
-    pub default_basis_ops: &'static [&'static str],
-    pub default_basis_leaves: &'static [&'static str],
     pub search_kernel_target_vars: &'static [usize],
     pub pilot_kernel_target_vars: &'static [usize],
     pub operator: &'static BasisExpr,
@@ -297,8 +295,6 @@ pub struct BasisSpecDraft<'a> {
     pub max_vars: usize,
     pub c_template: &'a str,
     pub c_header: &'a str,
-    pub default_basis_ops: &'a [&'a str],
-    pub default_basis_leaves: &'a [&'a str],
     pub search_kernel_target_vars: &'a [usize],
     pub pilot_kernel_target_vars: &'a [usize],
     pub operator: &'a BasisExpr,
@@ -333,14 +329,6 @@ pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, S
             entry.c_template
         ));
         out.push_str(&format!("            c_header: {:?},\n", entry.c_header));
-        out.push_str(&format!(
-            "            default_basis_ops: {},\n",
-            render_str_array(entry.default_basis_ops)
-        ));
-        out.push_str(&format!(
-            "            default_basis_leaves: {},\n",
-            render_str_array(entry.default_basis_leaves)
-        ));
         out.push_str(&format!(
             "            search_kernel_target_vars: {},\n",
             render_usize_array(entry.search_kernel_target_vars)
@@ -450,17 +438,6 @@ fn validate_basis_draft(entry: &BasisSpecDraft<'_>) -> Result<(), String> {
     Ok(())
 }
 
-fn render_str_array(values: &[&str]) -> String {
-    format!(
-        "[{}]",
-        values
-            .iter()
-            .map(|value| format!("{value:?}"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-}
-
 fn render_usize_array(values: &[usize]) -> String {
     format!(
         "[{}]",
@@ -486,8 +463,6 @@ macro_rules! basis_registry {
                     max_vars: $max_vars:literal,
                     c_template: $c_template:literal,
                     c_header: $c_header:literal,
-                    default_basis_ops: [$($default_basis_op:literal),* $(,)?],
-                    default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
                     pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
                     operator: $operator:expr,
@@ -556,8 +531,6 @@ macro_rules! basis_registry {
                     max_vars: $max_vars,
                     c_template: $c_template,
                     c_header: $c_header,
-                    default_basis_ops: &[$($default_basis_op),*],
-                    default_basis_leaves: &[$($default_basis_leaf),*],
                     search_kernel_target_vars: &[$($search_kernel_target_var),*],
                     pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
                     operator: &$operator,
@@ -656,14 +629,6 @@ impl KernelBasis {
 
     pub fn c_header(self) -> &'static str {
         self.spec().c_header
-    }
-
-    pub fn default_basis_ops(self) -> &'static [&'static str] {
-        self.spec().default_basis_ops
-    }
-
-    pub fn default_basis_leaves(self) -> &'static [&'static str] {
-        self.spec().default_basis_leaves
     }
 
     pub fn search_kernel_target_vars(self) -> &'static [usize] {
@@ -1139,10 +1104,6 @@ mod tests {
         assert_eq!(KernelBasis::Tt.rust_ident(), "Tt");
         assert_eq!(KernelBasis::Eml.c_template(), "eml({0}, {1})");
         assert_eq!(KernelBasis::Tt.c_template(), "tt({0}, {1}, {2})");
-        assert_eq!(KernelBasis::Eml.default_basis_ops(), ["EML"]);
-        assert_eq!(KernelBasis::Tt.default_basis_ops(), ["T"]);
-        assert_eq!(KernelBasis::Eml.default_basis_leaves(), ["One", "NegInf"]);
-        assert_eq!(KernelBasis::Tt.default_basis_leaves(), ["One", "NegInf"]);
         assert_eq!(KernelBasis::Eml.search_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Tt.search_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Eml.pilot_kernel_target_vars(), [1, 2]);
@@ -1175,8 +1136,6 @@ mod tests {
             max_vars: 2,
             c_template: "trial({0}, {1})",
             c_header: "#pragma once\n",
-            default_basis_ops: &["Trial"],
-            default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[1, 2],
             pilot_kernel_target_vars: &[1, 2],
             operator: &op,
@@ -1201,8 +1160,6 @@ mod tests {
             max_vars: 2,
             c_template: "bad({0}, {1})",
             c_header: "",
-            default_basis_ops: &["Bad"],
-            default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[1],
             pilot_kernel_target_vars: &[1],
             operator: &op,
@@ -1224,8 +1181,6 @@ mod tests {
             max_vars: 2,
             c_template: "trial({0}, {1})",
             c_header: "#pragma once\n",
-            default_basis_ops: &["Trial"],
-            default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[3],
             pilot_kernel_target_vars: &[1],
             operator: &op,

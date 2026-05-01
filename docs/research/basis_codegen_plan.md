@@ -63,8 +63,6 @@ arity
 max_vars
 c_template
 c_header
-default_basis_ops
-default_basis_leaves
 search_kernel_target_vars
 pilot_kernel_target_vars
 operator

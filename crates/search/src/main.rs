@@ -76,10 +76,6 @@ fn join_usize(values: &[usize]) -> String {
         .join("|")
 }
 
-fn join_str(values: &[&str]) -> String {
-    values.join("|")
-}
-
 fn csv_cell(value: &str) -> String {
     if value.contains([',', '"', '\n']) {
         format!("\"{}\"", value.replace('"', "\"\""))
@@ -105,8 +101,8 @@ fn print_basis_registry(bases: &[KernelBasis]) {
             basis.max_vars(),
             csv_cell(&join_usize(basis.search_kernel_target_vars())),
             csv_cell(&join_usize(basis.pilot_kernel_target_vars())),
-            csv_cell(&join_str(basis.default_basis_ops())),
-            csv_cell(&join_str(basis.default_basis_leaves())),
+            csv_cell(basis.sexp_tag()),
+            "One|NegInf",
             "generated",
             csv_cell(basis.c_template()),
         );
