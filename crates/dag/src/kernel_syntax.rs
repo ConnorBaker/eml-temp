@@ -266,7 +266,6 @@ pub struct BasisSpec {
     pub max_vars: usize,
     pub c_template: &'static str,
     pub c_header: &'static str,
-    pub egglog_constructor_args: &'static str,
     pub default_basis_ops: &'static [&'static str],
     pub default_basis_leaves: &'static [&'static str],
     pub search_kernel_target_vars: &'static [usize],
@@ -298,7 +297,6 @@ pub struct BasisSpecDraft<'a> {
     pub max_vars: usize,
     pub c_template: &'a str,
     pub c_header: &'a str,
-    pub egglog_constructor_args: &'a str,
     pub default_basis_ops: &'a [&'a str],
     pub default_basis_leaves: &'a [&'a str],
     pub search_kernel_target_vars: &'a [usize],
@@ -335,10 +333,6 @@ pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, S
             entry.c_template
         ));
         out.push_str(&format!("            c_header: {:?},\n", entry.c_header));
-        out.push_str(&format!(
-            "            egglog_constructor_args: {:?},\n",
-            entry.egglog_constructor_args
-        ));
         out.push_str(&format!(
             "            default_basis_ops: {},\n",
             render_str_array(entry.default_basis_ops)
@@ -492,7 +486,6 @@ macro_rules! basis_registry {
                     max_vars: $max_vars:literal,
                     c_template: $c_template:literal,
                     c_header: $c_header:literal,
-                    egglog_constructor_args: $egglog_constructor_args:literal,
                     default_basis_ops: [$($default_basis_op:literal),* $(,)?],
                     default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
@@ -563,14 +556,13 @@ macro_rules! basis_registry {
                     max_vars: $max_vars,
                     c_template: $c_template,
                     c_header: $c_header,
-                    egglog_constructor_args: $egglog_constructor_args,
                     default_basis_ops: &[$($default_basis_op),*],
                     default_basis_leaves: &[$($default_basis_leaf),*],
-                        search_kernel_target_vars: &[$($search_kernel_target_var),*],
-                        pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
-                        operator: &$operator,
-                        undef_propagates_left: $undef_propagates_left,
-                        profile_k: $profile_k,
+                    search_kernel_target_vars: &[$($search_kernel_target_var),*],
+                    pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
+                    operator: &$operator,
+                    undef_propagates_left: $undef_propagates_left,
+                    profile_k: $profile_k,
                 }
             ),+
         ];
@@ -664,10 +656,6 @@ impl KernelBasis {
 
     pub fn c_header(self) -> &'static str {
         self.spec().c_header
-    }
-
-    pub fn egglog_constructor_args(self) -> &'static str {
-        self.spec().egglog_constructor_args
     }
 
     pub fn default_basis_ops(self) -> &'static [&'static str] {
@@ -1151,8 +1139,6 @@ mod tests {
         assert_eq!(KernelBasis::Tt.rust_ident(), "Tt");
         assert_eq!(KernelBasis::Eml.c_template(), "eml({0}, {1})");
         assert_eq!(KernelBasis::Tt.c_template(), "tt({0}, {1}, {2})");
-        assert_eq!(KernelBasis::Eml.egglog_constructor_args(), " Expr Expr");
-        assert_eq!(KernelBasis::Tt.egglog_constructor_args(), " Expr Expr Expr");
         assert_eq!(KernelBasis::Eml.default_basis_ops(), ["EML"]);
         assert_eq!(KernelBasis::Tt.default_basis_ops(), ["T"]);
         assert_eq!(KernelBasis::Eml.default_basis_leaves(), ["One", "NegInf"]);
@@ -1189,7 +1175,6 @@ mod tests {
             max_vars: 2,
             c_template: "trial({0}, {1})",
             c_header: "#pragma once\n",
-            egglog_constructor_args: " Expr Expr",
             default_basis_ops: &["Trial"],
             default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[1, 2],
@@ -1216,7 +1201,6 @@ mod tests {
             max_vars: 2,
             c_template: "bad({0}, {1})",
             c_header: "",
-            egglog_constructor_args: " Expr Expr",
             default_basis_ops: &["Bad"],
             default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[1],
@@ -1240,7 +1224,6 @@ mod tests {
             max_vars: 2,
             c_template: "trial({0}, {1})",
             c_header: "#pragma once\n",
-            egglog_constructor_args: " Expr Expr",
             default_basis_ops: &["Trial"],
             default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[3],

@@ -1,10 +1,12 @@
-# EML/Egglog Superoptimizer
+# Generated-Basis GPU Search
 
 ## Project
 
-Equality saturation superoptimizer for the EML operator `eml(x, y) = exp(x) - ln(y)`.
-Pure Rust implementation using egglog for rewriting. Nix flake provides the dev
-environment (cargo, rustc, gcc).
+Ahead-of-time specialized search for generated bases such as EML
+`eml(x, y) = exp(x) - ln(y)` and TT. Rust owns basis metadata, CPU search,
+and orchestration; CUDA owns the hot enumeration kernels. Egglog is used only
+as the generated kernel-rule oracle for reductions and equivalence audits.
+Nix provides the development environment.
 
 ## Build and test
 
@@ -40,12 +42,7 @@ cargo run --release -p tree-search -- search <max_k> <target> --base eml
 # Reduce a tree via the generated kernel-rule oracle
 echo '<sexp>' | cargo run --release -p tree-search -- reduce --base eml
 
-# Smoke test (egglog benchmark)
-cargo run --release -p rewrite-tools -- smoke <layer.egg> -t <targets.csv>
-
 # Generate bench_c files and reductions.csv for a base (the full pipeline).
-# With no --rules, reductions use the generated kernel-rule oracle for the
-# selected base (EML: bases/eml/kernel_rules.egg, TT: bases/tt/rules.egg).
 cargo run --release -p tree-search -- generate \
     --base eml \
     --bench-dir bases/eml/bench_c \
@@ -54,12 +51,10 @@ cargo run --release -p tree-search -- generate \
 
 The `generate` command caches results in `reductions.csv`. Existing entries
 are preserved when their reduction vocabulary matches the active reduction
-mode. Switching from the legacy Herbie-style rule files to generated kernel
-rules invalidates stale cached reductions automatically. New cache files carry
-`mode,basis,rule_hash` columns so rule-file changes are detected structurally;
-old four-column cache files are still readable but their entries are
-recomputed before reuse in kernel-rule mode. To force a full re-search, delete
-`reductions.csv` first.
+mode. Cache files carry `mode,basis,rule_hash` columns so generated rule and
+conversion changes are detected structurally. Files missing those metadata
+columns are ignored and recomputed. To force a full re-search, delete
+`reductions.csv`.
 
 ## GPU search pipeline
 
@@ -101,8 +96,7 @@ visibility table, and a fingerprint-contract summary.
   every form in every layer through the generated kernel-rule oracle.
   Reports "missed merges" — structurally-distinct GPU canonical forms
   that egglog proves equal. Use to find weaknesses in the kernel's
-  rewrite theory. EML uses `bases/eml/kernel_rules.egg`; TT uses
-  `bases/tt/rules.egg`. OOM-prone: layers
+  rewrite theory. EML and TT both use generated in-process kernel rules. OOM-prone: layers
   exceeding `--max-audit-size` (default 10k) are skipped and reported.
   Pass `--tiers` to run an additional faithful-only pass and report how
   many extra merges require `kernel-approximate` rules; this roughly
@@ -354,17 +348,16 @@ Known profile (K=17 mul, sm_89, `search_kernel_rewrite_vars2_batched`):
 | + FxHashMap (replace SipHash) | 4.87s | 5.0x | perf: 78% in SipHash |
 | + Linear-scan intern (replace HashMap) | 3.12s | 7.8x | gungraun: 58% in intern |
 
-### E-graph stats (reduce pipeline)
+### E-graph stats (generated kernel oracle)
 
 Set `EGRAPH_STATS=1` to see e-graph size at each phase boundary:
 ```bash
-echo '(EML (Var 0) (Var 1))' | EGRAPH_STATS=1 cargo run --release -p rewrite-tools -- reduce \
-    --rules bases/reduce_common.egg bases/reduce_herbie_safe.egg bases/eml/rules.egg
+echo '(EML (Var 0) (One))' | EGRAPH_STATS=1 cargo run --release -p tree-search -- reduce --base eml
 ```
 
-This is the legacy/custom Herbie-style reducer. It is useful for experiments
-with the old `EML`/`Log` datatype and Herbie-derived rules, but it is not the
-default `tree-search generate` reduction path.
+The reducer always expands search-basis syntax into the kernel vocabulary and
+runs generated `kernel-faithful` plus `kernel-approximate` rules. There is no
+custom rule-file reduction path.
 
 ## Egglog reference
 
@@ -448,58 +441,32 @@ computed value should be correct.
 
 ### Common pitfalls
 
-**EML↔Sub expansion loop.** The birewrite `EML(a,b) ↔ Sub(Exp(a), Log(b))`
-causes exponential growth. Fix: put collapse (Sub→EML) in `lower` and expansion
-(EML→Sub) in `simplify`, run them in separate phases.
+**Basis expansion is one-way.** Search-basis syntax is converted to canonical
+kernel vocabulary before reduction. The oracle does not maintain basis-specific
+constructor/lowering rules.
 
 **Unguarded `Log(Exp(x)) → x` causes false merges.** This is unsound on ℂ.
 `ln(exp(5i)) = 5i - 2πi ≠ 5i`. The e-graph will derive false equalities
 (e.g., `cos(x) = 1`). ALWAYS guard with `principal-strip` or use push/pop
 with scoped assertions. Similarly, `exp(ln(x)) = x` needs `(positive x)`.
 
-**`One = Exp($Zero)` causes cascading re-matches.** The rule
-`Exp($Zero) → One` (reduce_common.egg) merges One into an Exp e-class.
-Then `Div(One, Exp(x))` matches `Div(Exp(a), Exp(b))`, producing
-`Exp(Sub($Zero, x)) = Exp(Neg(x))`. Each new Exp node can pair with every
-other via `Mul(Exp,Exp)` → O(n²) matches. Fix: `:subsume` on `Div(Exp(a), Exp(b))`
-prevents re-matching (safe: Div nodes aren't preferred over collapsed Exp(Sub)).
+**`One = Exp(0)` causes cascading re-matches.** Keep generated rules pointed
+in the same direction as the runtime normalization unless an approximate audit
+rule is deliberately needed. Broad bidirectional expansion in egglog can create
+quadratic match growth without improving kernel-faithful coverage.
 
 **`:subsume` affects extraction.** Subsumed e-nodes are skipped during cost
 computation. `Div(Exp(a), Exp(b)) :subsume` is safe because `Exp(Sub(a,b))`
 is always cheaper. BUT `Mul(Exp(a), Exp(b)) :subsume` is NOT safe — it hides
 `Mul(x,y)` from extraction when `x = Exp(Log(x))` (via lowering).
 
-**Div distribution cascades through lowering.** `Div(Sub(a,b), c) →
-Sub(Div(a,c), Div(b,c))` creates new Div nodes. Lowering converts each to
-`Exp(Sub(Log(...), Log(...)))`. The new Exp nodes create more Sub/Add nodes
-→ more Div targets → cascade. Fix: phase-separated scheduling.
+### Kernel-rule scheduling
 
-### Phase-separated scheduling (reduce pipeline)
-
-The reduce pipeline uses a 3-phase schedule (egglog_runner.rs) to prevent
-the arith→lower cascade:
-
-- **Phase 1** (5 iter): `arith` + `simplify` + `explore`. NO lowering.
-  Term-growing rules (Div distribution, 1/(b/a)) run here. NOTE: simplify
-  DOES create Exp/Log from EML expansion and hyp definitions — the key
-  invariant is that without lowering, arith's new Divs stay as Divs.
-
-- **Phase 2** (up to 10 iter, convergence): `lower` + `analysis` + `collapse`.
-  Converts arithmetic to Exp/Log. Runs until no updates.
-
-- **Phase 3** (3 iter): `simplify` + `collapse` + `explore`. NO lowering,
-  NO arith. The 3-iteration limit prevents superlinear e-graph growth
-  (measured: 113→499 at 3 iters vs 113→59K at 10 iters for a complex expr).
-
-**Ruleset assignment**: Rules that create new Div nodes from non-Div patterns
-go in `arith`. Everything else goes in `simplify`. The `collapse` ruleset has
-guarded log collapse (`(positive a)(positive b)`). The `explore` ruleset has
-bounded commutativity/associativity.
-
-**Guard policy**: `exp(ln(x))=x` guarded by `(positive x)`. `ln(exp(x))=x`
-guarded by `(principal-strip x)` in reduce_common.egg only. Log splitting
-(Log(Mul)→Add(Log,Log)) unguarded — sound for positive reals. Log collapse
-(reverse) guarded.
+`egglog_runner.rs` only runs generated `kernel-faithful` and optional
+`kernel-approximate` rulesets. `kernel-faithful` mirrors runtime normalization;
+`kernel-approximate` is an audit/search oracle for useful mathematical merges
+that are not guaranteed to be reachable by the runtime's ordered first-match
+pass. `tree-search reduce` and `tree-search generate` use both.
 
 **`im-pi-coeff` does not propagate through `Log` of complex values.** For
 `Log(z)` where `z` is not positive real, `Im(Log(z))/π = arg(z)/π` depends
@@ -528,31 +495,11 @@ github.com/VA00/SymbolicRegressionPackage:
 - `crates/dag/` — expr-dag library (ExprDag normalization, egglog runner, cost models)
 - `crates/search/` — tree-search binary (K-minimal search, generate pipeline)
   - `benches/search_bench.rs` — gungraun benchmarks for the search hot path
-- `crates/tools/` — rewrite-tools binary with subcommands: reduce, smoke
-- `bases/reduce_common.egg` — legacy/custom Herbie-style reducer infrastructure
-- `bases/reduce_herbie_safe.egg` — legacy/custom Herbie-derived rewrite rules
-- `bases/eml/rules.egg` — legacy/custom EML-specific lowering (Sub(Exp,Log)↔EML)
-- `bases/eml/kernel_rules.egg` — generated EML kernel-rule oracle for `generate` and `equiv-audit`
-- `bases/tt/rules.egg` — generated TT kernel-rule oracle for `generate` and `equiv-audit`
-- `bases/eml/layers/` — layer files for smoke testing (NOT used by reduce pipeline)
-- `bases/experimental/` — prototypes (Lift stratification, delayed union) + FINDINGS.md
+- `crates/tools/` — rewrite-tools binary for hardware cost-model surveys
+- generated kernel-rule oracle — emitted in-process from `KernelBasis` metadata for `generate`, `reduce`, and `equiv-audit`
+- `bases/experimental/GPU_KERNEL_OPTIMIZATION.md` — historical NCU notes
 - `survey/` — normalized JSON cost-model artifact and survey metadata
 - `flake.nix` — Nix dev environment (cargo, rustc, gcc, valgrind, qcachegrind)
-
-### Layers (in `bases/eml/layers/`)
-
-Each layer is a separate .egg file that includes previous layers.
-- `core.egg` — datatype, rulesets, zero class, extended-real rules, im-pi-coeff analysis
-- `layer1_exp_ln.egg` — exp/ln witnesses, verified
-- `layer2_arithmetic.egg` — all arithmetic, verified (sub/neg/inv/add/mul/div/sqr/half/sqrt)
-- `layer3_complex.egg` — i and π (i²=-1 proved, π lowering in progress)
-- Layers 4-6 planned: hyperbolic, trig, inverse functions
-
-### Semantic layers
-
-**Strict (evalStrict?):** partial semantics on ℂ, ln(0) undefined.
-**Extended-real (evalRuntime?):** ln(0) = -∞, exp(-∞) = 0. NegInf/PosInf as
-symbolic constructors. Most EML lowering uses this layer.
 
 ### Key K results (extended-real, positive real inputs)
 

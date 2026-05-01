@@ -472,10 +472,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "extract-rules"
-version = "0.1.0"
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -940,13 +936,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "csv",
- "egglog",
- "expr-dag",
  "mimalloc",
  "serde",
  "serde_json",
- "tree-search",
 ]
 
 [[package]]

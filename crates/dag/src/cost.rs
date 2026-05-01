@@ -1,7 +1,8 @@
-//! Cost models for expression extraction.
+//! Cost models for hardware-informed basis exploration.
 //!
-//! A cost model assigns a cost to each constructor in the expression datatype.
-//! The egglog extractor uses these costs to pick the cheapest equivalent form.
+//! A cost model assigns an approximate instruction cost to each canonical
+//! operation. Survey regeneration lives in `rewrite-tools survey`; generated
+//! Rust code can query these models when ranking candidate bases.
 
 use std::collections::HashMap;
 
@@ -63,90 +64,5 @@ impl CostModel {
             generated::GPU_F32_FAST_DEFAULT,
             generated::GPU_F32_FAST_ENTRIES,
         )
-    }
-
-    /// Generate the egglog datatype declaration with these costs.
-    /// `extra_constructors` allows bases to add their own (e.g., EML).
-    pub fn to_egglog_datatype(&self, extra_constructors: &[(&str, &str)]) -> String {
-        let mut out = String::from("(datatype Expr\n");
-
-        // Core constructors — matches the full set needed by Herbie rules.
-        // Names use mathematical conventions matching bases/bench_c/ files.
-        for (name, args) in [
-            // Constants and variables
-            ("One", ""),
-            ("Var", " i64"),
-            ("Num", " i64"),
-            ("E", ""),
-            ("PI", ""),
-            // Arithmetic
-            ("Add", " Expr Expr"),
-            ("Sub", " Expr Expr"),
-            ("Mul", " Expr Expr"),
-            ("Div", " Expr Expr"),
-            ("Neg", " Expr"),
-            // Exponential / logarithmic
-            ("Exp", " Expr"),
-            ("Log", " Expr"),
-            ("Exp2", " Expr"),
-            ("Log2", " Expr"),
-            ("Expm1", " Expr"),
-            ("Log1p", " Expr"),
-            // Trigonometric
-            ("Sin", " Expr"),
-            ("Cos", " Expr"),
-            ("Tan", " Expr"),
-            ("Arcsin", " Expr"),
-            ("Arccos", " Expr"),
-            ("Arctan", " Expr"),
-            ("Atan2", " Expr Expr"),
-            // Hyperbolic
-            ("Sinh", " Expr"),
-            ("Cosh", " Expr"),
-            ("Tanh", " Expr"),
-            ("Arcsinh", " Expr"),
-            ("Arccosh", " Expr"),
-            ("Arctanh", " Expr"),
-            // Power / root
-            ("Pow", " Expr Expr"),
-            ("Sqrt", " Expr"),
-            ("Cbrt", " Expr"),
-            // Special
-            ("Erf", " Expr"),
-            ("Erfc", " Expr"),
-            // Floating-point
-            ("Fabs", " Expr"),
-            ("Fmin", " Expr Expr"),
-            ("Fmax", " Expr Expr"),
-            ("Copysign", " Expr Expr"),
-            ("Remainder", " Expr Expr"),
-            ("Fma", " Expr Expr Expr"),
-            // Transparent coercion wrapping Exp/Log results
-            ("Lift", " Expr"),
-        ] {
-            out.push_str(&format!("  ({name}{args} :cost {})\n", self.cost(name)));
-        }
-
-        // Extra constructors from the base
-        for (name, args) in extra_constructors {
-            out.push_str(&format!("  ({name}{args} :cost {})\n", self.cost(name)));
-        }
-
-        out.push_str(")\n\n");
-        out.push_str("(constructor NegInf () Expr :unextractable)\n");
-        out.push_str("(constructor PosInf () Expr :unextractable)\n");
-        out
-    }
-}
-
-pub fn resolve_cost_model(name: &str) -> Result<CostModel, String> {
-    match name {
-        "uniform" => Ok(CostModel::uniform()),
-        "cpu" => Ok(CostModel::cpu_instructions()),
-        "gpu_f64" => Ok(CostModel::gpu_f64_instructions()),
-        "gpu_f32_fast" => Ok(CostModel::gpu_f32_fast()),
-        _ => Err(format!(
-            "Unknown cost model: {name}. Available: uniform, cpu, gpu_f64, gpu_f32_fast"
-        )),
     }
 }

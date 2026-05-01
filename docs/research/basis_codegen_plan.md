@@ -31,24 +31,21 @@ target-variable specializations.
 
 ## Current Duplication
 
-The generic core is usable:
+The active EML/TT implementation is generated from the shared basis registry
+through the CPU search, CUDA search/pilot/frontier manifests, basis-to-kernel
+conversion, generated standard theory programs, supported-shape derivation,
+module routing, and benchmark command surfaces.
 
-- CPU tree enumeration, leaf maps, shape handling, and monomorphized evaluation
-- CUDA search/pilot/frontier skeletons
-- rewrite DSL, standard rule templates, plan derivation, and egglog rendering
-- gungraun and NCU benchmark plumbing
+The remaining duplication is mostly test/example naming and benchmark labels:
 
-The basis boundary is still hand-maintained:
+- tests still name EML/TT explicitly when asserting the default checked-in
+  registry behavior;
+- `search/src/bench.rs` prints stable EML/TT kernel names for the current
+  default profiles;
+- documentation uses EML and TT as concrete examples of the generated path.
 
-- Rust `KernelBasis` / `SearchBasis` metadata and parse/dispatch cases
-- Rust `Base` implementations and CPU search application bodies
-- basis-to-kernel S-expression expansion
-- generated CUDA search-basis headers and generated include trees
-- CUDA syntax namespaces that mostly differ by variable count
-- canonical seeds, `BasisTraits`, and pool-policy wiring
-- duplicated EML/TT standard elementary theory program lists
-- per-basis supported-shape registries
-- kernel entrypoint files, build manifest, module routing, and bench routing
+These are not extra implementation paths for new bases. Candidate bases are
+added programmatically by emitting registry source for AOT compilation.
 
 ## BasisSpec
 
@@ -59,24 +56,27 @@ intentionally not part of the design.
 Required fields:
 
 ```text
+rust_ident
 name
 sexp_tag
 arity
 max_vars
-leaf_schema
-search_target_vars
-pilot_target_vars
-frontier_enabled
-symbolic_operator_ast
-numeric_operator_ast_or_template
-short_circuit_properties
+c_template
+c_header
+default_basis_ops
+default_basis_leaves
+search_kernel_target_vars
+pilot_kernel_target_vars
+operator
+undef_propagates_left
+profile_k
 ```
 
 The operator AST uses `Arg(i)`, constants, and canonical kernel ops. The same
-AST can render CPU DAG code, CUDA `combine`, C templates, and kernel-vocabulary
-S-expressions. Numeric implementation and symbolic expansion are related but
-should remain explicit concepts because hardware benchmarking cares about the
-actual execution form.
+AST renders CPU DAG evaluation, CUDA `combine`, and kernel-vocabulary
+S-expressions. The C header/template remain explicit text because the
+benchmark harness compiles standalone C baselines and should not infer numeric
+code from symbolic syntax without an audited renderer.
 
 Short-circuit properties are opt-in theorems. In particular,
 `undef_propagates_left` must default to false unless a generated/audited proof

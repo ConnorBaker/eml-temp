@@ -47,13 +47,6 @@ pub trait Base: Send + Sync {
     /// C header file content defining the base function as a static inline.
     fn c_header(&self) -> String;
 
-    /// Extra egglog constructors this base adds to the Expr datatype.
-    /// Format: (name, args) e.g., ("EML", " Expr Expr") for binary,
-    /// ("T", " Expr Expr Expr") for ternary.
-    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![]
-    }
-
     /// Whether f(Undef, ...) = Undef when the leftmost argument is
     /// Undef. If true, the search can short-circuit the remaining
     /// subtrees when the left subtree evaluates to Undef. Bases opt in
@@ -269,10 +262,6 @@ impl Base for KernelBase {
         self.basis.c_header().to_string()
     }
 
-    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![(self.basis.sexp_tag(), self.basis.egglog_constructor_args())]
-    }
-
     fn undef_propagates_left(&self) -> bool {
         self.basis.spec().undef_propagates_left
     }
@@ -341,13 +330,6 @@ impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool> Bas
         Self::BASIS.c_header().to_string()
     }
 
-    fn egglog_constructors(&self) -> Vec<(&str, &str)> {
-        vec![(
-            Self::BASIS.sexp_tag(),
-            Self::BASIS.egglog_constructor_args(),
-        )]
-    }
-
     fn undef_propagates_left(&self) -> bool {
         UNDEF_LEFT
     }
@@ -367,7 +349,6 @@ macro_rules! basis_registry {
                     max_vars: $max_vars:literal,
                     c_template: $c_template:literal,
                     c_header: $c_header:literal,
-                    egglog_constructor_args: $egglog_constructor_args:literal,
                     default_basis_ops: [$($default_basis_op:literal),* $(,)?],
                     default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],

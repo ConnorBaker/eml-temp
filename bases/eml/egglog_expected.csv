@@ -1,9 +1,0 @@
-name,extract_expr,expected_k
-exp(x),$target_exp,3
-ln(x),$target_ln,7
-x - y,$target_sub,11
--x,$target_neg,15
-1/x,$target_inv,15
-x + y,$target_add,24
-x * y,$target_mul,31
-x / y,$target_div,17
