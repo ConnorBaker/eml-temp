@@ -73,6 +73,11 @@ pub static RECHECK_FIRED_COUNT: AtomicU64 = AtomicU64::new(0);
 /// collisions resolved as duplicates.
 pub static RECHECK_KEPT_COUNT: AtomicU64 = AtomicU64::new(0);
 
+/// Witness locators encode `layer_k` in one byte, so a rechecked witness cannot
+/// legitimately exceed 255 postfix tokens. Keep evaluator scratch stack-local
+/// and fail closed if a malformed caller supplies a longer slice.
+const MAX_RECHECK_WITNESS_LEN: usize = u8::MAX as usize;
+
 /// Reset the global recheck counters. Intended for tests that want
 /// to observe the recheck count of a single invocation in isolation;
 /// production callers should never call this.
@@ -126,6 +131,10 @@ enum CanonExpr {
 /// Node id — a transparent `u32` index into [`CanonPool::nodes`].
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
 struct CanonId(u32);
+
+impl CanonId {
+    const INVALID: Self = Self(u32::MAX);
+}
 
 /// CPU pool machine. Per-witness evaluator with linear-scan intern
 /// tables. At the typical recheck scale (two witnesses of length
@@ -770,25 +779,33 @@ impl CanonPool {
     fn evaluate_witness(&mut self, basis: KernelBasis, witness: &[u8]) -> Option<CanonId> {
         let arity = basis.arity() as usize;
         let syntax = WitnessSyntax::for_basis(basis);
-        let mut stack: Vec<CanonId> = Vec::with_capacity(witness.len() / 2 + 1);
-        let mut children: Vec<CanonId> = Vec::with_capacity(arity);
+        if witness.len() > MAX_RECHECK_WITNESS_LEN {
+            return None;
+        }
+        let mut stack = [CanonId::INVALID; MAX_RECHECK_WITNESS_LEN];
+        let mut stack_len = 0usize;
         for &op in witness {
             if op == OP_BASIS_WITNESS {
-                if stack.len() < arity {
+                if stack_len < arity {
                     return None;
                 }
-                let start = stack.len() - arity;
-                children.clear();
-                children.extend_from_slice(&stack[start..]);
-                stack.truncate(start);
-                stack.push(self.eval_basis_expr(*basis.spec().operator, &children)?);
+                let start = stack_len - arity;
+                let root =
+                    self.eval_basis_expr(*basis.spec().operator, &stack[start..stack_len])?;
+                stack_len = start;
+                stack[stack_len] = root;
+                stack_len += 1;
             } else if op < 128 {
-                stack.push(self.leaf(syntax, op)?);
+                if stack_len == stack.len() {
+                    return None;
+                }
+                stack[stack_len] = self.leaf(syntax, op)?;
+                stack_len += 1;
             } else {
                 return None;
             }
         }
-        if stack.len() != 1 {
+        if stack_len != 1 {
             return None;
         }
         Some(stack[0])
