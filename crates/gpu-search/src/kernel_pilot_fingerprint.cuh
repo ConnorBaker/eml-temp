@@ -69,7 +69,8 @@ struct HasContiguousHashKinds : std::false_type {};
 template <class Traits>
 struct HasContiguousHashKinds<Traits, std::void_t<
     decltype(Traits::hash_kinds_contiguous),
-    decltype(Traits::hash_value_disc),
+    decltype(Traits::hash_first_value_disc),
+    decltype(Traits::hash_last_value_disc),
     decltype(Traits::hash_first_unary_disc),
     decltype(Traits::hash_last_unary_disc),
     decltype(Traits::hash_first_commutative_disc)>>
@@ -89,11 +90,12 @@ struct PoolHashKindTable {
         } else {
             for (uint8_t d = 0; d < Generic::count; d++) {
                 const uint8_t fast_arity =
-                    (d < Traits::hash_first_unary_disc ||
-                     d == Traits::hash_value_disc)
+                    d < Traits::hash_first_unary_disc
                         ? 0
                         : (d <= Traits::hash_last_unary_disc ? 1 : 2);
-                const bool fast_value = d == Traits::hash_value_disc;
+                const bool fast_value =
+                    d >= Traits::hash_first_value_disc &&
+                    d <= Traits::hash_last_value_disc;
                 const bool fast_commutative =
                     d >= Traits::hash_first_commutative_disc;
                 if (fast_arity != Generic::arity(d) ||
@@ -112,8 +114,7 @@ struct PoolHashKindTable {
     [[nodiscard]] __forceinline__ __host__ __device__
     static constexpr uint8_t arity(uint8_t disc) {
         if constexpr (use_contiguous) {
-            return (disc < Traits::hash_first_unary_disc ||
-                    disc == Traits::hash_value_disc)
+            return disc < Traits::hash_first_unary_disc
                 ? 0
                 : (disc <= Traits::hash_last_unary_disc ? 1 : 2);
         } else {
@@ -124,7 +125,8 @@ struct PoolHashKindTable {
     [[nodiscard]] __forceinline__ __host__ __device__
     static constexpr bool is_value(uint8_t disc) {
         if constexpr (use_contiguous) {
-            return disc == Traits::hash_value_disc;
+            return disc >= Traits::hash_first_value_disc &&
+                   disc <= Traits::hash_last_value_disc;
         } else {
             return Generic::is_value(disc);
         }
@@ -280,7 +282,7 @@ __device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
 // must stay in sync with the Rust launcher in launch_pilot.rs — in
 // particular, MAX_LEAVES leaves per bytecode and MAX_LEAVES
 // per-thread stack.
-template <class Basis, TargetVars VARS>
+template <class Basis, uint32_t TARGET_VARS>
 __device__ void pilot_fingerprint_kernel_impl(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
@@ -295,7 +297,7 @@ __device__ void pilot_fingerprint_kernel_impl(
     using Runtime = typename Basis::runtime;
     using State = typename Runtime::state_type;
     using Expr  = typename Runtime::expr_type;
-    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<VARS>();
+    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<TARGET_VARS>();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 
@@ -326,7 +328,7 @@ __device__ void pilot_fingerprint_kernel_impl(
 
     Expr type_nodes[NUM_TYPES];
     for (uint32_t t = 0; t < NUM_TYPES; t++)
-        type_nodes[t] = Basis::leaf_expr(&state, Basis::template leaf_at<VARS>(t));
+        type_nodes[t] = Basis::leaf_expr(&state, Basis::template leaf_at<TARGET_VARS>(t));
 
     Expr stack[MAX_LEAVES];
     int sp = 0;

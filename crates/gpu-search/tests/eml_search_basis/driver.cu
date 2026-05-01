@@ -14,40 +14,42 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
     const Expr vars2[] = {theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1};
     uint32_t i = 0;
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1>() == 3
-                && Basis::template leaf_at<TargetVars::Vars1>(0) == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars1>(1) == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars1>(2) == Leaf::NEGINF);
+    out[i++] = (Basis::template num_leaf_types<1>() == 3
+                && Basis::template leaf_at<1>(0) == Leaf::ONE
+                && Basis::template leaf_at<1>(1) == Leaf::VAR0
+                && Basis::template leaf_at<1>(2) == Leaf::NEGINF);
 
     Runtime::init(&s);
-    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars1>(0))
+    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<1>(0))
                     == theory::eml::EXPR_RAT_ONE
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars1>(1))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<1>(1))
                     == theory::eml::EXPR_VAR0
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars1>(2))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<1>(2))
                     == theory::eml::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2>() == 4
-                && Basis::template leaf_at<TargetVars::Vars2>(0) == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars2>(1) == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars2>(2) == Leaf::VAR1
-                && Basis::template leaf_at<TargetVars::Vars2>(3) == Leaf::NEGINF);
+    out[i++] = (Basis::template num_leaf_types<2>() == 4
+                && Basis::template leaf_at<2>(0) == Leaf::ONE
+                && Basis::template leaf_at<2>(1) == Leaf::VAR0
+                && Basis::template leaf_at<2>(2) == Leaf::VAR1
+                && Basis::template leaf_at<2>(3) == Leaf::NEGINF);
 
-    out[i++] = (Traits::witness_leaf_expr(0) == theory::eml::EXPR_RAT_ONE
-                && Traits::witness_leaf_expr(1) == theory::eml::EXPR_VAR0
-                && Traits::witness_leaf_expr(2) == theory::eml::EXPR_VAR1
-                && Traits::witness_leaf_expr(3) == theory::eml::EXPR_NEGINF
-                && Traits::witness_leaf_expr(4) == theory::eml::EXPR_UNDEF);
+    out[i++] = (Traits::witness_leaf_expr(0) == theory::eml::EXPR_NEGINF
+                && Traits::witness_leaf_expr(1) == theory::eml::EXPR_RAT_ZERO
+                && Traits::witness_leaf_expr(2) == theory::eml::EXPR_RAT_ONE
+                && Traits::witness_leaf_expr(3) == theory::eml::EXPR_POSINF
+                && Traits::witness_leaf_expr(4) == theory::eml::EXPR_VAR0
+                && Traits::witness_leaf_expr(5) == theory::eml::EXPR_VAR1
+                && Traits::witness_leaf_expr(6) == theory::eml::EXPR_UNDEF);
 
     Runtime::init(&s);
     out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
-                   Basis, TargetVars::Vars2>(&s, vars2)
+                   Basis, 2>(&s, vars2)
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);
     out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
-                   Basis, TargetVars::Vars1>(&s, vars1)
+                   Basis, 1>(&s, vars1)
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);

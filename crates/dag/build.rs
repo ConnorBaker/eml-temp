@@ -78,70 +78,16 @@ fn write_basis_registry(manifest_dir: &std::path::Path) {
         return;
     }
 
-    println!(
-        "cargo:rerun-if-changed={}",
-        manifest_dir.join("build.rs").display()
-    );
-    fs::write(&out_path, default_basis_registry())
+    let default_registry = manifest_dir.join("src/default_basis_registry.rs");
+    println!("cargo:rerun-if-changed={}", default_registry.display());
+    let registry = fs::read_to_string(&default_registry).unwrap_or_else(|err| {
+        panic!(
+            "failed to read default basis registry {}: {err}",
+            default_registry.display()
+        );
+    });
+    fs::write(&out_path, registry)
         .unwrap_or_else(|err| panic!("failed to write {}: {err}", out_path.display()));
-}
-
-fn default_basis_registry() -> &'static str {
-    r##"basis_registry! {
-    expected: "eml | tt";
-    entries: [
-        (
-            Eml,
-            0,
-            name: "eml",
-            sexp_tag: "EML",
-            sexp_aliases: [],
-            arity: 2,
-            max_vars: 2,
-            c_template: "eml({0}, {1})",
-            c_header: "#pragma once\n#include <math.h>\n\nstatic inline double eml(double a, double b) {\n  return exp(a) - log(b);\n}\n",
-            egglog_constructor_args: " Expr Expr",
-            default_basis_ops: ["EML"],
-            default_basis_leaves: ["One", "NegInf"],
-            search_kernel_target_vars: [1, 2],
-            pilot_kernel_target_vars: [1, 2],
-            kernel_rule_rel: "bases/eml/kernel_rules.egg",
-            operator: BasisExpr::Sub(&BasisExpr::Exp(&BasisExpr::Arg(0)), &BasisExpr::Ln(&BasisExpr::Arg(1))),
-            undef_propagates_left: true,
-            profile_k: 17,
-        ),
-        (
-            Tt,
-            1,
-            name: "tt",
-            sexp_tag: "T",
-            sexp_aliases: ["TT"],
-            arity: 3,
-            max_vars: 3,
-            c_template: "tt({0}, {1}, {2})",
-            c_header: "#pragma once\n#include <math.h>\n\nstatic inline double tt(double a, double b, double c) {\n  return exp(a) * log(c) / (log(a) * exp(b));\n}\n",
-            egglog_constructor_args: " Expr Expr Expr",
-            default_basis_ops: ["T"],
-            default_basis_leaves: ["One", "NegInf"],
-            search_kernel_target_vars: [1, 2],
-            pilot_kernel_target_vars: [1, 2, 3],
-            kernel_rule_rel: "bases/tt/rules.egg",
-            operator: BasisExpr::Mul(
-                &BasisExpr::Mul(
-                    &BasisExpr::Exp(&BasisExpr::Arg(0)),
-                    &BasisExpr::Recip(&BasisExpr::Exp(&BasisExpr::Arg(1))),
-                ),
-                &BasisExpr::Mul(
-                    &BasisExpr::Ln(&BasisExpr::Arg(2)),
-                    &BasisExpr::Recip(&BasisExpr::Ln(&BasisExpr::Arg(0))),
-                ),
-            ),
-            undef_propagates_left: true,
-            profile_k: 13,
-        ),
-    ];
-}
-"##
 }
 
 fn model_ident(name: &str) -> String {

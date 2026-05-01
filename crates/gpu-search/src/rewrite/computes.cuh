@@ -337,7 +337,7 @@ template <class F> inline constexpr bool is_compose_v           = is_compose<F>:
 // ---------- Property well-formedness ----------
 //
 // Compile-time checks that each declared property is structurally
-// compatible with the primitive's input_kinds. Runtime semantic
+// valid for the primitive's input_kinds. Runtime semantic
 // verification is a CI job.
 
 template <class Prim, class Property> struct property_well_formed;

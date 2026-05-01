@@ -185,8 +185,8 @@ bases:
 - EML and TT share the standard elementary `ProgramFor` rule sequences through
   `theory/common/standard_rules.cuh`.
 - EML and TT share the standard compile-time audit contract through
-  `theory/common/standard_audits.cuh`; per-basis `audits.cuh` files are thin
-  generated wrappers.
+  `theory/common/standard_audits.cuh`; per-basis audit headers are generated
+  from the active registry.
 - Supported-shape registries are derived from each theory's normalized
   `ProgramFor<Op>` rule actions via `rewrite::SupportedShapesFor_t`; there is
   no parallel hand-maintained EML/TT shape list.
@@ -194,7 +194,7 @@ bases:
   derives leaf enum positions from `Basis::MAX_TARGET_VARS`. Tests consume
   generated kind priority/pool tables rather than mirroring discriminator
   order by hand.
-- `tree-search basis` prints the checked-in basis registry, and
+- `tree-search basis` prints the active generated basis registry, and
   `tree-search basis --commands` emits the reproducible AOT build, NCU, and
   gungraun command workflow for candidate-basis benchmarking.
 
@@ -206,7 +206,7 @@ dispatch into hot search paths.
 
 Current generalization status:
 
-- `expr-dag`'s build script emits the default EML/TT registry and can instead
+- `expr-dag`'s build script emits the default registry and can instead
   consume a generated Rust registry file through `KERNEL_BASIS_REGISTRY_RS`.
 - `expr_dag::kernel_syntax::render_basis_registry` is the supported
   programmatic emission API for exploration code. Candidate generators construct
@@ -220,5 +220,6 @@ Current generalization status:
   evaluator structs. The `tree-search` build script generates `SearchBasis`
   dispatch and concrete marker aliases from the active registry.
 - Frontier, witness, fingerprint, audit, and Candidate-Ext host APIs now have
-  basis-generic entry points. EML/TT keep named entry points only where they
-  select optimized frontier filter hooks or Scheme A's EML-only experiment.
+  basis-generic entry points. The remaining Scheme A 64-bit experiment is
+  intentionally isolated from the default frontier path until its recheck
+  machinery is generated from the same basis metadata.

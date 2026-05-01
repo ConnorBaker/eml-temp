@@ -74,7 +74,7 @@ pub trait Base: Send + Sync {
     /// an explicit constant policy.
     ///
     /// `Minimal` preserves the historical fast search space:
-    /// `[One, Var0, …, Var(num_vars-1), NegInf]`.
+    /// `[One, Var(0), …, Var(num_vars-1), NegInf]`.
     ///
     /// `FullExtendedReal` exposes the general basis shape the theory
     /// can reason about: `[NegInf, Zero, One, PosInf, Vars...]`. It is
@@ -363,7 +363,6 @@ macro_rules! basis_registry {
                     $idx:literal,
                     name: $name:literal,
                     sexp_tag: $sexp_tag:literal,
-                    sexp_aliases: [$($sexp_alias:literal),* $(,)?],
                     arity: $arity:literal,
                     max_vars: $max_vars:literal,
                     c_template: $c_template:literal,
@@ -373,7 +372,6 @@ macro_rules! basis_registry {
                     default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
                     pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
-                    kernel_rule_rel: $kernel_rule_rel:literal,
                     operator: $operator:expr,
                     undef_propagates_left: $undef_propagates_left:literal,
                     profile_k: $profile_k:literal $(,)?

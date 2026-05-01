@@ -1,7 +1,6 @@
 //! Generated kernel-rule reduction support for `tree-search`.
 
 use expr_dag::Base;
-use expr_dag::cost::CostModel;
 use expr_dag::egglog_runner;
 use expr_dag::kernel_syntax::{is_kernel_expr_for_basis, search_sexp_to_kernel};
 use expr_dag::sexp::parse;
@@ -13,8 +12,6 @@ use crate::basis::SearchBasis;
 pub enum ReductionMode {
     /// Generated kernel-rule oracle for the selected basis.
     Kernel(SearchBasis),
-    /// Caller provided explicit rule files.
-    CustomRules,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -28,7 +25,6 @@ impl ReductionMode {
     pub fn input_sexp(self, sexp: &str) -> Result<String, String> {
         match self {
             Self::Kernel(basis) => search_sexp_to_kernel(sexp, basis.kernel_basis()),
-            Self::CustomRules => Ok(sexp.to_string()),
         }
     }
 
@@ -44,21 +40,15 @@ impl ReductionMode {
                 )
                 .as_bytes(),
             ),
-            Self::CustomRules => {
-                stable_hash_hex(format!("custom-cache-v2\n{target_hash}\n{preamble}").as_bytes())
-            }
         };
         ReductionCacheMeta {
-            mode: match self {
-                Self::Kernel(_) => "kernel-approx".to_string(),
-                Self::CustomRules => "custom".to_string(),
-            },
+            mode: "kernel-approx".to_string(),
             basis: base_name.to_string(),
             rule_hash,
         }
     }
 
-    pub fn cache_entry_compatible(
+    pub fn cache_entry_matches(
         self,
         meta: &ReductionCacheMeta,
         current: &ReductionCacheMeta,
@@ -70,34 +60,21 @@ impl ReductionMode {
         match self {
             Self::Kernel(basis) => parse(reduction)
                 .is_ok_and(|expr| is_kernel_expr_for_basis(&expr, basis.kernel_basis())),
-            Self::CustomRules => true,
         }
     }
 
     pub fn reduce(self, preamble: &str, sexp: &str) -> Result<String, String> {
         match self {
             Self::Kernel(_) => egglog_runner::reduce_kernel(preamble, sexp, true),
-            Self::CustomRules => egglog_runner::reduce(preamble, sexp),
         }
     }
 }
 
-pub fn build_reduction_preamble(
-    base: &dyn Base,
-    cost_model: &CostModel,
-    rule_files: &[String],
-) -> Result<(String, ReductionMode), String> {
-    if rule_files.is_empty() {
-        let basis = SearchBasis::parse(base.name())?;
-        let path = basis.kernel_rule_path()?;
-        let preamble =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        return Ok((preamble, ReductionMode::Kernel(basis)));
-    }
-
+pub fn build_reduction_preamble(base: &dyn Base) -> Result<(String, ReductionMode), String> {
+    let basis = SearchBasis::parse(base.name())?;
     Ok((
-        egglog_runner::assemble_preamble(base, cost_model, rule_files),
-        ReductionMode::CustomRules,
+        basis.kernel_basis().render_kernel_rules(),
+        ReductionMode::Kernel(basis),
     ))
 }
 
@@ -157,7 +134,7 @@ mod tests {
             basis: "eml".to_string(),
             rule_hash: "abc".to_string(),
         };
-        assert!(!mode.cache_entry_compatible(
+        assert!(!mode.cache_entry_matches(
             &ReductionCacheMeta {
                 rule_hash: "def".to_string(),
                 ..current.clone()
@@ -165,9 +142,9 @@ mod tests {
             &current,
             "(Exp (Var0))"
         ));
-        assert!(!mode.cache_entry_compatible(&current, &current, "(EML (Var 0) (Var 1))"));
-        assert!(!mode.cache_entry_compatible(&current, &current, "(Var2)"));
-        assert!(mode.cache_entry_compatible(&current, &current, "(Exp (Var0))"));
+        assert!(!mode.cache_entry_matches(&current, &current, "(EML (Var 0) (Var 1))"));
+        assert!(!mode.cache_entry_matches(&current, &current, "(Var2)"));
+        assert!(mode.cache_entry_matches(&current, &current, "(Exp (Var0))"));
     }
 
     #[test]
@@ -176,29 +153,8 @@ mod tests {
         let rule_only_hash = stable_hash_hex(preamble.as_bytes());
         let eml = ReductionMode::Kernel(SearchBasis::Eml).cache_meta("eml", preamble);
         let tt = ReductionMode::Kernel(SearchBasis::Tt).cache_meta("tt", preamble);
-        let custom = ReductionMode::CustomRules.cache_meta("eml", preamble);
 
         assert_ne!(eml.rule_hash, rule_only_hash);
         assert_ne!(eml.rule_hash, tt.rule_hash);
-        assert_ne!(custom.rule_hash, rule_only_hash);
-    }
-
-    #[test]
-    fn custom_rule_cache_requires_matching_metadata() {
-        let mode = ReductionMode::CustomRules;
-        let current = ReductionCacheMeta {
-            mode: "custom".to_string(),
-            basis: "eml".to_string(),
-            rule_hash: "abc".to_string(),
-        };
-        assert!(!mode.cache_entry_compatible(
-            &ReductionCacheMeta {
-                rule_hash: "def".to_string(),
-                ..current.clone()
-            },
-            &current,
-            "(Exp (Var 0))"
-        ));
-        assert!(mode.cache_entry_compatible(&current, &current, "(Exp (Var 0))"));
     }
 }

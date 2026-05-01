@@ -31,11 +31,13 @@
 use std::process::Command;
 
 use gpu_search::launch_frontier::{
-    FrontierWorkspace, default_binary_seeds, fp128, run_frontier_search_with, target_fingerprint,
+    FrontierWorkspace, default_frontier_seeds_for_basis, fp128, run_frontier_search_for_basis_with,
+    target_fingerprint_for_basis,
 };
 use gpu_search::scheme_a::recheck::{RecheckOutcome, recheck_collision, recheck_counters};
 use gpu_search::scheme_a::{
-    SchemeAConfig, SchemeAFingerprint, default_binary_seeds_scheme_a, scheme_a_target_fingerprint,
+    SchemeAConfig, SchemeAFingerprint, default_frontier_seeds_scheme_a_for_vars,
+    scheme_a_target_fingerprint,
 };
 
 enum GpuState {
@@ -187,14 +189,16 @@ fn scheme_a_set_identity_k17() {
     }
 
     const MAX_K: u32 = 17;
-    let mul_target_128 = target_fingerprint("mul");
+    let basis = expr_dag::kernel_syntax::KernelBasis::Eml;
+    let mul_target_128 = target_fingerprint_for_basis(basis, "mul");
     let mul_target_a = scheme_a_target_fingerprint("mul");
 
     // Run the 128-bit path.
-    let seeds_128 = default_binary_seeds();
+    let seeds_128 = default_frontier_seeds_for_basis(basis, 2);
     let mut ws_128 = FrontierWorkspace::default();
-    let r_128 = run_frontier_search_with(&seeds_128, mul_target_128, MAX_K, &mut ws_128)
-        .expect("128-bit frontier search");
+    let r_128 =
+        run_frontier_search_for_basis_with(basis, &seeds_128, mul_target_128, MAX_K, &mut ws_128)
+            .expect("128-bit frontier search");
     eprintln!(
         "128-bit: |all_fps|={}, per_level_sizes={:?}",
         r_128.index.all_fps.len(),
@@ -202,7 +206,7 @@ fn scheme_a_set_identity_k17() {
     );
 
     // Run the Scheme A path.
-    let seeds_a = default_binary_seeds_scheme_a();
+    let seeds_a = default_frontier_seeds_scheme_a_for_vars(2);
     let mut ws_a = FrontierWorkspaceSchemeA::default();
     ws_a.config.trace_collisions = true;
     let r_a = run_frontier_search_scheme_a_with(&seeds_a, mul_target_a, MAX_K, &mut ws_a)
@@ -349,7 +353,7 @@ fn scheme_a_recheck_cost_bench() {
 fn scheme_a_types_reachable() {
     let fp = SchemeAFingerprint::from_fp128_lo(fp128(0xdead_beef, 0));
     assert_eq!(fp.get(), 0xdead_beef);
-    let _ = default_binary_seeds_scheme_a();
+    let _ = default_frontier_seeds_scheme_a_for_vars(2);
     let cfg = SchemeAConfig::default();
     assert!(cfg.recheck_enabled);
 }

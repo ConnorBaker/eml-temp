@@ -99,7 +99,7 @@ template <class Prim, class Property>
 struct ComputePrimitiveMalformed {
     static_assert(sizeof(Prim) == 0,
         "COMPUTE PRIMITIVE ERROR: a declared property is structurally "
-        "incompatible with the primitive's input_kinds / output_kind. "
+        "invalid for the primitive's input_kinds / output_kind. "
         "See Prim and Property in the trace for specifics.");
 };
 

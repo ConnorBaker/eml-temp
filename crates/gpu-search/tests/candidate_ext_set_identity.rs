@@ -2,8 +2,8 @@
 //!
 //! Asserts that the Candidate-Ext driver produces a
 //! [`gpu_search::launch_frontier::FrontierLevel`] byte-identical to
-//! the in-memory driver at K=7 for the default EML seed. The tests
-//! require a GPU and are `#[ignore]`d so the default
+//! the in-memory driver at K=7 for the EML minimal seed set. The tests
+//! require a GPU and are `#[ignore]`d so
 //! `cargo test -p gpu-search --features candidate-ext` remains fast
 //! (unit tests only).
 //!
@@ -19,13 +19,11 @@
 
 use std::process::Command;
 
-use gpu_search::candidate_ext::{
-    CandidateExtConfig, run_candidate_ext_search, run_candidate_ext_search_tt,
-};
+use expr_dag::kernel_syntax::KernelBasis;
+use gpu_search::candidate_ext::{CandidateExtConfig, run_candidate_ext_search_for_basis};
 use gpu_search::launch_frontier::{
-    FrontierLevel, FrontierWorkspace, default_binary_seeds, default_binary_seeds_tt,
-    run_frontier_search_tt_with, run_frontier_search_with, target_fingerprint,
-    tt_target_fingerprint,
+    FrontierLevel, FrontierWorkspace, default_frontier_seeds_for_basis,
+    run_frontier_search_for_basis_with, target_fingerprint_for_basis,
 };
 
 enum GpuState {
@@ -88,7 +86,7 @@ fn assert_levels_equal(k: u32, a: &FrontierLevel, b: &FrontierLevel) {
 }
 
 /// Full K=7 set-identity at the byte level. Runs both drivers on
-/// the default EML seed + target=mul and diffs every layer.
+/// the EML minimal seed set + target=mul and diffs every layer.
 #[test]
 #[ignore = "cand-ext set-identity requires a GPU (~2s K=7 run)"]
 fn candidate_ext_set_identity_k7() {
@@ -102,16 +100,17 @@ fn candidate_ext_set_identity_k7() {
     }
 
     const MAX_K: u32 = 7;
-    let seeds = default_binary_seeds();
-    let target = target_fingerprint("mul");
+    let basis = KernelBasis::Eml;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
+    let target = target_fingerprint_for_basis(basis, "mul");
 
     // In-memory driver, with class collection enabled so the byte-level
     // comparison checks the side-channel Candidate-Ext always retains.
     let mut ws_mem = FrontierWorkspace::default();
     ws_mem.filter_enabled = true;
     ws_mem.collect_form_classes = true;
-    let r_mem =
-        run_frontier_search_with(&seeds, target, MAX_K, &mut ws_mem).expect("in-memory driver");
+    let r_mem = run_frontier_search_for_basis_with(basis, &seeds, target, MAX_K, &mut ws_mem)
+        .expect("in-memory driver");
     eprintln!("in-memory: per_level_sizes = {:?}", r_mem.per_level_sizes);
 
     // Candidate-Ext driver.
@@ -119,7 +118,8 @@ fn candidate_ext_set_identity_k7() {
         verbose: true,
         ..Default::default()
     };
-    let r_ext = run_candidate_ext_search(&seeds, target, MAX_K, cfg).expect("cand-ext driver");
+    let r_ext = run_candidate_ext_search_for_basis(basis, &seeds, target, MAX_K, cfg)
+        .expect("cand-ext driver");
     eprintln!("cand-ext:  per_level_sizes = {:?}", r_ext.per_level_sizes);
 
     // Summary counts first, so a divergent seed layer is visible
@@ -177,13 +177,21 @@ fn candidate_ext_set_identity_k3_summary() {
     }
 
     const MAX_K: u32 = 3;
-    let seeds = default_binary_seeds();
+    let basis = KernelBasis::Eml;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
     let mut ws_mem = FrontierWorkspace::default();
     ws_mem.filter_enabled = true;
     ws_mem.collect_form_classes = true;
-    let r_mem = run_frontier_search_with(&seeds, None, MAX_K, &mut ws_mem).expect("in-memory");
-    let r_ext = run_candidate_ext_search(&seeds, None, MAX_K, CandidateExtConfig::default())
-        .expect("cand-ext");
+    let r_mem = run_frontier_search_for_basis_with(basis, &seeds, None, MAX_K, &mut ws_mem)
+        .expect("in-memory");
+    let r_ext = run_candidate_ext_search_for_basis(
+        basis,
+        &seeds,
+        None,
+        MAX_K,
+        CandidateExtConfig::default(),
+    )
+    .expect("cand-ext");
     assert_eq!(r_mem.index.all_fps, r_ext.index.all_fps);
     assert_eq!(r_mem.per_level_sizes, r_ext.per_level_sizes);
 }
@@ -201,15 +209,22 @@ fn candidate_ext_tt_set_identity_k4_summary() {
     }
 
     const MAX_K: u32 = 4;
-    let seeds = default_binary_seeds_tt();
-    let target = tt_target_fingerprint("mul");
+    let basis = KernelBasis::Tt;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
+    let target = target_fingerprint_for_basis(basis, "mul");
     let mut ws_mem = FrontierWorkspace::default();
     ws_mem.filter_enabled = true;
     ws_mem.collect_form_classes = true;
-    let r_mem =
-        run_frontier_search_tt_with(&seeds, target, MAX_K, &mut ws_mem).expect("TT in-memory");
-    let r_ext = run_candidate_ext_search_tt(&seeds, target, MAX_K, CandidateExtConfig::default())
-        .expect("TT cand-ext");
+    let r_mem = run_frontier_search_for_basis_with(basis, &seeds, target, MAX_K, &mut ws_mem)
+        .expect("TT in-memory");
+    let r_ext = run_candidate_ext_search_for_basis(
+        basis,
+        &seeds,
+        target,
+        MAX_K,
+        CandidateExtConfig::default(),
+    )
+    .expect("TT cand-ext");
     assert_eq!(r_mem.index.all_fps, r_ext.index.all_fps);
     assert_eq!(r_mem.per_level_sizes, r_ext.per_level_sizes);
     assert_eq!(r_mem.target_k, r_ext.target_k);

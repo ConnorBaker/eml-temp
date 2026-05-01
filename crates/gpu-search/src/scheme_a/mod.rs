@@ -168,7 +168,7 @@ pub fn fp64_nullary(disc: u8) -> SchemeAFingerprint {
 }
 
 pub fn fp64_rat(value: i8) -> SchemeAFingerprint {
-    fp64_rat_with_disc(5, value)
+    fp64_rat_with_disc(4, value)
 }
 
 pub fn fp64_rat_with_disc(disc: u8, value: i8) -> SchemeAFingerprint {
@@ -213,13 +213,13 @@ pub fn fp64_binary_with_commutativity(
 
 #[inline]
 fn is_commutative_disc(disc: u8) -> bool {
-    crate::launch_frontier::FrontierDiscLayout::eml().is_commutative(disc)
+    crate::launch_frontier::FrontierDiscLayout::for_basis(expr_dag::kernel_syntax::KernelBasis::Eml)
+        .is_commutative(disc)
 }
 
-/// Target fingerprint for a named target (same set as
-/// `launch_frontier::target_fingerprint` but in the Scheme A 64-bit
-/// key space). Exposed so downstream `--features scheme-a` tooling
-/// can look up a target without recomputing from disc constants.
+/// Target fingerprint for a named target in the Scheme A 64-bit key
+/// space. Exposed so downstream `--features scheme-a` tooling can look up
+/// a target without recomputing from disc constants.
 pub fn scheme_a_target_fingerprint(name: &str) -> Option<SchemeAFingerprint> {
     let kind = crate::launch_frontier::frontier_target_kind(name)?;
     Some(scheme_a_target_fingerprint_for(kind))
@@ -233,6 +233,11 @@ impl crate::launch_frontier::TargetFingerprintOps for SchemeATargetOps {
     #[inline]
     fn nullary(disc: u8) -> Self::Fingerprint {
         fp64_nullary(disc)
+    }
+
+    #[inline]
+    fn var(disc: u8, idx: u8) -> Self::Fingerprint {
+        fp64_rat_with_disc(disc, idx as i8)
     }
 
     #[inline]
@@ -261,26 +266,23 @@ fn scheme_a_target_fingerprint_for(
 ) -> SchemeAFingerprint {
     crate::launch_frontier::target_fingerprint_for_ops::<SchemeATargetOps>(
         kind,
-        crate::launch_frontier::FrontierDiscLayout::eml(),
+        crate::launch_frontier::FrontierDiscLayout::for_basis(
+            expr_dag::kernel_syntax::KernelBasis::Eml,
+        ),
     )
 }
 
-/// Seed fingerprints for the Scheme A 64-bit space, parallel to
-/// `launch_frontier::default_binary_seeds`. Returned as `(leaf_byte,
-/// SchemeAFingerprint)` tuples.
+/// Seed fingerprints for the Scheme A 64-bit space. Returned as
+/// `(leaf_byte, SchemeAFingerprint)` tuples.
 pub fn default_frontier_seeds_scheme_a_for_vars(
     target_vars: usize,
 ) -> Vec<(u8, SchemeAFingerprint)> {
     crate::launch_frontier::default_frontier_seeds_for_ops::<SchemeATargetOps>(
         crate::witness::WitnessSyntax::Eml,
         target_vars,
-        crate::launch_frontier::FrontierDiscLayout::eml().rat_disc(),
+        crate::launch_frontier::FrontierDiscLayout::for_basis(
+            expr_dag::kernel_syntax::KernelBasis::Eml,
+        )
+        .rat_disc(),
     )
-}
-
-/// Seed fingerprints for the Scheme A 64-bit space, parallel to
-/// `launch_frontier::default_binary_seeds`. Returned as `(leaf_byte,
-/// SchemeAFingerprint)` tuples.
-pub fn default_binary_seeds_scheme_a() -> Vec<(u8, SchemeAFingerprint)> {
-    default_frontier_seeds_scheme_a_for_vars(2)
 }

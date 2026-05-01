@@ -1,8 +1,7 @@
 //! Frontier-DP search driver.
 //!
 //! Builds the set of canonical forms R_k layer by layer. For a basis
-//! with arity `m`, valid sizes satisfy `K = m*n + 1`; EML uses binary
-//! joins over `(a, b)` while TT uses ternary joins over `(a, b, c)`.
+//! with arity `m`, valid sizes satisfy `K = m*n + 1`.
 //! At each size k we compute every ordered decomposition of prior
 //! layers, canonicalize the basis combine on GPU, and subtract
 //! everything already seen at sizes < k. Each new canonical form is
@@ -115,7 +114,8 @@
 //! fine empirically; the 128-bit version is forward-looking.
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
-use expr_dag::kernel_syntax::KernelBasis;
+use expr_dag::LeafPolicy;
+use expr_dag::kernel_syntax::{BasisExpr, KernelBasis};
 use expr_dag::target_catalog::{
     KernelTargetBinaryOp, KernelTargetExprFolder, KernelTargetUnaryOp, TargetKind,
 };
@@ -126,7 +126,7 @@ use std::marker::PhantomData;
 use crate::module_image::SCHEME_A;
 use crate::module_image::{KernelModuleSpec, frontier_module_for_base, load_kernel_module};
 pub use crate::witness::{
-    LEAF_NEGINF, LEAF_ONE, LEAF_TT_NEGINF, LEAF_TT_VAR2, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS,
+    LEAF_NEGINF, LEAF_ONE, LEAF_POSINF, LEAF_VAR0, LEAF_VAR1, LEAF_ZERO, OP_BASIS_WITNESS,
 };
 use crate::witness::{WitnessLeaf, WitnessSyntax};
 
@@ -139,12 +139,10 @@ pub type DecompIndex = u16;
 pub type JoinIndex = u64;
 pub type PairIndex = JoinIndex;
 pub(crate) type Decomposition = (u32, u32);
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct JoinDecomposition {
-    parts: [u32; MAX_FRONTIER_ARITY],
-    arity: usize,
+    parts: Vec<u32>,
 }
-pub(crate) const MAX_FRONTIER_ARITY: usize = 3;
 pub(crate) type PackedFilteredLevels = std::collections::HashMap<u32, (Vec<u8>, u64)>;
 
 const PACKED_CANDIDATE_CLASS_BITS: u32 = 3;
@@ -251,14 +249,10 @@ pub fn split_pair_index(pair_idx: PairIndex, num_b: u64) -> (usize, usize) {
 }
 
 #[inline]
-pub(crate) fn split_join_index_fixed(
-    mut join_idx: JoinIndex,
-    counts: &[u64; MAX_FRONTIER_ARITY],
-    arity: usize,
-) -> [usize; MAX_FRONTIER_ARITY] {
-    debug_assert!((2..=MAX_FRONTIER_ARITY).contains(&arity));
-    let mut out = [0usize; MAX_FRONTIER_ARITY];
-    for pos in (0..arity).rev() {
+pub(crate) fn split_join_index(mut join_idx: JoinIndex, counts: &[u64]) -> Vec<usize> {
+    debug_assert!(counts.len() >= 2);
+    let mut out = vec![0usize; counts.len()];
+    for pos in (0..counts.len()).rev() {
         let count = counts[pos];
         debug_assert!(count > 0, "split_join_index requires nonempty inputs");
         out[pos] = (join_idx % count) as usize;
@@ -269,26 +263,19 @@ pub(crate) fn split_join_index_fixed(
 
 impl JoinDecomposition {
     fn from_parts(parts: &[u32]) -> Self {
-        assert!((2..=MAX_FRONTIER_ARITY).contains(&parts.len()));
-        let mut out = [0u32; MAX_FRONTIER_ARITY];
-        out[..parts.len()].copy_from_slice(parts);
+        assert!(parts.len() >= 2);
         Self {
-            parts: out,
-            arity: parts.len(),
+            parts: parts.to_vec(),
         }
     }
 
-    fn binary(a: u32, b: u32) -> Self {
-        Self::from_parts(&[a, b])
-    }
-
     #[allow(dead_code)]
-    fn ternary(a: u32, b: u32, c: u32) -> Self {
-        Self::from_parts(&[a, b, c])
+    fn from_array<const ARITY: usize>(parts: [u32; ARITY]) -> Self {
+        Self::from_parts(&parts)
     }
 
     pub(crate) fn parts(&self) -> &[u32] {
-        &self.parts[..self.arity]
+        &self.parts
     }
 }
 
@@ -297,7 +284,7 @@ pub(crate) fn frontier_decompositions(k: u32) -> Vec<Decomposition> {
     frontier_decompositions_for_arity(k, 2)
         .expect("arity 2 is supported")
         .into_iter()
-        .map(|decomp| (decomp.parts[0], decomp.parts[1]))
+        .map(|decomp| (decomp.parts()[0], decomp.parts()[1]))
         .collect()
 }
 
@@ -305,14 +292,12 @@ pub(crate) fn frontier_decompositions_for_arity(
     k: u32,
     arity: usize,
 ) -> Result<Vec<JoinDecomposition>, String> {
-    if !(2..=MAX_FRONTIER_ARITY).contains(&arity) {
-        return Err(format!(
-            "frontier driver supports arity 2..={MAX_FRONTIER_ARITY}, got arity {arity}"
-        ));
+    if arity < 2 {
+        return Err(format!("frontier driver requires arity >= 2, got {arity}"));
     }
 
     let mut decomps = Vec::new();
-    let mut parts = [0u32; MAX_FRONTIER_ARITY];
+    let mut parts = Vec::with_capacity(arity);
     enumerate_frontier_decompositions(arity, 0, k.saturating_sub(1), &mut parts, &mut decomps);
     Ok(decomps)
 }
@@ -321,12 +306,12 @@ fn enumerate_frontier_decompositions(
     arity: usize,
     pos: usize,
     remaining: u32,
-    parts: &mut [u32; MAX_FRONTIER_ARITY],
+    parts: &mut Vec<u32>,
     out: &mut Vec<JoinDecomposition>,
 ) {
     if pos == arity {
         if remaining == 0 {
-            out.push(JoinDecomposition::from_parts(&parts[..arity]));
+            out.push(JoinDecomposition::from_parts(parts));
         }
         return;
     }
@@ -341,8 +326,9 @@ fn enumerate_frontier_decompositions(
     let step = arity as u32;
     let mut size = 1u32;
     while size <= max_size {
-        parts[pos] = size;
+        parts.push(size);
         enumerate_frontier_decompositions(arity, pos + 1, remaining - size, parts, out);
+        parts.pop();
         size += step;
     }
 }
@@ -357,8 +343,8 @@ pub(crate) fn skipped_pairs_from_filter(num_a: usize, num_b: usize, kept_b: u64)
 //
 // Six-bucket classification of a retained frontier form's root. Kept
 // in lockstep with the `FORM_CLASS_*` macros in `kernel_frontier.cuh`
-// — they are the single source of truth for `BasisFrontierHooks` and
-// the Implementation-0 histogram.
+// — they are the single source of truth for the generated frontier
+// filter and the Implementation-0 histogram.
 //
 // `COMPOUND` covers any non-nullary root (Mul / Sub / Add / Ln / Exp
 // / Recip in EML); that's the common case. The three Rat sub-buckets
@@ -407,7 +393,7 @@ pub struct FrontierLevel {
     pub fps: Vec<u128>,
     /// Per-form root classification byte, parallel to `fps`. Populated
     /// by the frontier kernel; consumed by the histogram emitter and
-    /// by the `BasisFrontierHooks::is_undef_as_child_at` filter. See
+    /// by the generated frontier child-position filter. See
     /// `FORM_CLASS_*` constants for the bucket definitions. Empty
     /// (zero-length) for seed layers that don't run through the
     /// kernel — those leaves are classified host-side at seed time.
@@ -489,28 +475,9 @@ impl Default for FrontierIndex {
 }
 
 impl FrontierIndex {
-    /// Seed R_1 with the basis's leaves, using EML's leaf→class
-    /// mapping. Callers with a non-EML basis should use
-    /// [`seed_from_leaves_classified`] and supply the per-leaf class
-    /// bytes directly, which avoids the EML-specific `LEAF_*`
-    /// constants here.
-    pub fn seed_from_leaves(&mut self, leaves: &[(u8, u128)]) {
-        // Map EML leaf-byte → form class inline. Kept explicit so the
-        // EML-specific dispatch is isolated to this one entry point;
-        // `seed_from_leaves_classified` below is the basis-neutral
-        // version. If this loop ever handles a basis with a different
-        // leaf alphabet, it will silently misclassify — prefer
-        // `seed_from_leaves_classified` for non-EML callers.
-        let classified: Vec<(u8, u128, u8)> = leaves
-            .iter()
-            .map(|&(leaf, fp)| (leaf, fp, classify_eml_seed_leaf(leaf)))
-            .collect();
-        self.seed_from_leaves_classified(&classified);
-    }
-
     /// Basis-neutral seed: each leaf carries its own form-class byte,
-    /// so the frontier driver doesn't have to know the basis's leaf
-    /// alphabet. Use this for non-EML bases.
+    /// so the frontier driver does not have to know the basis's leaf
+    /// alphabet.
     ///
     /// `classified` is `(leaf_byte, fingerprint, form_class)` per
     /// leaf. The seed layer is built in fingerprint-sorted order.
@@ -545,9 +512,9 @@ impl FrontierIndex {
 /// on demand.
 ///
 /// Exposed as public + part of [`FrontierWorkspace`] so callers
-/// running multiple `run_frontier_search_with` invocations can
+/// running multiple [`run_frontier_search_for_basis_with`] invocations can
 /// amortize allocations across them. Single-shot callers using
-/// [`run_frontier_search`] get a fresh workspace implicitly.
+/// [`run_frontier_search_for_basis`] get a fresh workspace implicitly.
 ///
 /// Safety: slots in these buffers are written unconditionally by
 /// in-bounds kernel threads (see module doc's "Load-bearing
@@ -580,12 +547,12 @@ impl JoinOutputs {
 /// Reusable state for the frontier DP driver. Owns the device
 /// allocator state (currently the `JoinOutputs` pool) that an
 /// outer loop wants to keep warm across successive
-/// `run_frontier_search_with` calls. Use
+/// [`run_frontier_search_for_basis_with`] calls. Use
 /// [`FrontierWorkspace::default()`] to construct.
 pub struct FrontierWorkspace {
     pub outputs: JoinOutputs,
     /// If false, the Implementation 3 child-position Undef filter is
-    /// bypassed even when the basis's `BasisFrontierHooks` declares
+    /// bypassed even when the basis's generated filter declares
     /// filter positions. Used by the filter-invariance tests in
     /// `tests/frontier_filter_invariance.rs` to verify that enabling
     /// the filter does not change the retained `R_k` set (only the
@@ -750,7 +717,7 @@ impl JoinOutputs {
     }
 }
 
-/// Invoke the join kernel for a single (k_a, k_b) decomposition.
+/// Invoke the join kernel for one decomposition.
 /// Returns `(fp_lo, fp_hi, valid, form_class, overflow_count)`: a
 /// form's 128-bit fingerprint is `(fp_hi[i] << 64) | fp_lo[i]`,
 /// meaningful iff `valid[i] == 1`.
@@ -764,199 +731,41 @@ pub(crate) fn launch_frontier_join(
     ctx: &std::sync::Arc<CudaContext>,
     func: &cudarc::driver::CudaFunction,
     outputs: &mut JoinOutputs,
-    witnesses_a: &[u8],
-    witness_len_a: u32,
-    num_a_full: u64,
-    witnesses_b: &[u8],
-    witness_len_b: u32,
-    num_b_full: u64,
+    witnesses: &[&[u8]],
+    strides: &[usize],
+    counts: &[u64],
     collect_form_class: bool,
 ) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
-    // Guard at the lowest level: if num_a or num_b exceeds u32 the
-    // kernel would silently truncate, producing wrong indices. Every
-    // caller of this function benefits from the check.
-    if num_a_full > u32::MAX as u64 {
+    let arity = witnesses.len();
+    if arity < 2 {
         return Err(format!(
-            "launch_frontier_join: num_a={num_a_full} exceeds u32::MAX; \
-             switch to u64 indexing before attempting larger K."
+            "launch_frontier_join requires arity >= 2, got {arity}"
         ));
     }
-    if num_b_full > u32::MAX as u64 {
+    if strides.len() != arity || counts.len() != arity {
         return Err(format!(
-            "launch_frontier_join: num_b={num_b_full} exceeds u32::MAX."
+            "launch_frontier_join arity mismatch: witnesses={}, strides={}, counts={}",
+            witnesses.len(),
+            strides.len(),
+            counts.len()
         ));
     }
-    let num_a = num_a_full as u32;
-    let num_b = num_b_full as u32;
-    let stream = ctx.default_stream();
-    let total = num_a as u64 * num_b as u64;
-    if total == 0 {
-        return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0));
-    }
-
-    // Same-layer optimization: when ka == kb the two witness slices
-    // share a backing Vec, and uploading them twice wastes PCIe
-    // bandwidth (non-trivial at K=19 where each upload is ~20 GB).
-    // Detect via pointer+length equality and rebind both kernel
-    // args to a single device buffer when possible.
-    let same_buffer = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
-        && witnesses_a.len() == witnesses_b.len()
-        && witness_len_a == witness_len_b;
-    let d_witnesses_a = stream
-        .memcpy_stod(witnesses_a)
-        .map_err(|e| format!("witnesses_a upload: {e}"))?;
-    let d_witnesses_b_owned: Option<CudaSlice<u8>> = if same_buffer {
-        None
-    } else {
-        Some(
-            stream
-                .memcpy_stod(witnesses_b)
-                .map_err(|e| format!("witnesses_b upload: {e}"))?,
-        )
-    };
-    let d_witnesses_b_ref: &CudaSlice<u8> = if let Some(ref b) = d_witnesses_b_owned {
-        b
-    } else {
-        &d_witnesses_a
-    };
-
-    // Reuse pooled output buffers, growing to fit if needed.
-    outputs.ensure_capacity(&stream, total as usize, collect_form_class)?;
-    let d_fp_lo = outputs
-        .fp_lo
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let d_fp_hi = outputs
-        .fp_hi
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let d_valid = outputs
-        .valid
-        .as_mut()
-        .expect("ensure_capacity post-invariant");
-    let mut d_overflow: CudaSlice<u32> = stream
-        .alloc_zeros(1)
-        .map_err(|e| format!("overflow counter alloc: {e}"))?;
-
-    let block_size = 256u32;
-    let grid = (total + block_size as u64 - 1) / block_size as u64;
-    if grid > u32::MAX as u64 {
-        return Err(format!("grid {grid} > u32::MAX"));
-    }
-    let cfg = LaunchConfig {
-        grid_dim: (grid as u32, 1, 1),
-        block_dim: (block_size, 1, 1),
-        shared_mem_bytes: 0,
-    };
-
-    // `&mut *d_fp_lo` is a reborrow: `d_fp_lo` is
-    // `&mut CudaSlice<u64>` (from `outputs.fp_lo.as_mut()`), and
-    // cudarc's `.arg()` takes `&mut CudaSlice` *by value*, which
-    // would consume `d_fp_lo` on the first call and break the
-    // subsequent `.slice(..total_usize)` reads below. The reborrow
-    // creates a fresh short-lived `&mut` that `.arg()` consumes
-    // without moving the original. Same applies to the other output
-    // slices. The optional form-class pointer is passed as null when
-    // the caller does not need the filter side channel; the kernel
-    // branches around classification in that case.
-    let null_form_class: cudarc::driver::sys::CUdeviceptr = 0;
-    unsafe {
-        let mut builder = stream.launch_builder(func);
-        builder
-            .arg(&d_witnesses_a)
-            .arg(&witness_len_a)
-            .arg(&num_a)
-            .arg(d_witnesses_b_ref)
-            .arg(&witness_len_b)
-            .arg(&num_b)
-            .arg(&mut *d_fp_lo)
-            .arg(&mut *d_fp_hi)
-            .arg(&mut *d_valid);
-        if collect_form_class {
-            let d_form_class = outputs
-                .form_class
-                .as_mut()
-                .expect("ensure_capacity post-invariant");
-            builder.arg(&mut *d_form_class);
-        } else {
-            builder.arg(&null_form_class);
-        }
-        builder.arg(&mut d_overflow);
-        builder
-            .launch(cfg)
-            .map_err(|e| format!("frontier_join launch: {e}"))?;
-    }
-
-    // Read only the current call's `total` elements even if the
-    // pool buffer is larger from a previous call. cudarc's
-    // `memcpy_dtov` reads the full slice, so slice down first.
-    let total_usize = total as usize;
-    let fp_lo_view = d_fp_lo.slice(..total_usize);
-    let fp_hi_view = d_fp_hi.slice(..total_usize);
-    let valid_view = d_valid.slice(..total_usize);
-    let fp_lo = stream
-        .memcpy_dtov(&fp_lo_view)
-        .map_err(|e| format!("fp_lo D→H: {e}"))?;
-    let fp_hi = stream
-        .memcpy_dtov(&fp_hi_view)
-        .map_err(|e| format!("fp_hi D→H: {e}"))?;
-    let valid = stream
-        .memcpy_dtov(&valid_view)
-        .map_err(|e| format!("valid D→H: {e}"))?;
-    let form_class = if collect_form_class {
-        let d_form_class = outputs
-            .form_class
-            .as_ref()
-            .expect("ensure_capacity post-invariant");
-        let form_class_view = d_form_class.slice(..total_usize);
-        stream
-            .memcpy_dtov(&form_class_view)
-            .map_err(|e| format!("form_class D→H: {e}"))?
-    } else {
-        Vec::new()
-    };
-    let overflow = stream
-        .memcpy_dtov(&d_overflow)
-        .map_err(|e| format!("overflow D→H: {e}"))?;
-    Ok((fp_lo, fp_hi, valid, form_class, overflow[0]))
-}
-
-/// Invoke the ternary TT frontier join kernel for one `(k_a, k_b, k_c)`
-/// decomposition. Mirrors [`launch_frontier_join`] but passes three
-/// witness inputs to the arity-3 CUDA entry point.
-pub(crate) fn launch_frontier_join_ternary(
-    ctx: &std::sync::Arc<CudaContext>,
-    func: &cudarc::driver::CudaFunction,
-    outputs: &mut JoinOutputs,
-    witnesses_a: &[u8],
-    witness_len_a: u32,
-    num_a_full: u64,
-    witnesses_b: &[u8],
-    witness_len_b: u32,
-    num_b_full: u64,
-    witnesses_c: &[u8],
-    witness_len_c: u32,
-    num_c_full: u64,
-    collect_form_class: bool,
-) -> Result<(Vec<u64>, Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
-    for (name, n) in [
-        ("num_a", num_a_full),
-        ("num_b", num_b_full),
-        ("num_c", num_c_full),
-    ] {
-        if n > u32::MAX as u64 {
+    let mut counts_u32 = Vec::with_capacity(arity);
+    let mut witness_lens_u32 = Vec::with_capacity(arity);
+    let mut total = 1u64;
+    for pos in 0..arity {
+        let count = counts[pos];
+        if count > u32::MAX as u64 {
             return Err(format!(
-                "launch_frontier_join_ternary: {name}={n} exceeds u32::MAX"
+                "launch_frontier_join: child {pos} count {count} exceeds u32::MAX"
             ));
         }
+        counts_u32.push(count as u32);
+        witness_lens_u32.push(strides[pos] as u32);
+        total = total
+            .checked_mul(count)
+            .ok_or_else(|| "launch_frontier_join: tuple count overflow".to_string())?;
     }
-    let num_a = num_a_full as u32;
-    let num_b = num_b_full as u32;
-    let num_c = num_c_full as u32;
-    let total = num_a_full
-        .checked_mul(num_b_full)
-        .and_then(|x| x.checked_mul(num_c_full))
-        .ok_or_else(|| "launch_frontier_join_ternary: tuple count overflow".to_string())?;
     if total == 0 {
         return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0));
     }
@@ -964,46 +773,26 @@ pub(crate) fn launch_frontier_join_ternary(
         usize::try_from(total).map_err(|_| format!("tuple count {total} exceeds usize"))?;
 
     let stream = ctx.default_stream();
-    let d_witnesses_a = stream
-        .memcpy_stod(witnesses_a)
-        .map_err(|e| format!("witnesses_a upload: {e}"))?;
-    let same_ab = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
-        && witnesses_a.len() == witnesses_b.len()
-        && witness_len_a == witness_len_b;
-    let same_ac = std::ptr::eq(witnesses_a.as_ptr(), witnesses_c.as_ptr())
-        && witnesses_a.len() == witnesses_c.len()
-        && witness_len_a == witness_len_c;
-    let same_bc = std::ptr::eq(witnesses_b.as_ptr(), witnesses_c.as_ptr())
-        && witnesses_b.len() == witnesses_c.len()
-        && witness_len_b == witness_len_c;
-    let d_witnesses_b_owned: Option<CudaSlice<u8>> = if same_ab {
-        None
-    } else {
-        Some(
-            stream
-                .memcpy_stod(witnesses_b)
-                .map_err(|e| format!("witnesses_b upload: {e}"))?,
-        )
-    };
-    let d_witnesses_c_owned: Option<CudaSlice<u8>> = if same_ac || same_bc {
-        None
-    } else {
-        Some(
-            stream
-                .memcpy_stod(witnesses_c)
-                .map_err(|e| format!("witnesses_c upload: {e}"))?,
-        )
-    };
-    let d_witnesses_b_ref: &CudaSlice<u8> = d_witnesses_b_owned.as_ref().unwrap_or(&d_witnesses_a);
-    let d_witnesses_c_ref: &CudaSlice<u8> = if same_ac {
-        &d_witnesses_a
-    } else if same_bc {
-        d_witnesses_b_ref
-    } else {
-        d_witnesses_c_owned
-            .as_ref()
-            .expect("C uploaded when not aliased")
-    };
+    let mut uploaded: Vec<CudaSlice<u8>> = Vec::new();
+    let mut uploaded_index = Vec::with_capacity(arity);
+    for pos in 0..arity {
+        let child_witnesses = witnesses[pos];
+        let stride = strides[pos];
+        let prior = (0..pos).find(|&prev| {
+            std::ptr::eq(child_witnesses.as_ptr(), witnesses[prev].as_ptr())
+                && child_witnesses.len() == witnesses[prev].len()
+                && stride == strides[prev]
+        });
+        if let Some(prev) = prior {
+            uploaded_index.push(uploaded_index[prev]);
+            continue;
+        }
+        let d_witnesses = stream
+            .memcpy_stod(child_witnesses)
+            .map_err(|e| format!("witnesses_{pos} upload: {e}"))?;
+        uploaded.push(d_witnesses);
+        uploaded_index.push(uploaded.len() - 1);
+    }
 
     outputs.ensure_capacity(&stream, total_usize, collect_form_class)?;
     let d_fp_lo = outputs
@@ -1036,16 +825,13 @@ pub(crate) fn launch_frontier_join_ternary(
     let null_form_class: cudarc::driver::sys::CUdeviceptr = 0;
     unsafe {
         let mut builder = stream.launch_builder(func);
+        for pos in 0..arity {
+            builder
+                .arg(&uploaded[uploaded_index[pos]])
+                .arg(&witness_lens_u32[pos])
+                .arg(&counts_u32[pos]);
+        }
         builder
-            .arg(&d_witnesses_a)
-            .arg(&witness_len_a)
-            .arg(&num_a)
-            .arg(d_witnesses_b_ref)
-            .arg(&witness_len_b)
-            .arg(&num_b)
-            .arg(d_witnesses_c_ref)
-            .arg(&witness_len_c)
-            .arg(&num_c)
             .arg(&mut *d_fp_lo)
             .arg(&mut *d_fp_hi)
             .arg(&mut *d_valid);
@@ -1061,7 +847,7 @@ pub(crate) fn launch_frontier_join_ternary(
         builder.arg(&mut d_overflow);
         builder
             .launch(cfg)
-            .map_err(|e| format!("frontier_join_ternary launch: {e}"))?;
+            .map_err(|e| format!("frontier_join launch: {e}"))?;
     }
 
     let fp_lo = stream
@@ -1219,19 +1005,10 @@ pub fn binary_fp_with_commutativity(
     fp128(lo, hi)
 }
 
-pub fn binary_fp(disc: u8, left: u128, right: u128) -> u128 {
-    binary_fp_with_commutativity(
-        disc,
-        left,
-        right,
-        FrontierDiscLayout::eml().is_commutative(disc),
-    )
-}
-
 /// Rat literal fingerprint: (disc=Rat, value). Exposed `pub(crate)`
 /// so tests can reach it without re-declaring constants.
 pub fn rat_fingerprint(value: i8) -> u128 {
-    rat_fingerprint_with_disc(5, value)
+    rat_fingerprint_with_disc(4, value)
 }
 
 pub fn rat_fingerprint_with_disc(disc: u8, value: i8) -> u128 {
@@ -1247,6 +1024,15 @@ pub(crate) fn default_frontier_seeds_for_ops<O: TargetFingerprintOps>(
     target_vars: usize,
     rat_disc: u8,
 ) -> Vec<(u8, O::Fingerprint)> {
+    frontier_seeds_for_policy_ops::<O>(syntax, target_vars, rat_disc, LeafPolicy::Minimal)
+}
+
+pub(crate) fn frontier_seeds_for_policy_ops<O: TargetFingerprintOps>(
+    syntax: WitnessSyntax,
+    target_vars: usize,
+    rat_disc: u8,
+    policy: LeafPolicy,
+) -> Vec<(u8, O::Fingerprint)> {
     let alphabet = syntax.alphabet();
     assert!(
         target_vars <= alphabet.var_count as usize,
@@ -1255,24 +1041,36 @@ pub(crate) fn default_frontier_seeds_for_ops<O: TargetFingerprintOps>(
         target_vars,
         alphabet.var_count
     );
-    let mut seeds = Vec::with_capacity(target_vars + 2);
-    seeds.push((LEAF_ONE, O::rat(rat_disc, 1)));
-    for idx in 0..target_vars {
-        let leaf = syntax
-            .var_to_leaf(idx as u32)
-            .unwrap_or_else(|| unreachable!("target_vars was checked against witness var_count"));
-        seeds.push((leaf, O::nullary(3 + idx as u8)));
+    let mut seeds = Vec::with_capacity(match policy {
+        LeafPolicy::Minimal => target_vars + 2,
+        LeafPolicy::FullExtendedReal => target_vars + 4,
+    });
+    let var_disc = FrontierDiscLayout::for_basis(syntax.basis()).var_disc();
+    match policy {
+        LeafPolicy::Minimal => {
+            seeds.push((LEAF_ONE, O::rat(rat_disc, 1)));
+            for idx in 0..target_vars {
+                let leaf = syntax.var_to_leaf(idx as u32).unwrap_or_else(|| {
+                    unreachable!("target_vars was checked against witness var_count")
+                });
+                seeds.push((leaf, O::var(var_disc, idx as u8)));
+            }
+            seeds.push((syntax.neginf_leaf(), O::nullary(1)));
+        }
+        LeafPolicy::FullExtendedReal => {
+            seeds.push((syntax.neginf_leaf(), O::nullary(1)));
+            seeds.push((LEAF_ZERO, O::rat(rat_disc, 0)));
+            seeds.push((LEAF_ONE, O::rat(rat_disc, 1)));
+            seeds.push((LEAF_POSINF, O::nullary(2)));
+            for idx in 0..target_vars {
+                let leaf = syntax.var_to_leaf(idx as u32).unwrap_or_else(|| {
+                    unreachable!("target_vars was checked against witness var_count")
+                });
+                seeds.push((leaf, O::var(var_disc, idx as u8)));
+            }
+        }
     }
-    seeds.push((syntax.neginf_leaf(), O::nullary(1)));
     seeds
-}
-
-pub fn default_frontier_seeds_for_vars(target_vars: usize) -> Vec<(u8, u128)> {
-    default_frontier_seeds_for_basis(KernelBasis::Eml, target_vars)
-}
-
-pub fn default_frontier_seeds_tt_for_vars(target_vars: usize) -> Vec<(u8, u128)> {
-    default_frontier_seeds_for_basis(KernelBasis::Tt, target_vars)
 }
 
 pub fn default_frontier_seeds_for_basis(basis: KernelBasis, target_vars: usize) -> Vec<(u8, u128)> {
@@ -1283,12 +1081,17 @@ pub fn default_frontier_seeds_for_basis(basis: KernelBasis, target_vars: usize) 
     )
 }
 
-pub fn default_binary_seeds() -> Vec<(u8, u128)> {
-    default_frontier_seeds_for_vars(2)
-}
-
-pub fn default_binary_seeds_tt() -> Vec<(u8, u128)> {
-    default_frontier_seeds_tt_for_vars(2)
+pub fn frontier_seeds_for_policy(
+    basis: KernelBasis,
+    target_vars: usize,
+    policy: LeafPolicy,
+) -> Vec<(u8, u128)> {
+    frontier_seeds_for_policy_ops::<Fp128TargetOps>(
+        WitnessSyntax::for_basis(basis),
+        target_vars,
+        FrontierDiscLayout::for_basis(basis).rat_disc(),
+        policy,
+    )
 }
 
 pub(crate) fn frontier_target_kind(name: &str) -> Option<TargetKind> {
@@ -1298,6 +1101,7 @@ pub(crate) fn frontier_target_kind(name: &str) -> Option<TargetKind> {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FrontierDiscLayout {
+    var: u8,
     rat: u8,
     exp: u8,
     ln: u8,
@@ -1308,13 +1112,9 @@ pub(crate) struct FrontierDiscLayout {
 }
 
 impl FrontierDiscLayout {
-    pub(crate) fn for_basis(basis: KernelBasis) -> Self {
-        let rat = 3u8
-            .checked_add(
-                u8::try_from(basis.max_vars())
-                    .expect("basis max_vars must fit witness disc layout"),
-            )
-            .expect("basis max_vars overflowed witness disc layout");
+    pub(crate) fn for_basis(_basis: KernelBasis) -> Self {
+        let var = 3u8;
+        let rat = 4u8;
         let exp = rat
             .checked_add(1)
             .expect("basis max_vars overflowed witness disc layout");
@@ -1334,6 +1134,7 @@ impl FrontierDiscLayout {
             .checked_add(6)
             .expect("basis max_vars overflowed witness disc layout");
         Self {
+            var,
             rat,
             exp,
             ln,
@@ -1344,20 +1145,12 @@ impl FrontierDiscLayout {
         }
     }
 
-    pub(crate) const fn eml() -> Self {
-        Self {
-            rat: 5,
-            exp: 6,
-            ln: 7,
-            recip: 8,
-            sub: 9,
-            add: 10,
-            mul: 11,
-        }
-    }
-
     pub(crate) const fn rat_disc(self) -> u8 {
         self.rat
+    }
+
+    pub(crate) const fn var_disc(self) -> u8 {
+        self.var
     }
 
     pub(crate) const fn unary_disc(self, op: KernelTargetUnaryOp) -> u8 {
@@ -1377,6 +1170,7 @@ impl FrontierDiscLayout {
     }
 
     #[inline]
+    #[cfg(feature = "scheme-a")]
     pub(crate) fn is_commutative(self, disc: u8) -> bool {
         disc == self.add || disc == self.mul
     }
@@ -1386,6 +1180,7 @@ pub(crate) trait TargetFingerprintOps {
     type Fingerprint: Copy;
 
     fn nullary(disc: u8) -> Self::Fingerprint;
+    fn var(disc: u8, idx: u8) -> Self::Fingerprint;
     fn rat(disc: u8, value: i8) -> Self::Fingerprint;
     fn unary(disc: u8, child: Self::Fingerprint) -> Self::Fingerprint;
     fn binary(
@@ -1404,6 +1199,11 @@ impl TargetFingerprintOps for Fp128TargetOps {
     #[inline]
     fn nullary(disc: u8) -> Self::Fingerprint {
         nullary_fingerprint(disc)
+    }
+
+    #[inline]
+    fn var(disc: u8, idx: u8) -> Self::Fingerprint {
+        rat_fingerprint_with_disc(disc, idx as i8)
     }
 
     #[inline]
@@ -1445,7 +1245,7 @@ impl<O: TargetFingerprintOps> KernelTargetExprFolder for TargetExprFingerprintFo
     type Output = O::Fingerprint;
 
     fn var(&mut self, idx: u8) -> Self::Output {
-        O::nullary(3 + idx)
+        O::var(self.layout.var_disc(), idx)
     }
 
     fn rat(&mut self, value: i8) -> Self::Output {
@@ -1475,14 +1275,6 @@ pub(crate) fn target_fingerprint_for_ops<O: TargetFingerprintOps>(
         .kernel_expr()
         .unwrap_or_else(|| panic!("GPU target {} missing kernel expression", kind.name()));
     expr.fold(&mut TargetExprFingerprintFolder::<O>::new(layout))
-}
-
-pub fn target_fingerprint(name: &str) -> Option<u128> {
-    target_fingerprint_for_basis(KernelBasis::Eml, name)
-}
-
-pub fn tt_target_fingerprint(name: &str) -> Option<u128> {
-    target_fingerprint_for_basis(KernelBasis::Tt, name)
 }
 
 pub fn target_fingerprint_for_basis(basis: KernelBasis, name: &str) -> Option<u128> {
@@ -1525,7 +1317,7 @@ pub struct LayerTiming {
     pub form_class_histogram: [u64; NUM_FORM_CLASSES],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct FrontierBasisSpec {
     pub(crate) name: &'static str,
     pub(crate) arity: usize,
@@ -1533,6 +1325,7 @@ pub(crate) struct FrontierBasisSpec {
     pub(crate) syntax: WitnessSyntax,
     pub(crate) module: &'static KernelModuleSpec,
     pub(crate) kernel_name: &'static str,
+    pub(crate) filter: FrontierFilterSpec,
 }
 
 impl FrontierBasisSpec {
@@ -1551,20 +1344,193 @@ impl FrontierBasisSpec {
             syntax: WitnessSyntax::for_basis(basis),
             module,
             kernel_name,
+            filter: FrontierFilterSpec::for_basis(basis),
         })
     }
 }
 
-pub(crate) fn classify_seed_leaf(syntax: WitnessSyntax, leaf: u8) -> u8 {
-    match syntax.decode_leaf(leaf) {
-        Some(WitnessLeaf::One) => FORM_CLASS_POS_RAT,
-        Some(WitnessLeaf::NegInf) => FORM_CLASS_NEGINF,
-        Some(WitnessLeaf::Var(_)) | None => FORM_CLASS_COMPOUND,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FrontierFilterSpec {
+    arity: usize,
+    reject_masks: Vec<u8>,
+}
+
+impl FrontierFilterSpec {
+    fn for_basis(basis: KernelBasis) -> Self {
+        let arity = basis.arity() as usize;
+        let mut reject_masks = vec![0u8; arity];
+        for (pos, mask) in reject_masks.iter_mut().enumerate().take(arity) {
+            for class in 0..NUM_FORM_CLASSES as u8 {
+                let result = eval_basis_expr_class_filter(basis.spec().operator, pos, class);
+                if result == ABSTRACT_UNDEF {
+                    *mask |= 1u8 << class;
+                }
+            }
+        }
+        Self {
+            arity,
+            reject_masks,
+        }
+    }
+
+    fn is_undef_as_child_at(&self, pos: u8, form_class: u8) -> bool {
+        let pos = pos as usize;
+        let class = form_class as usize;
+        pos < self.arity
+            && class < NUM_FORM_CLASSES
+            && (self.reject_masks[pos] & (1u8 << class)) != 0
+    }
+
+    fn filter_positions(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..self.arity)
+            .filter(move |&pos| self.reject_masks[pos] != 0)
+            .map(|pos| pos as u8)
+    }
+
+    fn undef_count_in_histogram(&self, pos: u8, histogram: &[u64; NUM_FORM_CLASSES]) -> u64 {
+        let pos = pos as usize;
+        if pos >= self.arity {
+            return 0;
+        }
+        let mask = self.reject_masks[pos];
+        (0..NUM_FORM_CLASSES)
+            .filter(|&class| (mask & (1u8 << class)) != 0)
+            .map(|class| histogram[class])
+            .sum()
     }
 }
 
-pub(crate) fn classify_eml_seed_leaf(leaf: u8) -> u8 {
-    classify_seed_leaf(WitnessSyntax::Eml, leaf)
+const ABSTRACT_UNDEF_BIT: u16 = 1u16 << NUM_FORM_CLASSES;
+const ABSTRACT_UNDEF: u16 = ABSTRACT_UNDEF_BIT;
+const ABSTRACT_ALL_VALID: u16 = (1u16 << NUM_FORM_CLASSES) - 1;
+
+fn class_bit(class: u8) -> u16 {
+    1u16 << class
+}
+
+fn rat_class(value: i8) -> u16 {
+    match value.cmp(&0) {
+        std::cmp::Ordering::Less => class_bit(FORM_CLASS_NEG_RAT),
+        std::cmp::Ordering::Equal => class_bit(FORM_CLASS_ZERO),
+        std::cmp::Ordering::Greater => class_bit(FORM_CLASS_POS_RAT),
+    }
+}
+
+fn eval_basis_expr_class_filter(expr: &BasisExpr, target_pos: usize, target_class: u8) -> u16 {
+    match *expr {
+        BasisExpr::Arg(idx) => {
+            if idx as usize == target_pos {
+                class_bit(target_class)
+            } else {
+                ABSTRACT_ALL_VALID
+            }
+        }
+        BasisExpr::Rat(value) => rat_class(value),
+        BasisExpr::NegInf => class_bit(FORM_CLASS_NEGINF),
+        BasisExpr::PosInf => class_bit(FORM_CLASS_POSINF),
+        BasisExpr::Undef => ABSTRACT_UNDEF,
+        BasisExpr::Exp(child) => map_unary_filter(
+            eval_basis_expr_class_filter(child, target_pos, target_class),
+            unary_exp_class,
+        ),
+        BasisExpr::Ln(child) => map_unary_filter(
+            eval_basis_expr_class_filter(child, target_pos, target_class),
+            unary_ln_class,
+        ),
+        BasisExpr::Recip(child) => map_unary_filter(
+            eval_basis_expr_class_filter(child, target_pos, target_class),
+            unary_recip_class,
+        ),
+        BasisExpr::Add(left, right) | BasisExpr::Sub(left, right) | BasisExpr::Mul(left, right) => {
+            map_binary_filter(
+                eval_basis_expr_class_filter(left, target_pos, target_class),
+                eval_basis_expr_class_filter(right, target_pos, target_class),
+            )
+        }
+    }
+}
+
+fn map_unary_filter(input: u16, f: fn(u8) -> u16) -> u16 {
+    let mut out = 0u16;
+    if (input & ABSTRACT_UNDEF_BIT) != 0 {
+        out |= ABSTRACT_UNDEF_BIT;
+    }
+    for class in 0..NUM_FORM_CLASSES as u8 {
+        if (input & class_bit(class)) != 0 {
+            out |= f(class);
+        }
+    }
+    out
+}
+
+fn unary_exp_class(class: u8) -> u16 {
+    match class {
+        FORM_CLASS_NEGINF => class_bit(FORM_CLASS_ZERO),
+        FORM_CLASS_POSINF => class_bit(FORM_CLASS_POSINF),
+        FORM_CLASS_ZERO => class_bit(FORM_CLASS_POS_RAT),
+        _ => class_bit(FORM_CLASS_COMPOUND),
+    }
+}
+
+fn unary_ln_class(class: u8) -> u16 {
+    match class {
+        FORM_CLASS_NEGINF | FORM_CLASS_NEG_RAT => ABSTRACT_UNDEF,
+        FORM_CLASS_ZERO => class_bit(FORM_CLASS_NEGINF),
+        FORM_CLASS_POSINF => class_bit(FORM_CLASS_POSINF),
+        _ => class_bit(FORM_CLASS_COMPOUND),
+    }
+}
+
+fn unary_recip_class(class: u8) -> u16 {
+    match class {
+        FORM_CLASS_ZERO => ABSTRACT_UNDEF,
+        FORM_CLASS_NEGINF | FORM_CLASS_POSINF => class_bit(FORM_CLASS_ZERO),
+        FORM_CLASS_POS_RAT => class_bit(FORM_CLASS_POS_RAT),
+        FORM_CLASS_NEG_RAT => class_bit(FORM_CLASS_NEG_RAT),
+        _ => class_bit(FORM_CLASS_COMPOUND),
+    }
+}
+
+fn map_binary_filter(left: u16, right: u16) -> u16 {
+    let mut out = 0u16;
+    for left_class in abstract_outcomes(left) {
+        for right_class in abstract_outcomes(right) {
+            out |= binary_outcome_filter(left_class, right_class);
+        }
+    }
+    out
+}
+
+fn abstract_outcomes(mask: u16) -> impl Iterator<Item = Option<u8>> {
+    let undef = ((mask & ABSTRACT_UNDEF_BIT) != 0).then_some(None);
+    let classes = (0..NUM_FORM_CLASSES as u8)
+        .filter(move |&class| (mask & class_bit(class)) != 0)
+        .map(Some);
+    undef.into_iter().chain(classes)
+}
+
+fn binary_outcome_filter(left: Option<u8>, right: Option<u8>) -> u16 {
+    let (Some(left), Some(right)) = (left, right) else {
+        return ABSTRACT_UNDEF;
+    };
+    let left_zero = left == FORM_CLASS_ZERO;
+    let right_zero = right == FORM_CLASS_ZERO;
+    let left_inf = matches!(left, FORM_CLASS_NEGINF | FORM_CLASS_POSINF);
+    let right_inf = matches!(right, FORM_CLASS_NEGINF | FORM_CLASS_POSINF);
+    if (left_zero && right_inf) || (right_zero && left_inf) {
+        return ABSTRACT_UNDEF | ABSTRACT_ALL_VALID;
+    }
+    ABSTRACT_ALL_VALID
+}
+
+pub(crate) fn classify_seed_leaf(syntax: WitnessSyntax, leaf: u8) -> u8 {
+    match syntax.decode_leaf(leaf) {
+        Some(WitnessLeaf::NegInf) => FORM_CLASS_NEGINF,
+        Some(WitnessLeaf::Zero) => FORM_CLASS_ZERO,
+        Some(WitnessLeaf::One) => FORM_CLASS_POS_RAT,
+        Some(WitnessLeaf::PosInf) => FORM_CLASS_POSINF,
+        Some(WitnessLeaf::Var(_)) | None => FORM_CLASS_COMPOUND,
+    }
 }
 
 fn classify_seed_leaves(seed_leaves: &[(u8, u128)], syntax: WitnessSyntax) -> Vec<(u8, u128, u8)> {
@@ -1575,20 +1541,22 @@ fn classify_seed_leaves(seed_leaves: &[(u8, u128)], syntax: WitnessSyntax) -> Ve
 }
 
 struct JoinDecompSrc<'a> {
-    witnesses: [&'a [u8]; MAX_FRONTIER_ARITY],
-    strides: [usize; MAX_FRONTIER_ARITY],
-    counts: [u64; MAX_FRONTIER_ARITY],
-    arity: usize,
+    witnesses: Vec<&'a [u8]>,
+    strides: Vec<usize>,
+    counts: Vec<u64>,
 }
 
 impl<'a> JoinDecompSrc<'a> {
     fn empty(arity: usize) -> Self {
         Self {
-            witnesses: [&[][..], &[][..], &[][..]],
-            strides: [0; MAX_FRONTIER_ARITY],
-            counts: [0; MAX_FRONTIER_ARITY],
-            arity,
+            witnesses: vec![&[][..]; arity],
+            strides: vec![0; arity],
+            counts: vec![0; arity],
         }
+    }
+
+    fn arity(&self) -> usize {
+        self.counts.len()
     }
 
     fn row(&self, pos: usize, index: usize) -> &'a [u8] {
@@ -1598,14 +1566,14 @@ impl<'a> JoinDecompSrc<'a> {
     }
 
     fn witness_len(&self) -> usize {
-        self.strides[..self.arity].iter().sum::<usize>() + 1
+        self.strides.iter().sum::<usize>() + 1
     }
 }
 
 fn build_join_witness(src: &JoinDecompSrc<'_>, join_idx: JoinIndex, op_byte: u8) -> Vec<u8> {
-    let indices = split_join_index_fixed(join_idx, &src.counts, src.arity);
+    let indices = split_join_index(join_idx, &src.counts);
     let mut out = Vec::with_capacity(src.witness_len());
-    for (pos, &idx) in indices.iter().enumerate().take(src.arity) {
+    for (pos, &idx) in indices.iter().enumerate().take(src.arity()) {
         out.extend_from_slice(src.row(pos, idx));
     }
     out.push(op_byte);
@@ -1618,9 +1586,9 @@ unsafe fn write_join_witness(
     op_byte: u8,
     dst: *mut u8,
 ) {
-    let indices = split_join_index_fixed(join_idx, &src.counts, src.arity);
+    let indices = split_join_index(join_idx, &src.counts);
     let mut offset = 0usize;
-    for (pos, &idx) in indices.iter().enumerate().take(src.arity) {
+    for (pos, &idx) in indices.iter().enumerate().take(src.arity()) {
         let w = src.row(pos, idx);
         // SAFETY: caller provides a disjoint row with exactly
         // `src.witness_len()` bytes. This loop writes each child
@@ -1633,25 +1601,6 @@ unsafe fn write_join_witness(
     unsafe {
         dst.add(offset).write(op_byte);
     }
-}
-
-/// Drive the frontier DP up to `max_k` with a fresh workspace.
-/// For single-shot callers this is all you need.
-pub fn run_frontier_search(
-    seed_leaves: &[(u8, u128)],
-    target_fingerprint: Option<u128>,
-    max_k: u32,
-) -> Result<FrontierSearchResult, String> {
-    run_frontier_search_for_basis(KernelBasis::Eml, seed_leaves, target_fingerprint, max_k)
-}
-
-/// Drive TT's ternary frontier DP up to `max_k` with a fresh workspace.
-pub fn run_frontier_search_tt(
-    seed_leaves: &[(u8, u128)],
-    target_fingerprint: Option<u128>,
-    max_k: u32,
-) -> Result<FrontierSearchResult, String> {
-    run_frontier_search_for_basis(KernelBasis::Tt, seed_leaves, target_fingerprint, max_k)
 }
 
 pub fn run_frontier_search_for_basis(
@@ -1682,37 +1631,6 @@ pub fn run_frontier_search_for_basis(
 /// re-alloc. Callers running many searches (e.g., a sweep over
 /// different targets or `max_k` values) should construct a single
 /// `FrontierWorkspace::default()` and thread it through.
-pub fn run_frontier_search_with(
-    seed_leaves: &[(u8, u128)],
-    target_fingerprint: Option<u128>,
-    max_k: u32,
-    workspace: &mut FrontierWorkspace,
-) -> Result<FrontierSearchResult, String> {
-    run_frontier_search_for_basis_with(
-        KernelBasis::Eml,
-        seed_leaves,
-        target_fingerprint,
-        max_k,
-        workspace,
-    )
-}
-
-/// Drive TT's ternary frontier DP up to `max_k`, reusing a workspace.
-pub fn run_frontier_search_tt_with(
-    seed_leaves: &[(u8, u128)],
-    target_fingerprint: Option<u128>,
-    max_k: u32,
-    workspace: &mut FrontierWorkspace,
-) -> Result<FrontierSearchResult, String> {
-    run_frontier_search_for_basis_with(
-        KernelBasis::Tt,
-        seed_leaves,
-        target_fingerprint,
-        max_k,
-        workspace,
-    )
-}
-
 pub fn run_frontier_search_for_basis_with(
     basis: KernelBasis,
     seed_leaves: &[(u8, u128)],
@@ -1721,61 +1639,16 @@ pub fn run_frontier_search_for_basis_with(
     workspace: &mut FrontierWorkspace,
 ) -> Result<FrontierSearchResult, String> {
     let spec = FrontierBasisSpec::for_basis(basis)?;
-    if basis == KernelBasis::Eml {
-        return run_frontier_search_basis_with::<EmlFrontierHooks>(
-            spec,
-            seed_leaves,
-            target_fingerprint,
-            max_k,
-            workspace,
-        );
-    }
-    if basis == KernelBasis::Tt {
-        return run_frontier_search_basis_with::<TtFrontierHooks>(
-            spec,
-            seed_leaves,
-            target_fingerprint,
-            max_k,
-            workspace,
-        );
-    }
-    match basis.arity() {
-        2 => run_frontier_search_basis_with::<NoFilterFrontierHooks<2>>(
-            spec,
-            seed_leaves,
-            target_fingerprint,
-            max_k,
-            workspace,
-        ),
-        3 => run_frontier_search_basis_with::<NoFilterFrontierHooks<3>>(
-            spec,
-            seed_leaves,
-            target_fingerprint,
-            max_k,
-            workspace,
-        ),
-        other => Err(format!(
-            "frontier host driver currently supports generated arity 2 or 3 kernels, got arity {other} for base '{}'",
-            basis.as_str()
-        )),
-    }
+    run_frontier_search_basis_with(spec, seed_leaves, target_fingerprint, max_k, workspace)
 }
 
-fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
+fn run_frontier_search_basis_with(
     spec: FrontierBasisSpec,
     seed_leaves: &[(u8, u128)],
     target_fingerprint: Option<u128>,
     max_k: u32,
     workspace: &mut FrontierWorkspace,
 ) -> Result<FrontierSearchResult, String> {
-    if spec.arity != H::ARITY as usize {
-        return Err(format!(
-            "frontier spec/hook arity drift for {}: spec={} hooks={}",
-            spec.name,
-            spec.arity,
-            H::ARITY
-        ));
-    }
     let step = spec.arity as u32;
     let first_join_k = step + 1;
     if max_k < first_join_k || (max_k - 1) % step != 0 {
@@ -1863,7 +1736,13 @@ fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
         let collect_form_class = filter_enabled || collect_form_classes_requested;
         let packed_by_pos: Vec<PackedFilteredLevels> = (0..spec.arity)
             .map(|pos| {
-                packed_filtered_levels_at_pos::<H>(&index, &decomps, pos as u8, filter_enabled)
+                packed_filtered_levels_at_pos(
+                    &index,
+                    &decomps,
+                    &spec.filter,
+                    pos as u8,
+                    filter_enabled,
+                )
             })
             .collect();
 
@@ -1911,9 +1790,9 @@ fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
                 )
             })?;
 
-            let mut witnesses = [&[][..], &[][..], &[][..]];
-            let mut strides = [0usize; MAX_FRONTIER_ARITY];
-            let mut counts = [1u64; MAX_FRONTIER_ARITY];
+            let mut witnesses = vec![&[][..]; spec.arity];
+            let mut strides = vec![0usize; spec.arity];
+            let mut counts = vec![1u64; spec.arity];
             let mut original_pairs = 1u64;
             let mut filtered_pairs = 1u64;
             let mut missing_or_empty = false;
@@ -1961,7 +1840,6 @@ fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
                 witnesses,
                 strides,
                 counts,
-                arity: spec.arity,
             });
             let pairs = filtered_pairs;
             ensure_packable_candidate_meta(d_idx_u16, pairs)?;
@@ -1971,36 +1849,15 @@ fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
             // right stride for the kernel's contiguous reads.
             let kernel_start = std::time::Instant::now();
             let src = sources.last().expect("source just pushed");
-            let (fp_lo, fp_hi, valid, form_class, overflow) = match spec.arity {
-                2 => launch_frontier_join(
-                    &ctx,
-                    &func,
-                    outputs,
-                    src.witnesses[0],
-                    src.strides[0] as u32,
-                    src.counts[0],
-                    src.witnesses[1],
-                    src.strides[1] as u32,
-                    src.counts[1],
-                    collect_form_class,
-                )?,
-                3 => launch_frontier_join_ternary(
-                    &ctx,
-                    &func,
-                    outputs,
-                    src.witnesses[0],
-                    src.strides[0] as u32,
-                    src.counts[0],
-                    src.witnesses[1],
-                    src.strides[1] as u32,
-                    src.counts[1],
-                    src.witnesses[2],
-                    src.strides[2] as u32,
-                    src.counts[2],
-                    collect_form_class,
-                )?,
-                _ => unreachable!("validated frontier arity"),
-            };
+            let (fp_lo, fp_hi, valid, form_class, overflow) = launch_frontier_join(
+                &ctx,
+                &func,
+                outputs,
+                &src.witnesses,
+                &src.strides,
+                &src.counts,
+                collect_form_class,
+            )?;
             kernel_ms += kernel_start.elapsed().as_millis() as u64;
             layer_overflow += overflow as u64;
 
@@ -2287,151 +2144,20 @@ fn run_frontier_search_basis_with<H: BasisFrontierHooks>(
 // Implementation 3: child-position Undef annotation
 // ============================================================
 //
-// Per-basis hook declaring which (position, form_class) pairs are
-// guaranteed to produce Undef under the basis combine function. The
-// frontier driver consults this at each join decomposition to
+// Generated per-basis filter declaring which (position, form_class)
+// pairs are guaranteed to produce Undef under the basis combine
+// function. The frontier driver consults this at each join decomposition to
 // skip child witnesses that would trivially produce Undef, saving both
 // kernel-launch cycles and downstream dedup work.
 //
-// For EML: combine(x, y) = exp(x) - ln(y). `ln(y)` is Undef when y is
-// NegInf, Zero, or a negative rational; `exp(x)` is Undef only when
-// x is Undef (which never appears in R_k by construction, since the
-// frontier already filters Undef results during layer build).
+// The filter is derived from `BasisExpr`, not from hand-maintained
+// EML/TT hook implementations. It is deliberately conservative:
+// uncertain class combinations stay in the join stream.
 //
 // Gating: this module is a no-op until Implementation 0's histogram
 // shows enough Undef-producing roots to justify the filter (threshold
 // ≥3% at K=15). Running with the filter disabled is always correct
 // — it just skips the optimization.
-
-/// Per-basis predicate: does placing a form with the given root class
-/// at child position `pos` of the basis combine function guarantee the
-/// combine's output is Undef?
-pub trait BasisFrontierHooks {
-    /// Combine-function arity. 2 for EML; 3 for TT; N for an N-ary
-    /// basis. Used to bound `pos`.
-    const ARITY: u8;
-
-    /// Returns true iff `classify_form(form) == form_class` and using
-    /// that form as the `pos`-th child of the combine guarantees Undef.
-    fn is_undef_as_child_at(pos: u8, form_class: u8) -> bool;
-
-    /// Positions where pre-filtering actually saves work. A position
-    /// where `is_undef_as_child_at` always returns false (i.e., no
-    /// valid form-class trips the combine to Undef) is not worth
-    /// iterating over host-side. EML returns `&[1]` (only the right
-    /// child matters — `exp(x)` is non-Undef for every valid form).
-    fn filter_positions() -> &'static [u8];
-
-    /// Sum of a histogram's counts over the classes that `is_undef_as_child_at`
-    /// rejects at `pos`. Zero means the filter would reject nothing; the
-    /// caller can skip mask construction entirely. Default: iterate every
-    /// class byte via `is_undef_as_child_at`. Impls can override for a
-    /// constant-time variant if their filter set is small.
-    fn undef_count_in_histogram(pos: u8, histogram: &[u64; NUM_FORM_CLASSES]) -> u64 {
-        (0..NUM_FORM_CLASSES as u8)
-            .filter(|&c| Self::is_undef_as_child_at(pos, c))
-            .map(|c| histogram[c as usize])
-            .sum()
-    }
-}
-
-pub struct NoFilterFrontierHooks<const ARITY_VALUE: u8>;
-
-impl<const ARITY_VALUE: u8> BasisFrontierHooks for NoFilterFrontierHooks<ARITY_VALUE> {
-    const ARITY: u8 = ARITY_VALUE;
-
-    fn is_undef_as_child_at(_pos: u8, _form_class: u8) -> bool {
-        false
-    }
-
-    fn filter_positions() -> &'static [u8] {
-        &[]
-    }
-}
-
-/// EML's frontier hook. `eml(x, y) = exp(x) - ln(y)`:
-///   pos 0 (x): `exp(x)` is Undef only on Undef inputs, which never
-///              appear as retained forms in `R_k` by construction.
-///              No form class filters out.
-///   pos 1 (y): `ln(y)` is Undef only on NegInf and on strictly
-///              negative rationals. `ln(Zero)` → NegInf (NOT Undef)
-///              per rule `ln_zero`; the outer Sub then rewrites
-///              `Sub(Exp(x), NegInf)` → PosInf via `sub_x_neginf`,
-///              which is a valid non-Undef form. Including Zero in
-///              the rejected set was a bug — it dropped the
-///              PosInf-rooted forms reached via eml(_, Zero). The
-///              filter-invariance test at `tests/frontier_filter_invariance.rs`
-///              is specifically designed to catch this class of
-///              regression.
-///
-/// The filter is a pure function of the pre-computed form_class byte —
-/// no additional pool walks at filter time.
-pub struct EmlFrontierHooks;
-
-impl BasisFrontierHooks for EmlFrontierHooks {
-    const ARITY: u8 = 2;
-
-    fn is_undef_as_child_at(pos: u8, form_class: u8) -> bool {
-        if pos != 1 {
-            return false;
-        }
-        // Only NegInf and strictly-negative Rat trip Ln to Undef.
-        // Zero maps to NegInf (propagates to PosInf outer), so it's
-        // NOT in this set — see doc comment above.
-        matches!(form_class, FORM_CLASS_NEGINF | FORM_CLASS_NEG_RAT)
-    }
-
-    fn filter_positions() -> &'static [u8] {
-        &[1]
-    }
-
-    /// Constant-time specialization: for EML, pos=1 rejects exactly
-    /// two classes (NegInf, NegRat). The default impl would iterate
-    /// every class and branch; this direct sum is O(1).
-    fn undef_count_in_histogram(pos: u8, histogram: &[u64; NUM_FORM_CLASSES]) -> u64 {
-        if pos != 1 {
-            return 0;
-        }
-        histogram[FORM_CLASS_NEGINF as usize] + histogram[FORM_CLASS_NEG_RAT as usize]
-    }
-}
-
-/// TT's frontier hook for
-/// `T(x,y,z) = exp(x) * ln(z) * recip(ln(x)) * recip(exp(y))`.
-///
-/// Minimal class-level safe filters:
-///   pos 0 (`x`): reject NegInf and negative rationals because `ln(x)`
-///                is Undef. Do not reject Zero: `ln(0) -> NegInf`,
-///                then `recip(NegInf)` is valid.
-///   pos 1 (`y`): reject NegInf because `exp(NegInf)` is Undef.
-///   pos 2 (`z`): reject NegInf and negative rationals because `ln(z)`
-///                is Undef. Do not reject Zero: `ln(0) -> NegInf` is
-///                a valid non-Undef factor.
-pub struct TtFrontierHooks;
-
-impl BasisFrontierHooks for TtFrontierHooks {
-    const ARITY: u8 = 3;
-
-    fn is_undef_as_child_at(pos: u8, form_class: u8) -> bool {
-        match pos {
-            0 | 2 => matches!(form_class, FORM_CLASS_NEGINF | FORM_CLASS_NEG_RAT),
-            1 => form_class == FORM_CLASS_NEGINF,
-            _ => false,
-        }
-    }
-
-    fn filter_positions() -> &'static [u8] {
-        &[0, 1, 2]
-    }
-
-    fn undef_count_in_histogram(pos: u8, histogram: &[u64; NUM_FORM_CLASSES]) -> u64 {
-        match pos {
-            0 | 2 => histogram[FORM_CLASS_NEGINF as usize] + histogram[FORM_CLASS_NEG_RAT as usize],
-            1 => histogram[FORM_CLASS_NEGINF as usize],
-            _ => 0,
-        }
-    }
-}
 
 /// Apply a basis's filter to a `FrontierLevel`, producing a Boolean
 /// keep-mask parallel to the level's forms. `keep[i]` is true iff form
@@ -2441,11 +2167,16 @@ impl BasisFrontierHooks for TtFrontierHooks {
 /// [`pack_filtered_level_fused`], which fuses mask construction with
 /// arena packing and avoids the intermediate 1-bit-per-form `Vec<bool>`
 /// (at K=19 that vector would be ~1 GB).
-pub fn compute_filter_mask<H: BasisFrontierHooks>(level: &FrontierLevel, pos: u8) -> Vec<bool> {
+#[cfg(test)]
+pub(crate) fn compute_filter_mask(
+    filter: &FrontierFilterSpec,
+    level: &FrontierLevel,
+    pos: u8,
+) -> Vec<bool> {
     level
         .form_classes
         .iter()
-        .map(|&c| !H::is_undef_as_child_at(pos, c))
+        .map(|&c| !filter.is_undef_as_child_at(pos, c))
         .collect()
 }
 
@@ -2475,11 +2206,12 @@ pub fn pack_filtered_level(level: &FrontierLevel, keep: &[bool]) -> (Vec<u8>, Ve
 ///
 /// The caller short-circuits the call entirely when the layer's
 /// histogram reports zero Undef-producing forms at `pos` via
-/// [`BasisFrontierHooks::undef_count_in_histogram`]; this function
+/// [`FrontierFilterSpec::undef_count_in_histogram`]; this function
 /// still runs safely in that case (num_skipped == 0, packed is a
 /// byte-for-byte copy of `level.arena`) but the skip saves ~one pass
 /// over `form_classes` at K=19's 10⁹ entries.
-pub fn pack_filtered_level_fused<H: BasisFrontierHooks>(
+pub(crate) fn pack_filtered_level_fused(
+    filter: &FrontierFilterSpec,
     level: &FrontierLevel,
     pos: u8,
 ) -> (Vec<u8>, u64, u64) {
@@ -2492,7 +2224,7 @@ pub fn pack_filtered_level_fused<H: BasisFrontierHooks>(
     let mut num_kept: u64 = 0;
     let mut num_skipped: u64 = 0;
     for (i, &c) in classes.iter().enumerate() {
-        if H::is_undef_as_child_at(pos, c) {
+        if filter.is_undef_as_child_at(pos, c) {
             num_skipped += 1;
             continue;
         }
@@ -2514,33 +2246,40 @@ pub fn pack_filtered_level_fused<H: BasisFrontierHooks>(
 
 /// Return a packed child arena when the basis filter is enabled and
 /// the layer actually contains forms rejected at `pos`.
-pub fn maybe_pack_filtered_level<H: BasisFrontierHooks>(
+pub(crate) fn maybe_pack_filtered_level(
+    filter: &FrontierFilterSpec,
     level: &FrontierLevel,
     pos: u8,
     filter_enabled: bool,
 ) -> Option<(Vec<u8>, u64, u64)> {
-    if !filter_enabled || level.form_classes.is_empty() || !H::filter_positions().contains(&pos) {
+    if !filter_enabled
+        || level.form_classes.is_empty()
+        || !filter
+            .filter_positions()
+            .any(|filter_pos| filter_pos == pos)
+    {
         return None;
     }
     let hist = level.form_class_histogram();
-    if H::undef_count_in_histogram(pos, &hist) == 0 {
+    if filter.undef_count_in_histogram(pos, &hist) == 0 {
         return None;
     }
-    Some(pack_filtered_level_fused::<H>(level, pos))
+    Some(pack_filtered_level_fused(filter, level, pos))
 }
 
 /// Pre-pack every unique child layer referenced at `pos` by `decomps`
 /// when the basis filter is enabled and useful. Missing map entries
 /// mean the caller should use the original level arena.
-pub(crate) fn packed_filtered_levels_at_pos<H: BasisFrontierHooks>(
+pub(crate) fn packed_filtered_levels_at_pos(
     index: &FrontierIndex,
     decomps: &[JoinDecomposition],
+    filter: &FrontierFilterSpec,
     pos: u8,
     filter_enabled: bool,
 ) -> PackedFilteredLevels {
     let mut out = PackedFilteredLevels::new();
     let pos_usize = pos as usize;
-    if pos_usize >= H::ARITY as usize {
+    if pos_usize >= filter.arity {
         return out;
     }
     for decomp in decomps {
@@ -2557,7 +2296,7 @@ pub(crate) fn packed_filtered_levels_at_pos<H: BasisFrontierHooks>(
             continue;
         }
         if let Some((packed, num_kept, _skip)) =
-            maybe_pack_filtered_level::<H>(level, pos, filter_enabled)
+            maybe_pack_filtered_level(filter, level, pos, filter_enabled)
         {
             out.insert(child_k, (packed, num_kept));
         }
@@ -2565,83 +2304,60 @@ pub(crate) fn packed_filtered_levels_at_pos<H: BasisFrontierHooks>(
     out
 }
 
-/// Binary convenience wrapper over [`packed_filtered_levels_at_pos`].
-#[allow(dead_code)]
-pub(crate) fn packed_filtered_right_levels<H: BasisFrontierHooks>(
-    index: &FrontierIndex,
-    decomps: &[Decomposition],
-    pos: u8,
-    filter_enabled: bool,
-) -> PackedFilteredLevels {
-    let generic: Vec<JoinDecomposition> = decomps
-        .iter()
-        .map(|&(a, b)| JoinDecomposition::binary(a, b))
-        .collect();
-    packed_filtered_levels_at_pos::<H>(index, &generic, pos, filter_enabled)
-}
-
 #[cfg(test)]
 mod hook_tests {
     use super::*;
 
     #[test]
-    fn eml_hook_rejects_negative_right() {
+    fn eml_filter_rejects_negative_right() {
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Eml);
         // Rejects NegInf and negative rationals (ln gives Undef).
-        assert!(EmlFrontierHooks::is_undef_as_child_at(1, FORM_CLASS_NEGINF));
-        assert!(EmlFrontierHooks::is_undef_as_child_at(
-            1,
-            FORM_CLASS_NEG_RAT
-        ));
+        assert!(filter.is_undef_as_child_at(1, FORM_CLASS_NEGINF));
+        assert!(filter.is_undef_as_child_at(1, FORM_CLASS_NEG_RAT));
         // NOT Zero: ln(Zero) → NegInf, Sub(Exp(x), NegInf) → PosInf.
         // Including Zero would drop valid PosInf-rooted forms.
-        assert!(!EmlFrontierHooks::is_undef_as_child_at(1, FORM_CLASS_ZERO));
-        assert!(!EmlFrontierHooks::is_undef_as_child_at(
-            1,
-            FORM_CLASS_POS_RAT
-        ));
-        assert!(!EmlFrontierHooks::is_undef_as_child_at(
-            1,
-            FORM_CLASS_POSINF
-        ));
-        assert!(!EmlFrontierHooks::is_undef_as_child_at(
-            1,
-            FORM_CLASS_COMPOUND
-        ));
+        assert!(!filter.is_undef_as_child_at(1, FORM_CLASS_ZERO));
+        assert!(!filter.is_undef_as_child_at(1, FORM_CLASS_POS_RAT));
+        assert!(!filter.is_undef_as_child_at(1, FORM_CLASS_POSINF));
+        assert!(!filter.is_undef_as_child_at(1, FORM_CLASS_COMPOUND));
     }
 
     #[test]
-    fn eml_hook_never_rejects_left() {
+    fn eml_filter_never_rejects_left() {
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Eml);
         for c in 0..NUM_FORM_CLASSES as u8 {
-            assert!(!EmlFrontierHooks::is_undef_as_child_at(0, c));
+            assert!(!filter.is_undef_as_child_at(0, c));
         }
     }
 
     #[test]
     fn eml_filter_positions_is_right_only() {
-        assert_eq!(EmlFrontierHooks::filter_positions(), &[1]);
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Eml);
+        assert_eq!(filter.filter_positions().collect::<Vec<_>>(), vec![1]);
     }
 
     #[test]
     fn eml_histogram_short_circuit() {
         // If the histogram shows zero NegInf/NegRat (Zero does NOT
-        // filter — see doc comment on EmlFrontierHooks), the hook's
+        // filter), the generated filter's
         // undef_count_in_histogram returns 0 and the main pipeline
         // skips mask construction.
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Eml);
         let empty_hist: [u64; NUM_FORM_CLASSES] = [100, 50, 10, 0, 0, 0];
         assert_eq!(
-            EmlFrontierHooks::undef_count_in_histogram(1, &empty_hist),
+            filter.undef_count_in_histogram(1, &empty_hist),
             0,
             "Zero-bucket count should not trigger the filter"
         );
         // With NegInf + NegRat, the count matches (Zero's 5 is NOT added).
         let hist: [u64; NUM_FORM_CLASSES] = [100, 50, 5, 7, 3, 0];
         assert_eq!(
-            EmlFrontierHooks::undef_count_in_histogram(1, &hist),
+            filter.undef_count_in_histogram(1, &hist),
             7 + 3,
             "Only NegInf + NegRat buckets contribute"
         );
         // At pos 0, always zero — EML's left child never filters.
-        assert_eq!(EmlFrontierHooks::undef_count_in_histogram(0, &hist), 0);
+        assert_eq!(filter.undef_count_in_histogram(0, &hist), 0);
     }
 
     #[test]
@@ -2659,10 +2375,10 @@ mod hook_tests {
                 FORM_CLASS_COMPOUND, // keep
             ],
         };
-        let mask = compute_filter_mask::<EmlFrontierHooks>(&level, 1);
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Eml);
+        let mask = compute_filter_mask(&filter, &level, 1);
         let (sep_packed, sep_kept_idx) = pack_filtered_level(&level, &mask);
-        let (fused_packed, fused_kept, fused_skip) =
-            pack_filtered_level_fused::<EmlFrontierHooks>(&level, 1);
+        let (fused_packed, fused_kept, fused_skip) = pack_filtered_level_fused(&filter, &level, 1);
         assert_eq!(sep_packed, fused_packed);
         assert_eq!(sep_kept_idx.len() as u64, fused_kept);
         assert_eq!((level.num_forms() - sep_kept_idx.len()) as u64, fused_skip);
@@ -2692,80 +2408,109 @@ mod hook_tests {
     }
 
     #[test]
-    fn tt_binary_seeds_use_tt_neginf_byte_and_disc() {
-        let seeds = default_binary_seeds_tt();
+    fn tt_default_seeds_use_generated_leaf_bytes_and_disc() {
+        let seeds = default_frontier_seeds_for_basis(KernelBasis::Tt, 2);
         let leaves: Vec<u8> = seeds.iter().map(|(leaf, _)| *leaf).collect();
-        assert_eq!(leaves, vec![LEAF_ONE, LEAF_VAR0, LEAF_VAR1, LEAF_TT_NEGINF]);
-        assert_eq!(seeds[0].1, rat_fingerprint_with_disc(6, 1));
+        assert_eq!(leaves, vec![LEAF_ONE, LEAF_VAR0, LEAF_VAR1, LEAF_NEGINF]);
+        assert_eq!(seeds[0].1, rat_fingerprint_with_disc(4, 1));
         assert_eq!(
-            classify_seed_leaf(WitnessSyntax::Tt, LEAF_TT_NEGINF),
+            classify_seed_leaf(WitnessSyntax::Tt, LEAF_NEGINF),
             FORM_CLASS_NEGINF
         );
         assert_eq!(
-            classify_seed_leaf(WitnessSyntax::Tt, LEAF_TT_VAR2),
+            classify_seed_leaf(WitnessSyntax::Tt, WitnessSyntax::Tt.var_to_leaf(2).unwrap()),
             FORM_CLASS_COMPOUND
         );
     }
 
     #[test]
     fn frontier_seeds_are_target_var_driven() {
-        let eml_unary = default_frontier_seeds_for_vars(1);
+        let eml_unary = default_frontier_seeds_for_basis(KernelBasis::Eml, 1);
         assert_eq!(
             eml_unary.iter().map(|(leaf, _)| *leaf).collect::<Vec<_>>(),
             vec![LEAF_ONE, LEAF_VAR0, LEAF_NEGINF]
         );
-        let tt_three_vars = default_frontier_seeds_tt_for_vars(3);
+        let tt_three_vars = default_frontier_seeds_for_basis(KernelBasis::Tt, 3);
         assert_eq!(
             tt_three_vars
                 .iter()
                 .map(|(leaf, _)| *leaf)
                 .collect::<Vec<_>>(),
-            vec![LEAF_ONE, LEAF_VAR0, LEAF_VAR1, LEAF_TT_VAR2, LEAF_TT_NEGINF]
+            vec![
+                LEAF_ONE,
+                LEAF_VAR0,
+                LEAF_VAR1,
+                WitnessSyntax::Tt.var_to_leaf(2).unwrap(),
+                LEAF_NEGINF
+            ]
         );
-        assert_eq!(tt_three_vars[0].1, rat_fingerprint_with_disc(6, 1));
-        assert_eq!(tt_three_vars[3].1, nullary_fingerprint(5));
+        assert_eq!(tt_three_vars[0].1, rat_fingerprint_with_disc(4, 1));
+        assert_eq!(tt_three_vars[3].1, rat_fingerprint_with_disc(3, 2));
     }
 
     #[test]
-    fn tt_target_fingerprint_uses_tt_discs_and_commutativity() {
-        let h_var0 = nullary_fingerprint(3);
-        let h_var1 = nullary_fingerprint(4);
+    fn full_frontier_seeds_use_general_constant_prefix() {
+        let seeds = frontier_seeds_for_policy(KernelBasis::Tt, 2, LeafPolicy::FullExtendedReal);
+        let leaves: Vec<u8> = seeds.iter().map(|(leaf, _)| *leaf).collect();
         assert_eq!(
-            tt_target_fingerprint("mul"),
-            Some(binary_fp_with_commutativity(12, h_var0, h_var1, true))
+            leaves,
+            vec![
+                LEAF_NEGINF,
+                LEAF_ZERO,
+                LEAF_ONE,
+                LEAF_POSINF,
+                LEAF_VAR0,
+                LEAF_VAR1
+            ]
+        );
+        assert_eq!(seeds[0].1, nullary_fingerprint(1));
+        assert_eq!(seeds[1].1, rat_fingerprint_with_disc(4, 0));
+        assert_eq!(seeds[2].1, rat_fingerprint_with_disc(4, 1));
+        assert_eq!(seeds[3].1, nullary_fingerprint(2));
+    }
+
+    #[test]
+    fn target_fingerprint_uses_selected_basis_discs_and_commutativity() {
+        let h_var0 = rat_fingerprint_with_disc(3, 0);
+        let h_var1 = rat_fingerprint_with_disc(3, 1);
+        let basis = KernelBasis::Tt;
+        assert_eq!(
+            target_fingerprint_for_basis(basis, "mul"),
+            Some(binary_fp_with_commutativity(10, h_var0, h_var1, true))
         );
         assert_eq!(
-            tt_target_fingerprint("sub"),
-            Some(binary_fp_with_commutativity(10, h_var0, h_var1, false))
+            target_fingerprint_for_basis(basis, "sub"),
+            Some(binary_fp_with_commutativity(8, h_var0, h_var1, false))
         );
         assert_ne!(
-            tt_target_fingerprint("sub"),
-            Some(binary_fp_with_commutativity(10, h_var1, h_var0, false)),
-            "TT Sub disc 10 must not be treated as commutative"
+            target_fingerprint_for_basis(basis, "sub"),
+            Some(binary_fp_with_commutativity(8, h_var1, h_var0, false)),
+            "TT Sub disc 8 must not be treated as commutative"
         );
     }
 
     #[test]
     fn eml_target_fingerprint_uses_kernel_expr_ops() {
-        let h_var0 = nullary_fingerprint(3);
-        let h_var1 = nullary_fingerprint(4);
+        let h_var0 = rat_fingerprint_with_disc(3, 0);
+        let h_var1 = rat_fingerprint_with_disc(3, 1);
+        let basis = KernelBasis::Eml;
         assert_eq!(
-            target_fingerprint("add"),
-            Some(binary_fp_with_commutativity(10, h_var0, h_var1, true))
+            target_fingerprint_for_basis(basis, "add"),
+            Some(binary_fp_with_commutativity(9, h_var0, h_var1, true))
         );
         assert_eq!(
-            target_fingerprint("div"),
+            target_fingerprint_for_basis(basis, "div"),
             Some(binary_fp_with_commutativity(
-                11,
+                10,
                 h_var0,
-                unary_fp(8, h_var1),
+                unary_fp(7, h_var1),
                 true
             ))
         );
         assert_ne!(
-            target_fingerprint("sub"),
-            Some(binary_fp_with_commutativity(9, h_var1, h_var0, false)),
-            "EML Sub disc 9 must not be treated as commutative"
+            target_fingerprint_for_basis(basis, "sub"),
+            Some(binary_fp_with_commutativity(8, h_var1, h_var0, false)),
+            "EML Sub disc 8 must not be treated as commutative"
         );
     }
 
@@ -2773,34 +2518,34 @@ mod hook_tests {
     fn frontier_target_fingerprints_cover_gpu_target_catalog() {
         for target in expr_dag::target_catalog::gpu_rewrite_targets() {
             assert!(
-                target_fingerprint(target.name()).is_some(),
+                target_fingerprint_for_basis(KernelBasis::Eml, target.name()).is_some(),
                 "EML frontier target fingerprint missing catalog target {}",
                 target.name()
             );
             assert!(
-                tt_target_fingerprint(target.name()).is_some(),
+                target_fingerprint_for_basis(KernelBasis::Tt, target.name()).is_some(),
                 "TT frontier target fingerprint missing catalog target {}",
                 target.name()
             );
         }
-        assert!(target_fingerprint("half").is_none());
-        assert!(target_fingerprint("sqrt").is_none());
-        assert!(tt_target_fingerprint("half").is_none());
-        assert!(tt_target_fingerprint("sqrt").is_none());
+        assert!(target_fingerprint_for_basis(KernelBasis::Eml, "half").is_none());
+        assert!(target_fingerprint_for_basis(KernelBasis::Eml, "sqrt").is_none());
+        assert!(target_fingerprint_for_basis(KernelBasis::Tt, "half").is_none());
+        assert!(target_fingerprint_for_basis(KernelBasis::Tt, "sqrt").is_none());
     }
 
     #[test]
     fn ternary_frontier_decompositions_are_ordered_valid_tt_sizes() {
         assert_eq!(
             frontier_decompositions_for_arity(4, 3).unwrap(),
-            vec![JoinDecomposition::ternary(1, 1, 1)]
+            vec![JoinDecomposition::from_array([1, 1, 1])]
         );
         assert_eq!(
             frontier_decompositions_for_arity(7, 3).unwrap(),
             vec![
-                JoinDecomposition::ternary(1, 1, 4),
-                JoinDecomposition::ternary(1, 4, 1),
-                JoinDecomposition::ternary(4, 1, 1),
+                JoinDecomposition::from_array([1, 1, 4]),
+                JoinDecomposition::from_array([1, 4, 1]),
+                JoinDecomposition::from_array([4, 1, 1]),
             ]
         );
         assert!(frontier_decompositions_for_arity(5, 3).unwrap().is_empty());
@@ -2808,26 +2553,24 @@ mod hook_tests {
 
     #[test]
     fn split_join_index_handles_ternary_row_major_order() {
-        let counts = [2, 3, 5];
-        assert_eq!(split_join_index_fixed(0, &counts, 3), [0, 0, 0]);
-        assert_eq!(split_join_index_fixed(4, &counts, 3), [0, 0, 4]);
-        assert_eq!(split_join_index_fixed(5, &counts, 3), [0, 1, 0]);
-        assert_eq!(split_join_index_fixed(29, &counts, 3), [1, 2, 4]);
+        let counts = [2u64, 3, 5];
+        assert_eq!(split_join_index(0, &counts), [0, 0, 0]);
+        assert_eq!(split_join_index(4, &counts), [0, 0, 4]);
+        assert_eq!(split_join_index(5, &counts), [0, 1, 0]);
+        assert_eq!(split_join_index(29, &counts), [1, 2, 4]);
     }
 
     #[test]
-    fn tt_hook_rejects_only_safe_class_position_pairs() {
-        assert!(TtFrontierHooks::is_undef_as_child_at(0, FORM_CLASS_NEGINF));
-        assert!(TtFrontierHooks::is_undef_as_child_at(0, FORM_CLASS_NEG_RAT));
-        assert!(!TtFrontierHooks::is_undef_as_child_at(0, FORM_CLASS_ZERO));
-        assert!(TtFrontierHooks::is_undef_as_child_at(1, FORM_CLASS_NEGINF));
-        assert!(!TtFrontierHooks::is_undef_as_child_at(
-            1,
-            FORM_CLASS_NEG_RAT
-        ));
-        assert!(TtFrontierHooks::is_undef_as_child_at(2, FORM_CLASS_NEGINF));
-        assert!(TtFrontierHooks::is_undef_as_child_at(2, FORM_CLASS_NEG_RAT));
-        assert_eq!(TtFrontierHooks::filter_positions(), &[0, 1, 2]);
+    fn tt_filter_rejects_only_safe_class_position_pairs() {
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Tt);
+        assert!(filter.is_undef_as_child_at(0, FORM_CLASS_NEGINF));
+        assert!(filter.is_undef_as_child_at(0, FORM_CLASS_NEG_RAT));
+        assert!(!filter.is_undef_as_child_at(0, FORM_CLASS_ZERO));
+        assert!(filter.is_undef_as_child_at(1, FORM_CLASS_NEGINF));
+        assert!(!filter.is_undef_as_child_at(1, FORM_CLASS_NEG_RAT));
+        assert!(filter.is_undef_as_child_at(2, FORM_CLASS_NEGINF));
+        assert!(filter.is_undef_as_child_at(2, FORM_CLASS_NEG_RAT));
+        assert_eq!(filter.filter_positions().collect::<Vec<_>>(), vec![0, 1, 2]);
     }
 
     #[test]
@@ -2844,7 +2587,8 @@ mod hook_tests {
                 FORM_CLASS_COMPOUND, // keep
             ],
         };
-        let keep = compute_filter_mask::<EmlFrontierHooks>(&level, 1);
+        let filter = FrontierFilterSpec::for_basis(KernelBasis::Eml);
+        let keep = compute_filter_mask(&filter, &level, 1);
         assert_eq!(keep, vec![true, false, true]);
         let (packed, kept_idx) = pack_filtered_level(&level, &keep);
         assert_eq!(packed, vec![10, 11, 12, 30, 31, 32]);
@@ -2857,7 +2601,7 @@ mod hook_tests {
 // ============================================================
 //
 // Guarded on the `scheme-a` feature. Everything below mirrors the
-// 128-bit `run_frontier_search_with` structurally but (a) uses a
+// 128-bit `run_frontier_search_for_basis_with` structurally but (a) uses a
 // single-channel u64 fingerprint throughout and (b) invokes the
 // Scheme A CPU recheck on every `all_fps` probe hit, retaining
 // genuine collisions as distinct forms rather than dropping them.
@@ -2874,7 +2618,7 @@ mod scheme_a_impl {
     use crate::scheme_a::recheck::{
         RecheckOutcome, WitnessLocator, WitnessLocatorEntry, recheck_collision,
     };
-    use crate::scheme_a::{SchemeAConfig, SchemeAFingerprint, default_binary_seeds_scheme_a};
+    use crate::scheme_a::{SchemeAConfig, SchemeAFingerprint};
 
     /// Frontier level specialised to Scheme A's 64-bit fingerprint
     /// space. Parallel to [`super::FrontierLevel`] modulo the fp
@@ -3090,12 +2834,6 @@ mod scheme_a_impl {
         pub total_kept_collisions: u64,
     }
 
-    /// Default seeds for a Scheme A binary EML run — Var0/Var1/One/NegInf
-    /// under the 64-bit fp space.
-    pub fn default_binary_seeds_sa() -> Vec<(u8, SchemeAFingerprint)> {
-        default_binary_seeds_scheme_a()
-    }
-
     /// Drive the frontier DP under Scheme A with a fresh workspace.
     /// For single-shot callers this is all you need.
     pub fn run_frontier_search_scheme_a(
@@ -3108,7 +2846,7 @@ mod scheme_a_impl {
     }
 
     /// Drive the frontier DP up to `max_k` under Scheme A, reusing the
-    /// given workspace. Mirrors [`run_frontier_search_with`] — see
+    /// given workspace. Mirrors [`run_frontier_search_for_basis_with`] — see
     /// that function's doc for the dedup-phase semantics; the only
     /// difference is the fingerprint width and the recheck step on
     /// probe-hits.
@@ -3771,30 +3509,31 @@ mod fp_tests {
     use super::*;
 
     /// Commutative discs must produce an order-invariant fingerprint;
-    /// non-commutative discs must not. If `binary_fp` stops sorting
+    /// non-commutative discs must not. If `binary_fp_with_commutativity`
+    /// stops honoring the commutativity flag
     /// (or starts sorting for Sub), every downstream pilot / frontier
     /// result becomes pool-layout-dependent — the kind of drift that's
     /// almost invisible until `|R_k|` inflates mysteriously.
     #[test]
     fn binary_fp_commutative_is_order_invariant() {
-        let a = nullary_fingerprint(3);
-        let b = nullary_fingerprint(4);
+        let a = rat_fingerprint_with_disc(3, 0);
+        let b = rat_fingerprint_with_disc(3, 1);
         assert_ne!(a, b);
 
-        // Add (disc 10) and Mul (disc 11) are commutative.
-        for disc in [10u8, 11u8] {
+        // Add (disc 9) and Mul (disc 10) are commutative.
+        for disc in [9u8, 10u8] {
             assert_eq!(
-                binary_fp(disc, a, b),
-                binary_fp(disc, b, a),
+                binary_fp_with_commutativity(disc, a, b, true),
+                binary_fp_with_commutativity(disc, b, a, true),
                 "disc {disc} (commutative) must be order-invariant"
             );
         }
 
-        // Sub (disc 9) is not commutative — swapping children MUST
+        // Sub (disc 8) is not commutative — swapping children MUST
         // change the fingerprint.
         assert_ne!(
-            binary_fp(9, a, b),
-            binary_fp(9, b, a),
+            binary_fp_with_commutativity(8, a, b, false),
+            binary_fp_with_commutativity(8, b, a, false),
             "Sub must not collapse asymmetric children"
         );
     }
@@ -3803,8 +3542,11 @@ mod fp_tests {
     /// and Mul at the same children — their disc still enters the hash.
     #[test]
     fn binary_fp_disc_distinguishes_commutative_ops() {
-        let a = nullary_fingerprint(3);
-        let b = nullary_fingerprint(4);
-        assert_ne!(binary_fp(10, a, b), binary_fp(11, a, b));
+        let a = rat_fingerprint_with_disc(3, 0);
+        let b = rat_fingerprint_with_disc(3, 1);
+        assert_ne!(
+            binary_fp_with_commutativity(9, a, b, true),
+            binary_fp_with_commutativity(10, a, b, true)
+        );
     }
 }

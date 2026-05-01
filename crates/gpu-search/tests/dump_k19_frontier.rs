@@ -14,8 +14,9 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
+use expr_dag::kernel_syntax::KernelBasis;
 use gpu_search::launch_frontier::{
-    FrontierWorkspace, default_binary_seeds, run_frontier_search_with,
+    FrontierWorkspace, default_frontier_seeds_for_basis, run_frontier_search_for_basis_with,
 };
 
 fn cuda_available() -> bool {
@@ -33,7 +34,8 @@ fn dump_k19() {
     let out_dir = std::path::PathBuf::from("/tmp/eml_k19_dump");
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    let seeds = default_binary_seeds();
+    let basis = KernelBasis::Eml;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
     let mut ws = FrontierWorkspace::default();
     ws.drop_after_last_use = true;
     ws.retained_levels.insert(19);
@@ -43,7 +45,8 @@ fn dump_k19() {
         out_dir.display(),
     );
     let start = std::time::Instant::now();
-    let outcome = run_frontier_search_with(&seeds, None, 19, &mut ws).expect("K=19 frontier build");
+    let outcome = run_frontier_search_for_basis_with(basis, &seeds, None, 19, &mut ws)
+        .expect("K=19 frontier build");
     let build_wall = start.elapsed();
 
     eprintln!("\n=============================================================");

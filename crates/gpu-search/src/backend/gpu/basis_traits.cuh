@@ -62,7 +62,7 @@ template <class Tag, uint8_t I, uint8_t MaxVars>
 [[nodiscard]] __forceinline__ __device__
 expr_of_t<Tag> standard_witness_var_leaf_expr(uint8_t kind) {
     if constexpr (I < MaxVars) {
-        if (kind == static_cast<uint8_t>(I + 1))
+        if (kind == I)
             return BasisTraits<Tag>::template var_expr<I>();
         return standard_witness_var_leaf_expr<Tag, static_cast<uint8_t>(I + 1), MaxVars>(kind);
     } else {
@@ -72,9 +72,11 @@ expr_of_t<Tag> standard_witness_var_leaf_expr(uint8_t kind) {
 
 // Standard concrete witness alphabet used by frontier witnesses:
 //
-//   0               = One
-//   1..MaxVars      = Var0..Var(MaxVars-1)
-//   MaxVars + 1     = NegInf
+//   0               = NegInf
+//   1               = Zero
+//   2               = One
+//   3               = PosInf
+//   4..4+MaxVars-1  = Var(0)..Var(MaxVars-1)
 //   OP_BASIS (255)  = basis apply opcode, handled by callers
 //
 // This is deliberately separate from search_basis::Leaf. Search/pilot
@@ -83,10 +85,14 @@ expr_of_t<Tag> standard_witness_var_leaf_expr(uint8_t kind) {
 template <class Tag, uint8_t MaxVars>
 [[nodiscard]] __forceinline__ __device__
 expr_of_t<Tag> standard_witness_leaf_expr(uint8_t kind) {
-    if (kind == 0) return BasisTraits<Tag>::rat_one_expr();
-    if (kind == static_cast<uint8_t>(MaxVars + 1))
-        return BasisTraits<Tag>::neg_inf_expr();
-    return standard_witness_var_leaf_expr<Tag, 0, MaxVars>(kind);
+    if (kind == 0) return BasisTraits<Tag>::neg_inf_expr();
+    if (kind == 1) return BasisTraits<Tag>::rat_zero_expr();
+    if (kind == 2) return BasisTraits<Tag>::rat_one_expr();
+    if (kind == 3) return BasisTraits<Tag>::pos_inf_expr();
+    if (kind >= 4)
+        return standard_witness_var_leaf_expr<Tag, 0, MaxVars>(
+            static_cast<uint8_t>(kind - 4));
+    return BasisTraits<Tag>::undef_expr();
 }
 
 // ---------- BasisTraitsComplete<Tag> concept + audit ----------

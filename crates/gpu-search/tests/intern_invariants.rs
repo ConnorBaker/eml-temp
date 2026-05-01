@@ -183,22 +183,22 @@ fn i2_commutative_swap_produces_same_node() {
 #[test]
 fn i2_commutative_cross_priority() {
     let mut pool = Pool::new(POOL_SIZE, INTERN_CAP);
-    // Undef (disc 0) has priority 0; Var0 (disc 3) has priority 2.
+    // Undef has priority 0; Var has priority 2.
     let u = pool.intern(kind_disc("Undef"), 0, 0).unwrap();
-    let v = pool.intern(kind_disc("Var0"), 0, 0).unwrap();
+    let v = pool.intern(kind_disc("Var"), 0, 0).unwrap();
 
     // Add (disc 10) is commutative. Undef must always land at position 0.
     let ab = intern_binary_canon(
         &mut pool,
         kind_disc("Add"),
         (kind_disc("Undef"), u),
-        (kind_disc("Var0"), v),
+        (kind_disc("Var"), v),
     )
     .unwrap();
     let ba = intern_binary_canon(
         &mut pool,
         kind_disc("Add"),
-        (kind_disc("Var0"), v),
+        (kind_disc("Var"), v),
         (kind_disc("Undef"), u),
     )
     .unwrap();
@@ -288,7 +288,7 @@ fn i3_overflow_on_per_disc_intern_cap() {
 fn swap_antisymmetry() {
     let cases = [
         (kind_disc("Mul"), 5u8, kind_disc("Rat"), 2u8),
-        (kind_disc("Var0"), 3u8, kind_disc("Var1"), 1u8),
+        (kind_disc("Var"), 3u8, kind_disc("Var"), 1u8),
         (kind_disc("Recip"), 7u8, kind_disc("Mul"), 3u8),
     ];
     for (ad, ai, bd, bi) in cases {
@@ -308,15 +308,15 @@ fn swap_reflexive_same_pair() {
         7
     ));
     assert!(!commutative_needs_swap(
-        kind_disc("Var0"),
+        kind_disc("Var"),
         2,
-        kind_disc("Var0"),
+        kind_disc("Var"),
         2
     ));
 }
 
 #[test]
 fn generated_priority_table_covers_tt_vars() {
-    assert_eq!(kind_spec("tt", "Var2").priority, 2);
+    assert_eq!(kind_spec("tt", "Var").priority, 2);
     assert_eq!(kind_spec("tt", "Mul").priority, 3);
 }

@@ -319,7 +319,7 @@ struct collect_rule_records<Theory, Seq<Rs...>, Scope> {
 //   1. Same normalized Match (structural equality),
 //   2. Overlapping scopes (Intersect_t != NeverDomain),
 //   3. Different classifications.
-// Matching-but-compatible classifications (same tag) are intentional
+// Matching-but-valid classifications (same tag) are intentional
 // — e.g., two identical-match rules that both classify as Identity
 // would be a harmless duplicate, not a conflict.
 
@@ -539,7 +539,7 @@ inline constexpr bool AbelianGroup_v = AbelianGroup<Theory, Op>::value;
 // ---------- DistinctIdentityAbsorber<Theory, Op> ----------
 // If Op declares both an Identity and an Absorber, their match seeds
 // must differ. A theory with `Mul(1, x) -> x` and `Mul(1, x) -> 1`
-// would mean the same seed plays incompatible roles — always a bug.
+// would mean the same seed plays conflicting roles — always a bug.
 // When either role is absent, the audit is vacuously true.
 
 template <class Theory, class Op>

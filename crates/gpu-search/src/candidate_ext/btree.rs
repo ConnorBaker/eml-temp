@@ -70,7 +70,7 @@ pub struct Entry {
     /// `i * num_b + j`.
     pub pair_idx: PairIndex,
     /// Decomposition index within the current layer (matches the
-    /// `decomps` array indexing in `launch_frontier::run_frontier_search_with`).
+    /// `decomps` array indexing in `launch_frontier::run_frontier_search_for_basis_with`).
     pub d_idx: u16,
     /// Form-class byte (see `launch_frontier::FORM_CLASS_*`).
     pub form_class: u8,

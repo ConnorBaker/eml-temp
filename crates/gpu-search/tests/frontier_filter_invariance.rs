@@ -5,7 +5,7 @@
 //! at every layer up to `max_k`.
 //!
 //! The filter's correctness claim is: "every pair-join skipped by
-//! `EmlFrontierHooks::is_undef_as_child_at` would have produced
+//! the generated EML frontier filter would have produced
 //! `valid == 0` from the kernel, so skipping them doesn't drop any
 //! retained form." This test operationalizes that claim against
 //! the live kernel.
@@ -14,9 +14,9 @@
 //! with a stderr note, matching other GPU-dependent tests in this
 //! crate.
 
+use expr_dag::kernel_syntax::KernelBasis;
 use gpu_search::launch_frontier::{
-    FrontierWorkspace, default_binary_seeds, default_binary_seeds_tt, run_frontier_search_tt_with,
-    run_frontier_search_with,
+    FrontierWorkspace, default_frontier_seeds_for_basis, run_frontier_search_for_basis_with,
 };
 
 fn cuda_available() -> bool {
@@ -28,21 +28,22 @@ fn cuda_available() -> bool {
 /// test entry (easier to diagnose a regression that only manifests
 /// at a specific depth).
 fn filter_identity_at(max_k: u32) {
-    let seeds = default_binary_seeds();
+    let basis = KernelBasis::Eml;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
 
     // Run WITH the filter. Filtering implies form-class collection
     // because packed right-level construction needs class labels.
     let mut ws_with = FrontierWorkspace::default();
     ws_with.filter_enabled = true;
-    let with =
-        run_frontier_search_with(&seeds, None, max_k, &mut ws_with).expect("filter-on frontier");
+    let with = run_frontier_search_for_basis_with(basis, &seeds, None, max_k, &mut ws_with)
+        .expect("filter-on frontier");
 
     // Run WITHOUT the filter, but still collect class labels so the
     // label-side invariant is checked independently of the filter.
     let mut ws_without = FrontierWorkspace::default();
     ws_without.filter_enabled = false;
     ws_without.collect_form_classes = true;
-    let without = run_frontier_search_with(&seeds, None, max_k, &mut ws_without)
+    let without = run_frontier_search_for_basis_with(basis, &seeds, None, max_k, &mut ws_without)
         .expect("filter-off frontier");
 
     // Per-layer comparison. The fingerprint *sets* at each odd k
@@ -110,17 +111,18 @@ fn filter_identity_at(max_k: u32) {
 }
 
 fn tt_filter_identity_at(max_k: u32) {
-    let seeds = default_binary_seeds_tt();
+    let basis = KernelBasis::Tt;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
 
     let mut ws_with = FrontierWorkspace::default();
     ws_with.filter_enabled = true;
-    let with = run_frontier_search_tt_with(&seeds, None, max_k, &mut ws_with)
+    let with = run_frontier_search_for_basis_with(basis, &seeds, None, max_k, &mut ws_with)
         .expect("TT filter-on frontier");
 
     let mut ws_without = FrontierWorkspace::default();
     ws_without.filter_enabled = false;
     ws_without.collect_form_classes = true;
-    let without = run_frontier_search_tt_with(&seeds, None, max_k, &mut ws_without)
+    let without = run_frontier_search_for_basis_with(basis, &seeds, None, max_k, &mut ws_without)
         .expect("TT filter-off frontier");
 
     for k in (1..=max_k).filter(|k| (*k - 1) % 3 == 0) {

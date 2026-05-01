@@ -93,51 +93,51 @@ static constexpr uint32_t max_target_id() {
     return static_cast<uint32_t>(std::tuple_size_v<typename Basis::Targets> - 1);
 }
 
-template <TargetVars VARS>
+template <uint32_t TARGET_VARS>
 [[nodiscard]] __forceinline__ __host__ __device__
 static constexpr uint32_t target_var_count() {
-    return static_cast<uint32_t>(VARS);
+    return TARGET_VARS;
 }
 
-template <class Basis, TargetVars VARS>
+template <class Basis, uint32_t TARGET_VARS>
 [[nodiscard]] __forceinline__ __host__ __device__
 static constexpr bool target_vars_supported() {
-    constexpr uint32_t vars = target_var_count<VARS>();
+    constexpr uint32_t vars = target_var_count<TARGET_VARS>();
     return vars >= 1 && vars <= Basis::MAX_TARGET_VARS;
 }
 
-template <class Basis, TargetVars VARS, LeafPolicy POLICY>
+template <class Basis, uint32_t TARGET_VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ __host__ __device__
 static constexpr typename Basis::Leaf standard_leaf_at(uint32_t idx) {
-    static_assert(target_vars_supported<Basis, VARS>(),
+    static_assert(target_vars_supported<Basis, TARGET_VARS>(),
                   "search basis does not support this target-vars specialization");
     using Leaf = typename Basis::Leaf;
-    constexpr uint32_t vars = target_var_count<VARS>();
+    constexpr uint32_t vars = target_var_count<TARGET_VARS>();
 
     if constexpr (POLICY == LeafPolicy::Minimal) {
-        if (idx == 0) return static_cast<Leaf>(0);
-        if (idx >= 1 && idx <= vars) return static_cast<Leaf>(idx);
-        if (idx == vars + 1) return static_cast<Leaf>(Basis::MAX_TARGET_VARS + 1);
+        if (idx == 0) return static_cast<Leaf>(2);
+        if (idx >= 1 && idx <= vars) return static_cast<Leaf>(idx + 3);
+        if (idx == vars + 1) return static_cast<Leaf>(0);
     } else {
         switch (idx) {
-            case 0: return static_cast<Leaf>(Basis::MAX_TARGET_VARS + 1);
-            case 1: return static_cast<Leaf>(Basis::MAX_TARGET_VARS + 2);
-            case 2: return static_cast<Leaf>(0);
-            case 3: return static_cast<Leaf>(Basis::MAX_TARGET_VARS + 3);
+            case 0: return static_cast<Leaf>(0);
+            case 1: return static_cast<Leaf>(1);
+            case 2: return static_cast<Leaf>(2);
+            case 3: return static_cast<Leaf>(3);
             default:
-                if (idx < vars + 4) return static_cast<Leaf>(idx - 3);
+                if (idx < vars + 4) return static_cast<Leaf>(idx);
                 break;
         }
     }
     return Leaf::NUM_LEAVES_;
 }
 
-template <class Basis, TargetVars VARS, LeafPolicy POLICY>
+template <class Basis, uint32_t TARGET_VARS, LeafPolicy POLICY>
 [[nodiscard]] __forceinline__ __host__ __device__
 static constexpr uint32_t standard_num_leaf_types() {
-    static_assert(target_vars_supported<Basis, VARS>(),
+    static_assert(target_vars_supported<Basis, TARGET_VARS>(),
                   "search basis does not support this target-vars specialization");
-    constexpr uint32_t vars = target_var_count<VARS>();
+    constexpr uint32_t vars = target_var_count<TARGET_VARS>();
     return vars + (POLICY == LeafPolicy::Minimal ? 2 : 4);
 }
 
@@ -147,13 +147,13 @@ static typename Basis::expr_type standard_var_leaf_expr(
     typename Basis::state_type*,
     typename Basis::Leaf leaf,
     std::integral_constant<uint32_t, Basis::MAX_TARGET_VARS>) {
-    if (leaf == static_cast<typename Basis::Leaf>(Basis::MAX_TARGET_VARS + 1))
+    if (leaf == static_cast<typename Basis::Leaf>(0))
         return neginf<Basis>();
 
     if constexpr (POLICY == LeafPolicy::FullExtendedReal) {
-        if (leaf == static_cast<typename Basis::Leaf>(Basis::MAX_TARGET_VARS + 2))
+        if (leaf == static_cast<typename Basis::Leaf>(1))
             return zero<Basis>();
-        if (leaf == static_cast<typename Basis::Leaf>(Basis::MAX_TARGET_VARS + 3))
+        if (leaf == static_cast<typename Basis::Leaf>(3))
             return posinf<Basis>();
     }
 
@@ -166,7 +166,7 @@ static typename Basis::expr_type standard_var_leaf_expr(
     typename Basis::state_type* s,
     typename Basis::Leaf leaf) {
     if constexpr (I < Basis::MAX_TARGET_VARS) {
-        if (leaf == static_cast<typename Basis::Leaf>(I + 1))
+        if (leaf == static_cast<typename Basis::Leaf>(I + 4))
             return var<Basis, I>();
         return standard_var_leaf_expr<Basis, POLICY, static_cast<uint8_t>(I + 1)>(s, leaf);
     } else {
@@ -182,7 +182,7 @@ template <class Basis, LeafPolicy POLICY>
 static typename Basis::expr_type standard_leaf_expr(
     typename Basis::state_type* s,
     typename Basis::Leaf leaf) {
-    if (leaf == static_cast<typename Basis::Leaf>(0)) return one<Basis>();
+    if (leaf == static_cast<typename Basis::Leaf>(2)) return one<Basis>();
 
     return standard_var_leaf_expr<Basis, POLICY>(s, leaf);
 }
@@ -210,19 +210,19 @@ struct StandardOps {
         return search_basis::standard_leaf_expr<B, POLICY>(s, leaf);
     }
 
-    template <TargetVars VARS,
+    template <uint32_t TARGET_VARS,
               LeafPolicy POLICY = LeafPolicy::Minimal,
               class B = Basis>
     [[nodiscard]] __forceinline__ __host__ __device__
     static constexpr typename B::Leaf leaf_at(uint32_t idx) {
-        return search_basis::standard_leaf_at<B, VARS, POLICY>(idx);
+        return search_basis::standard_leaf_at<B, TARGET_VARS, POLICY>(idx);
     }
 
-    template <TargetVars VARS,
+    template <uint32_t TARGET_VARS,
               LeafPolicy POLICY = LeafPolicy::Minimal,
               class B = Basis>
     [[nodiscard]] __forceinline__ static constexpr uint32_t num_leaf_types() {
-        return search_basis::standard_num_leaf_types<B, VARS, POLICY>();
+        return search_basis::standard_num_leaf_types<B, TARGET_VARS, POLICY>();
     }
 };
 

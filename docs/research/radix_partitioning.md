@@ -943,7 +943,7 @@ a layer's processing: the same ~7.9 GB, since we cycle
 through partitions strictly one at a time. **There is no
 LRU cache in this design**; LRU only enters for
 `equiv-audit` consumers that want to walk the whole layer
-(Section 8 "Equiv-audit compatibility"). The one-at-a-time
+(Section 8 "Equiv-audit integration"). The one-at-a-time
 discipline is a property of the main frontier build loop and
 not negotiable for K=21 on 94 GB hosts.
 
@@ -1601,7 +1601,7 @@ pub struct JoinOutputs {
 }
 ```
 
-### `run_frontier_search_with` flow change
+### `run_frontier_search_for_basis_with` flow change
 
 Inner loop at each layer k:
 
@@ -1664,7 +1664,7 @@ if let Some(target_fp) = target_fingerprint {
 
 No new work, just a partition-id-aware probe.
 
-### Equiv-audit compatibility
+### Equiv-audit Integration
 
 `equiv_audit.rs::audit_all_layers` iterates `index.levels` and
 walks per-layer witness arenas. Under partitioning it needs
@@ -1853,7 +1853,7 @@ complexity. Deferred; fixed R=8 is the cheap first landing.
     from `(u32 layer_k, u32 row_offset)` (8 B) to
     `(u8 partition, u32 layer_k, u32 row_offset)` (9+ B
     packed, or ~12 B aligned).
-- `run_frontier_search_with` rewrite: ~200 lines changed.
+- `run_frontier_search_for_basis_with` rewrite: ~200 lines changed.
 - Disk backing (phase 2): ~300 additional lines.
 - Tests: reuse existing fingerprint-crosscheck + add
   partition-invariant test (all fps in `all_fps[p]` have
@@ -2505,11 +2505,11 @@ cargo feature `candidate-ext`) + a `--driver ext` flag on the
 `tree-search frontier` subcommand. Wall-clock comparison against
 the existing in-memory driver (`launch_frontier::run_frontier_search`):
 
-As of 2026-04-27 the same Candidate-Ext host pipeline is basis-aware:
-EML uses the binary frontier kernel and TT uses the ternary TT frontier
-kernel. The K=17 measurements below are still the EML decision-rule
-numbers from 2026-04-22; the TT enablement was correctness-smoked at
-the first ternary join layer (`candidate_ext_tt_set_identity_k4_summary`).
+As of 2026-04-27 the same Candidate-Ext host pipeline is basis-aware and
+uses generated frontier kernels for each basis arity. The K=17 measurements
+below are still the EML decision-rule numbers from 2026-04-22; the TT
+enablement was correctness-smoked at its first join layer
+(`candidate_ext_tt_set_identity_k4_summary`).
 
 | Driver                            | Wall clock | K=17 layer | Kernel | Dedup/btree | Merge | Registry-merge | Arena |
 |-----------------------------------|-----------:|-----------:|-------:|------------:|------:|---------------:|------:|

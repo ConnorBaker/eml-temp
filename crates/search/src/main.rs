@@ -107,7 +107,7 @@ fn print_basis_registry(bases: &[KernelBasis]) {
             csv_cell(&join_usize(basis.pilot_kernel_target_vars())),
             csv_cell(&join_str(basis.default_basis_ops())),
             csv_cell(&join_str(basis.default_basis_leaves())),
-            csv_cell(basis.kernel_rule_rel()),
+            "generated",
             csv_cell(basis.c_template()),
         );
     }
@@ -266,7 +266,7 @@ enum Commands {
         #[arg(long)]
         baseline: Option<String>,
     },
-    /// Inspect checked-in basis specs and the generated benchmark workflow.
+    /// Inspect available basis specs and the generated benchmark workflow.
     Basis {
         /// Basis to inspect, or `all`.
         #[arg(long, default_value = "all")]
@@ -318,20 +318,12 @@ enum Commands {
         #[arg(long)]
         tiers: bool,
     },
-    /// Reduce one S-expression using either the generated kernel-rule
-    /// oracle for the selected base, or explicit custom rule files.
+    /// Reduce one S-expression using the generated kernel-rule oracle
+    /// for the selected base.
     Reduce {
         /// Base function.
         #[arg(long, default_value = "eml")]
         base: String,
-        /// Cost model for custom --rules mode. Ignored by the
-        /// generated kernel-rule oracle.
-        #[arg(long, default_value = "uniform")]
-        cost: String,
-        /// Custom rule files to load. If omitted, reductions use the
-        /// generated kernel-rule oracle for the selected base.
-        #[arg(long, num_args = 1..)]
-        rules: Vec<String>,
         /// S-expression to reduce. Reads stdin if omitted.
         #[arg(short, long)]
         expr: Option<String>,
@@ -341,8 +333,7 @@ enum Commands {
     /// the first K at which the target fingerprint appears.
     Frontier {
         /// Target function. Must have a known CPU-computable fingerprint
-        /// (see `gpu_search::target_fingerprint` /
-        /// `gpu_search::tt_target_fingerprint`).
+        /// for the selected base.
         #[arg(default_value = "mul")]
         target: String,
         /// Base function.
@@ -351,9 +342,10 @@ enum Commands {
         /// Maximum K value.
         #[arg(long, default_value = "17")]
         max_k: u32,
-        /// Frontier driver: `memory` (default, in-memory sort+dedup)
-        /// or `ext` (Candidate-Ext Graefe external sort, requires
-        /// `--features candidate-ext`). See
+        /// Frontier driver: `memory` (default, in-memory sort+dedup),
+        /// `ext` (Candidate-Ext Graefe external sort, requires
+        /// `--features candidate-ext`), or `scheme-a` (64-bit
+        /// fingerprint experiment, requires `--features scheme-a`). See
         /// `docs/research/radix_partitioning.md` §10 E6 for the
         /// comparison rationale and
         /// `crates/gpu-search/src/candidate_ext/` for the driver
@@ -374,7 +366,7 @@ enum Commands {
         k_list: String,
         /// Number of target variables in the leaf alphabet.
         ///
-        /// Defaults to 2 for historical pilot runs; TT also supports 3.
+        /// Defaults to the selected base's largest generated pilot specialization.
         #[arg(long)]
         target_vars: Option<usize>,
     },
@@ -383,14 +375,6 @@ enum Commands {
         /// Base function
         #[arg(long, default_value = "eml")]
         base: String,
-        /// Cost model: uniform, cpu, gpu_f64, gpu_f32_fast
-        #[arg(long, default_value = "uniform")]
-        cost: String,
-        /// Custom rule files to load. If omitted, reductions use the
-        /// generated kernel-rule oracle for the selected base. Passing
-        /// files opts into `assemble_preamble` with the files' vocabulary.
-        #[arg(long, num_args = 1..)]
-        rules: Vec<String>,
         /// Output directory for bench_c files
         #[arg(long)]
         bench_dir: String,
@@ -756,17 +740,8 @@ fn main() {
                 }
             }
         }
-        Commands::Reduce {
-            base,
-            cost,
-            rules,
-            expr,
-        } => {
+        Commands::Reduce { base, expr } => {
             let base_obj = resolve_base(&base);
-            let cost_model = expr_dag::cost::resolve_cost_model(&cost).unwrap_or_else(|e| {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
-            });
             let sexp = match expr {
                 Some(e) => e,
                 None => {
@@ -780,15 +755,12 @@ fn main() {
                     buf.trim().to_string()
                 }
             };
-            let (preamble, mode) = tree_search::kernel_rules::build_reduction_preamble(
-                base_obj.as_ref(),
-                &cost_model,
-                &rules,
-            )
-            .unwrap_or_else(|e| {
-                eprintln!("reduction preamble: {e}");
-                std::process::exit(1);
-            });
+            let (preamble, mode) =
+                tree_search::kernel_rules::build_reduction_preamble(base_obj.as_ref())
+                    .unwrap_or_else(|e| {
+                        eprintln!("reduction preamble: {e}");
+                        std::process::exit(1);
+                    });
             let input = mode.input_sexp(&sexp).unwrap_or_else(|e| {
                 eprintln!("reduction input conversion failed: {e}");
                 std::process::exit(1);
@@ -816,7 +788,7 @@ fn main() {
             // A user passing `--driver ext` without the feature
             // compiled in gets an informative error rather than a
             // silent fall-through to the in-memory driver.
-            #[cfg(all(feature = "gpu", feature = "candidate-ext", not(feature = "scheme-a")))]
+            #[cfg(all(feature = "gpu", feature = "candidate-ext"))]
             if driver == "ext" {
                 let basis = resolve_basis(&base);
                 let target_vars = gpu_target_vars_or_exit(&target);
@@ -901,81 +873,31 @@ fn main() {
                 );
                 std::process::exit(1);
             }
-            // Combining candidate-ext + scheme-a is not implemented. The
-            // Candidate-Ext driver hard-codes the 128-bit `fp` registry +
-            // arena format; composing it with Scheme A's 64-bit fp +
-            // recheck pipeline is listed as a stretch item in the E6
-            // landing report. Rather than silently route `--driver ext`
-            // through the scheme-a dispatch below (which ignores the
-            // user-requested driver), bail loudly.
-            #[cfg(all(feature = "gpu", feature = "candidate-ext", feature = "scheme-a"))]
-            if driver == "ext" {
+            #[cfg(all(feature = "gpu", not(feature = "scheme-a")))]
+            if driver == "scheme-a" {
                 eprintln!(
-                    "--driver ext + --features scheme-a is not yet supported. \
-                     The Candidate-Ext pipeline is 128-bit fp only; rebuild without scheme-a \
-                     (or use --driver memory)."
+                    "--driver scheme-a requires --features scheme-a; rebuild with:\n\
+                     cargo build --release -p tree-search --features scheme-a"
                 );
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
-            if driver != "memory" && driver != "ext" {
-                eprintln!("--driver must be 'memory' or 'ext', got {driver:?}");
+            if driver != "memory" && driver != "ext" && driver != "scheme-a" {
+                eprintln!("--driver must be 'memory', 'ext', or 'scheme-a', got {driver:?}");
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
             let basis = resolve_basis(&base);
-            // When `--features scheme-a` is active, the frontier
-            // subcommand dispatches to the 64-bit single-channel
-            // path (`run_frontier_search_scheme_a`) instead of the
-            // default 128-bit path. The `bench frontier-scheme-a`
-            // kernel name relies on this dispatch so ncu profiles
-            // the right extern "C" function. See
-            // docs/research/smaller_fingerprints.md §7 Exp 3 for
-            // the measurement context.
             #[cfg(all(feature = "gpu", feature = "scheme-a"))]
-            {
+            if driver == "scheme-a" {
                 let target_vars = gpu_target_vars_or_exit(&target);
                 if basis != SearchBasis::Eml {
-                    let target_fp =
-                        gpu_search::target_fingerprint_for_basis(basis.kernel_basis(), &target)
-                            .unwrap_or_else(|| {
-                                eprintln!(
-                                    "unknown target '{target}'; supported: {}",
-                                    supported_gpu_targets()
-                                );
-                                std::process::exit(1);
-                            });
-                    let seeds = gpu_search::default_frontier_seeds_for_basis(
-                        basis.kernel_basis(),
-                        target_vars,
+                    eprintln!(
+                        "--driver scheme-a currently has only the EML 64-bit recheck kernel; \
+                         use --driver memory for base '{}'",
+                        basis.as_str()
                     );
-                    let start = std::time::Instant::now();
-                    match gpu_search::run_frontier_search_for_basis(
-                        basis.kernel_basis(),
-                        &seeds,
-                        Some(target_fp),
-                        max_k,
-                    ) {
-                        Ok(r) => {
-                            eprintln!(
-                                "\n=== Frontier search summary (base={base}, target={target}, max_k={max_k}) ==="
-                            );
-                            print_frontier_levels(&r.per_level_sizes);
-                            print_frontier_totals(r.total_pairs, r.total_overflow);
-                            print_frontier_target_status(
-                                &target,
-                                max_k,
-                                r.target_k,
-                                r.target_witness.as_deref(),
-                            );
-                            print_frontier_elapsed(start);
-                        }
-                        Err(e) => {
-                            eprintln!("frontier search failed: {e}");
-                            std::process::exit(1);
-                        }
-                    }
-                    return;
+                    std::process::exit(1);
                 }
                 let target_fp = gpu_search::scheme_a::scheme_a_target_fingerprint(&target)
                     .unwrap_or_else(|| {
@@ -1014,8 +936,9 @@ fn main() {
                         std::process::exit(1);
                     }
                 }
+                return;
             }
-            #[cfg(all(feature = "gpu", not(feature = "scheme-a")))]
+            #[cfg(feature = "gpu")]
             {
                 let target_vars = gpu_target_vars_or_exit(&target);
                 let target_fp =
@@ -1094,10 +1017,21 @@ fn main() {
                     eprintln!("pilot: --k-list must contain at least one integer");
                     std::process::exit(1);
                 }
-                let base_obj = resolve_base(&base);
-                let target_vars = target_vars.unwrap_or(2);
+                let basis = resolve_basis(&base);
+                let base_obj = basis.boxed_base();
+                let supported_target_vars = basis.kernel_basis().pilot_kernel_target_vars();
+                let target_vars = target_vars
+                    .unwrap_or_else(|| supported_target_vars.iter().copied().max().unwrap_or(1));
                 if target_vars == 0 {
                     eprintln!("pilot: --target-vars must be at least 1");
+                    std::process::exit(1);
+                }
+                if !supported_target_vars.contains(&target_vars) {
+                    eprintln!(
+                        "pilot: base '{}' has no generated pilot kernel for target_vars={target_vars}; supported: {}",
+                        basis.as_str(),
+                        join_usize(supported_target_vars)
+                    );
                     std::process::exit(1);
                 }
                 let arity = base_obj.arity();
@@ -1161,8 +1095,6 @@ fn main() {
         }
         Commands::Generate {
             base,
-            cost,
-            rules,
             bench_dir,
             reductions,
             targets: target_list,
@@ -1171,14 +1103,8 @@ fn main() {
             leaf_policy,
         } => {
             let base = resolve_base(&base);
-            let cost_model = expr_dag::cost::resolve_cost_model(&cost).unwrap_or_else(|e| {
-                eprintln!("Error: {e}");
-                std::process::exit(1);
-            });
             generate::cmd_generate(
                 base.as_ref(),
-                &cost_model,
-                &rules,
                 &bench_dir,
                 &reductions,
                 &target_list,

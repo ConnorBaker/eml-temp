@@ -1,13 +1,14 @@
 //! Regression tests for generated kernel egglog oracles.
 //!
-//! These tests keep the checked-in EML and TT kernel rule files tied to the
-//! C++ template theories that the CUDA backend actually consumes. They also
-//! exercise the Rust-side witness expansion and kernel-ruleset schedule used
-//! by `equiv-audit`.
+//! These tests keep the Rust kernel-rule renderer tied to the C++ template
+//! theories that the CUDA backend actually consumes. They also exercise the
+//! Rust-side witness expansion and kernel-ruleset schedule used by
+//! `equiv-audit`.
 
 use std::process::Command;
 
 use expr_dag::kernel_syntax::KernelBasis;
+use gpu_search::witness::{LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
 
 mod support;
 
@@ -46,51 +47,35 @@ fn emit_rules(basis: &str) -> Option<String> {
     Some(String::from_utf8(run.stdout).expect("egglog_emit stdout is utf-8"))
 }
 
-fn kernel_rules_path(basis: KernelBasis) -> std::path::PathBuf {
-    basis
-        .kernel_rule_path()
-        .unwrap_or_else(|e| panic!("failed to resolve {} rules path: {e}", basis.as_str()))
-}
-
 #[test]
-fn checked_in_eml_kernel_rules_match_cpp_renderer() {
+fn rust_eml_kernel_rules_match_cpp_renderer() {
     let Some(generated) = emit_rules("eml") else {
         return;
     };
 
-    let rules_path = kernel_rules_path(KernelBasis::Eml);
-    let checked_in = std::fs::read_to_string(&rules_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
+    let rust_rendered = KernelBasis::Eml.render_kernel_rules();
     assert_eq!(
-        generated,
-        checked_in,
-        "{} is stale; regenerate with the egglog_emit driver",
-        rules_path.display()
+        generated, rust_rendered,
+        "Rust EML kernel-rule renderer drifted from the C++ template renderer"
     );
 }
 
 #[test]
-fn checked_in_tt_rules_match_cpp_renderer() {
+fn rust_tt_rules_match_cpp_renderer() {
     let Some(generated) = emit_rules("tt") else {
         return;
     };
 
-    let rules_path = kernel_rules_path(KernelBasis::Tt);
-    let checked_in = std::fs::read_to_string(&rules_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
+    let rust_rendered = KernelBasis::Tt.render_kernel_rules();
     assert_eq!(
-        generated,
-        checked_in,
-        "{} is stale; regenerate with the egglog_emit driver",
-        rules_path.display()
+        generated, rust_rendered,
+        "Rust TT kernel-rule renderer drifted from the C++ template renderer"
     );
 }
 
 #[test]
 fn eml_kernel_rules_parse_and_load_in_egglog() {
-    let rules_path = kernel_rules_path(KernelBasis::Eml);
-    let rules = std::fs::read_to_string(&rules_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
+    let rules = KernelBasis::Eml.render_kernel_rules();
 
     for needle in [
         "(Var0)",
@@ -105,8 +90,7 @@ fn eml_kernel_rules_parse_and_load_in_egglog() {
     ] {
         assert!(
             rules.contains(needle),
-            "{} missing expected EML renderer token {needle:?}",
-            rules_path.display()
+            "EML renderer missing expected token {needle:?}"
         );
     }
     assert!(
@@ -126,9 +110,7 @@ fn eml_kernel_rules_parse_and_load_in_egglog() {
 
 #[test]
 fn tt_rules_parse_and_load_in_egglog() {
-    let rules_path = kernel_rules_path(KernelBasis::Tt);
-    let rules = std::fs::read_to_string(&rules_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", rules_path.display()));
+    let rules = KernelBasis::Tt.render_kernel_rules();
 
     for needle in [
         "(Var2)",
@@ -142,8 +124,7 @@ fn tt_rules_parse_and_load_in_egglog() {
     ] {
         assert!(
             rules.contains(needle),
-            "{} missing expected TT renderer token {needle:?}",
-            rules_path.display()
+            "TT renderer missing expected token {needle:?}"
         );
     }
 
@@ -159,8 +140,16 @@ fn tt_rules_parse_and_load_in_egglog() {
 
 #[test]
 fn eml_witness_expands_to_kernel_vocabulary() {
-    let w = vec![1, 2, gpu_search::launch_frontier::OP_BASIS_WITNESS];
-    let sexp = gpu_search::eml_witness_to_kernel_sexp(&w);
+    let w = vec![
+        LEAF_VAR0,
+        LEAF_VAR1,
+        gpu_search::launch_frontier::OP_BASIS_WITNESS,
+    ];
+    let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
+        &w,
+        KernelBasis::Eml,
+        gpu_search::witness::WitnessSyntax::Eml,
+    );
     assert_eq!(sexp, "(Sub (Exp (Var0)) (Ln (Var1)))");
     assert!(!sexp.contains("(EML "));
     assert!(!sexp.contains("(One)"));
@@ -169,8 +158,19 @@ fn eml_witness_expands_to_kernel_vocabulary() {
 
 #[test]
 fn tt_witness_expands_to_kernel_vocabulary() {
-    let w = vec![1, 2, 3, gpu_search::launch_frontier::OP_BASIS_WITNESS];
-    let sexp = gpu_search::tt_witness_to_kernel_sexp(&w);
+    let w = vec![
+        LEAF_VAR0,
+        LEAF_VAR1,
+        gpu_search::witness::WitnessSyntax::Tt
+            .var_to_leaf(2)
+            .unwrap(),
+        gpu_search::launch_frontier::OP_BASIS_WITNESS,
+    ];
+    let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
+        &w,
+        KernelBasis::Tt,
+        gpu_search::witness::WitnessSyntax::Tt,
+    );
     assert_eq!(
         sexp,
         "(Mul (Mul (Exp (Var0)) (Recip (Exp (Var1)))) \
@@ -183,10 +183,19 @@ fn tt_witness_expands_to_kernel_vocabulary() {
 
 #[test]
 fn eml_kernel_reducer_simplifies_small_expansions() {
-    let preamble = gpu_search::build_eml_kernel_preamble().expect("EML kernel preamble");
+    let preamble =
+        gpu_search::build_kernel_preamble(KernelBasis::Eml).expect("EML kernel preamble");
 
-    let eml_x_one = vec![1, 0, gpu_search::launch_frontier::OP_BASIS_WITNESS];
-    let sexp = gpu_search::eml_witness_to_kernel_sexp(&eml_x_one);
+    let eml_x_one = vec![
+        LEAF_VAR0,
+        LEAF_ONE,
+        gpu_search::launch_frontier::OP_BASIS_WITNESS,
+    ];
+    let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
+        &eml_x_one,
+        KernelBasis::Eml,
+        gpu_search::witness::WitnessSyntax::Eml,
+    );
     let reduced =
         expr_dag::egglog_runner::reduce_kernel(&preamble, &sexp, true).expect("reduce EML(x,1)");
     assert_eq!(reduced, "(Exp (Var0))");
@@ -200,10 +209,19 @@ fn eml_kernel_reducer_simplifies_small_expansions() {
 
 #[test]
 fn tt_kernel_reducer_simplifies_small_expansions() {
-    let preamble = gpu_search::build_tt_preamble().expect("TT preamble");
+    let preamble = gpu_search::build_kernel_preamble(KernelBasis::Tt).expect("TT preamble");
 
-    let t_xxx = vec![1, 1, 1, gpu_search::launch_frontier::OP_BASIS_WITNESS];
-    let sexp = gpu_search::tt_witness_to_kernel_sexp(&t_xxx);
+    let t_xxx = vec![
+        LEAF_VAR0,
+        LEAF_VAR0,
+        LEAF_VAR0,
+        gpu_search::launch_frontier::OP_BASIS_WITNESS,
+    ];
+    let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
+        &t_xxx,
+        KernelBasis::Tt,
+        gpu_search::witness::WitnessSyntax::Tt,
+    );
     let reduced =
         expr_dag::egglog_runner::reduce_kernel(&preamble, &sexp, true).expect("reduce T(x,x,x)");
     assert_eq!(

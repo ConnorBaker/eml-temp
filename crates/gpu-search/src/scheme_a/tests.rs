@@ -6,13 +6,15 @@
 //! `tests/scheme_a_integration.rs` and are `#[ignore]`d.
 
 use super::*;
-use crate::launch_frontier::{binary_fp, fp128, nullary_fingerprint, rat_fingerprint, unary_fp};
+use crate::launch_frontier::{
+    binary_fp_with_commutativity, fp128, rat_fingerprint, rat_fingerprint_with_disc, unary_fp,
+};
 
 #[test]
-fn fp64_matches_fp128_lo_for_nullary() {
-    // disc = 3 is Var0 in the EML Kinds tuple.
-    let fp64 = fp64_nullary(3);
-    let fp128 = nullary_fingerprint(3);
+fn fp64_matches_fp128_lo_for_var() {
+    // disc = 3 is the parametric Var kind; c1 stores the variable number.
+    let fp64 = fp64_rat_with_disc(3, 0);
+    let fp128 = rat_fingerprint_with_disc(3, 0);
     assert_eq!(
         fp64.0, fp128 as u64,
         "Scheme A nullary fp should equal the low 64 bits of the 128-bit fp"
@@ -33,19 +35,19 @@ fn fp64_matches_fp128_lo_for_rat() {
 
 #[test]
 fn fp64_matches_fp128_lo_for_unary() {
-    let child_lo = fp64_nullary(3);
-    let child_128 = nullary_fingerprint(3);
-    // disc 6 = Exp.
-    let fp64 = fp64_unary(6, child_lo);
-    let fp128 = unary_fp(6, child_128);
+    let child_lo = fp64_rat_with_disc(3, 0);
+    let child_128 = rat_fingerprint_with_disc(3, 0);
+    // disc 5 = Exp.
+    let fp64 = fp64_unary(5, child_lo);
+    let fp128 = unary_fp(5, child_128);
     assert_eq!(fp64.0, fp128 as u64);
 }
 
 #[test]
 fn fp64_binary_commutative_is_order_invariant() {
-    let a = fp64_nullary(3);
-    let b = fp64_nullary(4);
-    for disc in [10u8, 11u8] {
+    let a = fp64_rat_with_disc(3, 0);
+    let b = fp64_rat_with_disc(3, 1);
+    for disc in [9u8, 10u8] {
         assert_eq!(
             fp64_binary(disc, a, b),
             fp64_binary(disc, b, a),
@@ -56,10 +58,10 @@ fn fp64_binary_commutative_is_order_invariant() {
 
 #[test]
 fn fp64_binary_noncommutative_distinguishes_order() {
-    let a = fp64_nullary(3);
-    let b = fp64_nullary(4);
-    // disc 9 = Sub, non-commutative.
-    assert_ne!(fp64_binary(9, a, b), fp64_binary(9, b, a));
+    let a = fp64_rat_with_disc(3, 0);
+    let b = fp64_rat_with_disc(3, 1);
+    // disc 8 = Sub, non-commutative.
+    assert_ne!(fp64_binary(8, a, b), fp64_binary(8, b, a));
 }
 
 #[test]
@@ -68,17 +70,17 @@ fn fp64_binary_matches_fp128_lo_noncommutative() {
     // fp128_lo(disc, a_lo ++ b_lo). When both 128-bit children
     // agree with their 64-bit counterparts in the low 64 bits,
     // the 64-bit binary result must too.
-    let a128 = nullary_fingerprint(3);
-    let b128 = nullary_fingerprint(4);
-    let a64 = fp64_nullary(3);
-    let b64 = fp64_nullary(4);
+    let a128 = rat_fingerprint_with_disc(3, 0);
+    let b128 = rat_fingerprint_with_disc(3, 1);
+    let a64 = fp64_rat_with_disc(3, 0);
+    let b64 = fp64_rat_with_disc(3, 1);
     assert_eq!(a64.0, a128 as u64);
     assert_eq!(b64.0, b128 as u64);
 
-    // disc 9 = Sub. 128-bit path runs fnv1a_lo_step for each disc+children,
+    // disc 8 = Sub. 128-bit path runs fnv1a_lo_step for each disc+children,
     // same as Scheme A (no commutative sort, no hi channel).
-    let fp128 = binary_fp(9, a128, b128);
-    let fp64 = fp64_binary(9, a64, b64);
+    let fp128 = binary_fp_with_commutativity(8, a128, b128, false);
+    let fp64 = fp64_binary(8, a64, b64);
     assert_eq!(fp64.0, fp128 as u64);
 }
 
@@ -104,7 +106,7 @@ fn fp64_binary_commutative_lo_may_differ_from_fp128_lo() {
     // matters — commutativity inside the 64-bit space).
     let a = SchemeAFingerprint(0xdead_beef_cafe_0001);
     let b = SchemeAFingerprint(0x1234_5678_90ab_0002);
-    for disc in [10u8, 11u8] {
+    for disc in [9u8, 10u8] {
         assert_eq!(fp64_binary(disc, a, b), fp64_binary(disc, b, a));
     }
 }
@@ -120,8 +122,12 @@ fn scheme_a_target_fingerprint_matches_fp128_lo() {
     for name in ["sub", "exp", "ln", "recip", "neg"] {
         let fp64 = scheme_a_target_fingerprint(name)
             .unwrap_or_else(|| panic!("target {name} missing from scheme_a_target_fingerprint"));
-        let fp128 = crate::launch_frontier::target_fingerprint(name).unwrap_or_else(|| {
-            panic!("target {name} missing from launch_frontier::target_fingerprint")
+        let fp128 = crate::launch_frontier::target_fingerprint_for_basis(
+            expr_dag::kernel_syntax::KernelBasis::Eml,
+            name,
+        )
+        .unwrap_or_else(|| {
+            panic!("target {name} missing from launch_frontier::target_fingerprint_for_basis")
         });
         assert_eq!(
             fp64.0, fp128 as u64,
@@ -142,8 +148,8 @@ fn scheme_a_target_fingerprints_cover_gpu_target_catalog() {
 }
 
 #[test]
-fn default_binary_seeds_scheme_a_has_all_four_leaves() {
-    let seeds = default_binary_seeds_scheme_a();
+fn default_frontier_seeds_scheme_a_have_minimal_leaves() {
+    let seeds = default_frontier_seeds_scheme_a_for_vars(2);
     assert_eq!(seeds.len(), 4, "EML has four binary-pipeline seeds");
     use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1};
     let leaves: std::collections::HashSet<u8> = seeds.iter().map(|(b, _)| *b).collect();

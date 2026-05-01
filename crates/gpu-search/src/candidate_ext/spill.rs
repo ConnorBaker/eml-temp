@@ -33,7 +33,7 @@
 //!
 //! [`SpillRun`] does NOT delete the underlying file on drop by
 //! default. The driver
-//! ([`crate::candidate_ext::driver::run_candidate_ext_search_with`])
+//! ([`crate::candidate_ext::driver::run_candidate_ext_search_for_basis_with`])
 //! wraps spill files in its own temp-dir context that is removed in
 //! the `Drop` of [`crate::candidate_ext::driver::CandidateExtWorkspace`].
 

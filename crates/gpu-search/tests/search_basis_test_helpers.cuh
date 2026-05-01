@@ -7,7 +7,7 @@
 
 namespace gpu_search_tests {
 
-template <class Basis, TargetVars VARS, size_t VarCount>
+template <class Basis, uint32_t TARGET_VARS, size_t VarCount>
 [[nodiscard]] __forceinline__ __device__
 bool full_extended_real_leaf_roundtrip(
     typename Basis::state_type* s,
@@ -16,21 +16,21 @@ bool full_extended_real_leaf_roundtrip(
     using Leaf = typename Basis::Leaf;
     using Traits = backend::gpu::BasisTraits<typename Basis::tag>;
 
-    constexpr uint32_t kVars = search_basis::target_var_count<VARS>();
-    static_assert(VarCount == kVars, "var expression table must match VARS");
+    constexpr uint32_t kVars = search_basis::target_var_count<TARGET_VARS>();
+    static_assert(VarCount == kVars, "var expression table must match TARGET_VARS");
 
-    if (Basis::template num_leaf_types<VARS, LeafPolicy::FullExtendedReal>()
+    if (Basis::template num_leaf_types<TARGET_VARS, LeafPolicy::FullExtendedReal>()
         != kVars + 4) {
         return false;
     }
 
-    if (Basis::template leaf_at<VARS, LeafPolicy::FullExtendedReal>(0)
+    if (Basis::template leaf_at<TARGET_VARS, LeafPolicy::FullExtendedReal>(0)
             != Leaf::NEGINF
-        || Basis::template leaf_at<VARS, LeafPolicy::FullExtendedReal>(1)
+        || Basis::template leaf_at<TARGET_VARS, LeafPolicy::FullExtendedReal>(1)
             != Leaf::ZERO
-        || Basis::template leaf_at<VARS, LeafPolicy::FullExtendedReal>(2)
+        || Basis::template leaf_at<TARGET_VARS, LeafPolicy::FullExtendedReal>(2)
             != Leaf::ONE
-        || Basis::template leaf_at<VARS, LeafPolicy::FullExtendedReal>(3)
+        || Basis::template leaf_at<TARGET_VARS, LeafPolicy::FullExtendedReal>(3)
             != Leaf::POSINF) {
         return false;
     }
@@ -43,14 +43,14 @@ bool full_extended_real_leaf_roundtrip(
     };
     for (uint32_t idx = 0; idx < 4; ++idx) {
         if (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
-                s, Basis::template leaf_at<VARS, LeafPolicy::FullExtendedReal>(idx))
+                s, Basis::template leaf_at<TARGET_VARS, LeafPolicy::FullExtendedReal>(idx))
             != expected_constants[idx]) {
             return false;
         }
     }
     for (uint32_t idx = 0; idx < kVars; ++idx) {
         if (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
-                s, Basis::template leaf_at<VARS, LeafPolicy::FullExtendedReal>(idx + 4))
+                s, Basis::template leaf_at<TARGET_VARS, LeafPolicy::FullExtendedReal>(idx + 4))
             != vars[idx]) {
             return false;
         }

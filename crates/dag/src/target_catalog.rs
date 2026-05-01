@@ -125,7 +125,7 @@ impl KernelTargetExpr {
     }
 
     pub fn target_vars(self) -> usize {
-        self.fold(&mut TargetVarsFolder)
+        self.fold(&mut TargetVarCountFolder)
     }
 
     pub fn eval<D: DagOps + ?Sized>(self, dag: &mut D, vars: &[NodeId]) -> NodeId {
@@ -133,9 +133,9 @@ impl KernelTargetExpr {
     }
 }
 
-struct TargetVarsFolder;
+struct TargetVarCountFolder;
 
-impl KernelTargetExprFolder for TargetVarsFolder {
+impl KernelTargetExprFolder for TargetVarCountFolder {
     type Output = usize;
 
     fn var(&mut self, idx: u8) -> Self::Output {

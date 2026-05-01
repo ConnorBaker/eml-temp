@@ -89,64 +89,64 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
 
     out[i++] = (Basis::max_target_id() == 8);
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1>() == 3
-                && Basis::template leaf_at<TargetVars::Vars1>(0) == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars1>(1) == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars1>(2) == Leaf::NEGINF);
+    out[i++] = (Basis::template num_leaf_types<1>() == 3
+                && Basis::template leaf_at<1>(0) == Leaf::ONE
+                && Basis::template leaf_at<1>(1) == Leaf::VAR0
+                && Basis::template leaf_at<1>(2) == Leaf::NEGINF);
 
     Runtime::init(&s);
-    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars1>(0))
+    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<1>(0))
                     == theory::tt::EXPR_RAT_ONE
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars1>(1))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<1>(1))
                     == theory::tt::EXPR_VAR0
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars1>(2))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<1>(2))
                     == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2>() == 4
-                && Basis::template leaf_at<TargetVars::Vars2>(0) == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars2>(1) == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars2>(2) == Leaf::VAR1
-                && Basis::template leaf_at<TargetVars::Vars2>(3) == Leaf::NEGINF);
+    out[i++] = (Basis::template num_leaf_types<2>() == 4
+                && Basis::template leaf_at<2>(0) == Leaf::ONE
+                && Basis::template leaf_at<2>(1) == Leaf::VAR0
+                && Basis::template leaf_at<2>(2) == Leaf::VAR1
+                && Basis::template leaf_at<2>(3) == Leaf::NEGINF);
 
     Runtime::init(&s);
-    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars2>(0))
+    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<2>(0))
                     == theory::tt::EXPR_RAT_ONE
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars2>(1))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<2>(1))
                     == theory::tt::EXPR_VAR0
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars2>(2))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<2>(2))
                     == theory::tt::EXPR_VAR1
-                && Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars2>(3))
+                && Basis::leaf_expr(&s, Basis::template leaf_at<2>(3))
                     == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);
-    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<TargetVars::Vars2>(3))
+    out[i++] = (Basis::leaf_expr(&s, Basis::template leaf_at<2>(3))
                     == theory::tt::EXPR_NEGINF
-                && Traits::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
-                && Traits::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF)
+                && Traits::witness_leaf_expr(6) == theory::tt::EXPR_VAR2
+                && Traits::witness_leaf_expr(0) == theory::tt::EXPR_NEGINF)
                && !Runtime::overflowed(s);
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars3>() == 5
-                && Basis::template leaf_at<TargetVars::Vars3>(0) == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars3>(1) == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars3>(2) == Leaf::VAR1
-                && Basis::template leaf_at<TargetVars::Vars3>(3) == Leaf::VAR2
-                && Basis::template leaf_at<TargetVars::Vars3>(4) == Leaf::NEGINF);
+    out[i++] = (Basis::template num_leaf_types<3>() == 5
+                && Basis::template leaf_at<3>(0) == Leaf::ONE
+                && Basis::template leaf_at<3>(1) == Leaf::VAR0
+                && Basis::template leaf_at<3>(2) == Leaf::VAR1
+                && Basis::template leaf_at<3>(3) == Leaf::VAR2
+                && Basis::template leaf_at<3>(4) == Leaf::NEGINF);
 
     Runtime::init(&s);
     out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
-                   Basis, TargetVars::Vars3>(&s, vars3)
-               && !Runtime::overflowed(s);
-
-    Runtime::init(&s);
-    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
-                   Basis, TargetVars::Vars1>(&s, vars1)
+                   Basis, 3>(&s, vars3)
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);
     out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
-                   Basis, TargetVars::Vars2>(&s, vars2)
+                   Basis, 1>(&s, vars1)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
+                   Basis, 2>(&s, vars2)
                && !Runtime::overflowed(s);
 
     Runtime::init(&s);
@@ -160,12 +160,14 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                     == theory::tt::EXPR_POSINF)
                && !Runtime::overflowed(s);
 
-    out[i++] = (Traits::witness_leaf_expr(0) == theory::tt::EXPR_RAT_ONE
-                && Traits::witness_leaf_expr(1) == theory::tt::EXPR_VAR0
-                && Traits::witness_leaf_expr(2) == theory::tt::EXPR_VAR1
-                && Traits::witness_leaf_expr(3) == theory::tt::EXPR_VAR2
-                && Traits::witness_leaf_expr(4) == theory::tt::EXPR_NEGINF
-                && Traits::witness_leaf_expr(5) == theory::tt::EXPR_UNDEF);
+    out[i++] = (Traits::witness_leaf_expr(0) == theory::tt::EXPR_NEGINF
+                && Traits::witness_leaf_expr(1) == theory::tt::EXPR_RAT_ZERO
+                && Traits::witness_leaf_expr(2) == theory::tt::EXPR_RAT_ONE
+                && Traits::witness_leaf_expr(3) == theory::tt::EXPR_POSINF
+                && Traits::witness_leaf_expr(4) == theory::tt::EXPR_VAR0
+                && Traits::witness_leaf_expr(5) == theory::tt::EXPR_VAR1
+                && Traits::witness_leaf_expr(6) == theory::tt::EXPR_VAR2
+                && Traits::witness_leaf_expr(7) == theory::tt::EXPR_UNDEF);
 
     Runtime::init(&s);
     Expr exp_x = Runtime::exp(&s, theory::tt::EXPR_VAR0);
@@ -234,7 +236,7 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
     out[i++] = (mul_v2n == mul_nv2
                 && mul_v2n == theory::tt::EXPR_NEGINF
                 && syntax::tt::commutative_needs_swap(
-                    syntax::tt::disc_v<syntax::tt::Var2>, 7,
+                    syntax::tt::disc_v<syntax::tt::Var>, 7,
                     syntax::tt::disc_v<syntax::tt::NegInf>, 1))
                && !Runtime::overflowed(s);
 

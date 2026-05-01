@@ -8,8 +8,9 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
+use expr_dag::kernel_syntax::KernelBasis;
 use gpu_search::launch_frontier::{
-    FrontierWorkspace, default_binary_seeds, run_frontier_search_with,
+    FrontierWorkspace, default_frontier_seeds_for_basis, run_frontier_search_for_basis_with,
 };
 
 fn cuda_available() -> bool {
@@ -27,13 +28,15 @@ fn dump_k17() {
     let out_dir = std::path::PathBuf::from("/tmp/eml_k17_dump");
     std::fs::create_dir_all(&out_dir).unwrap();
 
-    let seeds = default_binary_seeds();
+    let basis = KernelBasis::Eml;
+    let seeds = default_frontier_seeds_for_basis(basis, 2);
     let mut ws = FrontierWorkspace::default();
     ws.collect_form_classes = true;
 
     eprintln!("\n== Dumping K=17 mul frontier to {} ==", out_dir.display());
     let start = std::time::Instant::now();
-    let outcome = run_frontier_search_with(&seeds, None, 17, &mut ws).expect("K=17 frontier build");
+    let outcome = run_frontier_search_for_basis_with(basis, &seeds, None, 17, &mut ws)
+        .expect("K=17 frontier build");
     let build_wall = start.elapsed();
     eprintln!("K=17 build wall-clock: {:.2} s", build_wall.as_secs_f64());
     eprintln!("per-level |R_k|: {:?}", outcome.per_level_sizes);

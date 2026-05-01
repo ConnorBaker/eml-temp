@@ -82,14 +82,6 @@ impl SearchBasis {
     pub fn kernel_basis(self) -> KernelBasis {
         self.0
     }
-
-    pub fn kernel_rule_rel(self) -> &'static str {
-        self.kernel_basis().kernel_rule_rel()
-    }
-
-    pub fn kernel_rule_path(self) -> Result<std::path::PathBuf, String> {
-        self.kernel_basis().kernel_rule_path()
-    }
 }
 
 pub fn resolve_base(name: &str) -> Result<Box<dyn Base>, String> {
@@ -120,11 +112,6 @@ mod tests {
         assert_eq!(SearchBasis::Tt.default_basis_leaves(), ["One", "NegInf"]);
         assert_eq!(SearchBasis::Eml.kernel_basis(), KernelBasis::Eml);
         assert_eq!(SearchBasis::Tt.kernel_basis(), KernelBasis::Tt);
-        assert_eq!(
-            SearchBasis::Eml.kernel_rule_rel(),
-            "bases/eml/kernel_rules.egg"
-        );
-        assert_eq!(SearchBasis::Tt.kernel_rule_rel(), "bases/tt/rules.egg");
     }
 
     #[test]

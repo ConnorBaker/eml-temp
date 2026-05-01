@@ -119,14 +119,14 @@ fn kernel_matches_cpu_fingerprint_at_k3() {
     // first:
     //   leaf_types[0] = (assign_id / 4) % 4   (left leaf)
     //   leaf_types[1] =  assign_id % 4         (right leaf)
-    // with 0=One, 1=Var0, 2=Var1, 3=NegInf.
+    // over the minimal search leaf policy: 0=One, 1=Var0, 2=Var1, 3=NegInf.
     assert_eq!(raw.total_trees, 16);
     assert_eq!(raw.fingerprints.len(), 16);
 
     // --- Case 1: eml(Var0, One) = exp(Var0). ---
     // assign_id = 4 → (left=Var0, right=One).
-    // CPU-expected: Exp(Var0) = unary_fp(Exp_disc=6, nullary_fingerprint(Var0_disc=3)).
-    let fp_exp_var0 = unary_fp(6, nullary_fingerprint(3));
+    // CPU-expected: Exp(Var0) = unary_fp(Exp_disc=5, value_fingerprint(Var_disc=3, 0)).
+    let fp_exp_var0 = unary_fp(5, rat_fingerprint_with_disc(3, 0));
     let idx = 4;
     assert_eq!(
         raw.valid[idx], 1,
@@ -141,7 +141,7 @@ fn kernel_matches_cpu_fingerprint_at_k3() {
 
     // --- Case 2: eml(Var1, One) = exp(Var1). ---
     // assign_id = 8 → (left=Var1, right=One).
-    let fp_exp_var1 = unary_fp(6, nullary_fingerprint(4));
+    let fp_exp_var1 = unary_fp(5, rat_fingerprint_with_disc(3, 1));
     let idx = 8;
     assert_eq!(raw.valid[idx], 1, "eml(Var1, One) should be valid");
     assert_eq!(
@@ -195,8 +195,8 @@ fn tt_pilot_hashes_ternary_basis_at_k4() {
     }
 
     fn tt_rat_fingerprint(value: i8) -> u128 {
-        let mut lo = fnv1a_lo_step(fnv1a_lo_init(), 6);
-        let mut hi = fnv1a_hi_step(fnv1a_hi_init(), 6);
+        let mut lo = fnv1a_lo_step(fnv1a_lo_init(), 4);
+        let mut hi = fnv1a_hi_step(fnv1a_hi_init(), 4);
         lo = fnv1a_lo_step(lo, value as i64 as u64);
         hi = fnv1a_hi_step(hi, value as i64 as u64);
         fp128(lo, hi)
@@ -237,9 +237,10 @@ fn tt_frontier_builds_ternary_k4_layer() {
         GpuState::Working => {}
     }
 
-    let seeds = gpu_search::default_binary_seeds_tt();
-    let result =
-        gpu_search::run_frontier_search_tt(&seeds, None, 4).expect("TT frontier K=4 should run");
+    let basis = expr_dag::kernel_syntax::KernelBasis::Tt;
+    let seeds = gpu_search::default_frontier_seeds_for_basis(basis, 2);
+    let result = gpu_search::run_frontier_search_for_basis(basis, &seeds, None, 4)
+        .expect("TT frontier K=4 should run");
     assert_eq!(result.per_level_sizes[0], (1, 4));
     let level4 = result.index.level(4).expect("R_4");
     assert_eq!(level4.stride, 4);
@@ -247,8 +248,8 @@ fn tt_frontier_builds_ternary_k4_layer() {
     for w in level4.arena.chunks_exact(4) {
         assert_eq!(w[3], gpu_search::launch_frontier::OP_BASIS_WITNESS);
         assert!(
-            w[..3].iter().all(|&b| matches!(b, 0 | 1 | 2 | 4)),
-            "TT binary frontier seeds should use leaf bytes 0,1,2,4, got {w:?}"
+            w[..3].iter().all(|&b| matches!(b, 0 | 2 | 4 | 5)),
+            "TT frontier seeds should use minimal leaf bytes 0,2,4,5, got {w:?}"
         );
     }
 }

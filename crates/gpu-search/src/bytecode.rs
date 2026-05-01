@@ -338,7 +338,7 @@ mod tests {
         use expr_dag::{Base, Eml, ExprDag};
 
         let catalan = catalan_table(16);
-        let eml_leaves = Eml.leaves_for(2); // 4 types: One, Var0, Var1, NegInf
+        let eml_leaves = Eml.leaves_for(2); // 4 types: One, Var(0), Var(1), NegInf
 
         let test_points: Vec<(i64, u64, i64, u64)> = vec![(2, 1, 3, 1), (3, 1, 5, 1), (5, 1, 7, 1)];
 

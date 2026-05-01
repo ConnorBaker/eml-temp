@@ -14,8 +14,8 @@
 //! # Per-layer architecture
 //!
 //! 1. The host spawns the basis-appropriate frontier join kernel
-//!    exactly as the in-memory driver does (`run_frontier_search_with`
-//!    / `run_frontier_search_tt_with` in `launch_frontier.rs`). The
+//!    exactly as the in-memory driver does
+//!    (`run_frontier_search_for_basis_with` in `launch_frontier.rs`). The
 //!    kernels are not modified; they still emit `(fp_lo, fp_hi, valid,
 //!    form_class)` buffers per decomposition.
 //! 2. For every decomposition's kernel output, the host drains the
@@ -53,9 +53,7 @@ pub mod spill;
 pub use btree::{DISK_ENTRY_BYTES, EarlyAggBtree, Entry};
 pub use driver::{
     CandidateExtConfig, CandidateExtResult, CandidateExtWorkspace, LayerExtTiming,
-    run_candidate_ext_search, run_candidate_ext_search_for_basis,
-    run_candidate_ext_search_for_basis_with, run_candidate_ext_search_tt,
-    run_candidate_ext_search_tt_with, run_candidate_ext_search_with,
+    run_candidate_ext_search_for_basis, run_candidate_ext_search_for_basis_with,
 };
 pub use merge::kway_merge;
 pub use registry::FpRegistry;

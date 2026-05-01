@@ -8,9 +8,8 @@ use crate::enumerate::{
     fuss_catalan_table, increment_leaf_code_stack, leaf_code_to_stack, num_leaf_types,
     pow_u64_runtime,
 };
-use crate::kernel_rules::{ReductionCacheMeta, ReductionMode, build_reduction_preamble};
+use crate::kernel_rules::{ReductionCacheMeta, build_reduction_preamble};
 use crate::targets::{self, TargetMatch};
-use expr_dag::cost::CostModel;
 use expr_dag::{Base, LeafPolicy, NodeId, SearchDag, target_catalog};
 use rayon::prelude::*;
 use std::fs;
@@ -185,19 +184,7 @@ trait StaticKernelTarget<const TARGET_VARS: usize>: Copy + Send + Sync {
     fn eval(dag: &mut SearchDag, vars: &[NodeId]) -> NodeId;
 }
 
-macro_rules! static_kernel_target {
-    ($name:ident, $target_vars:literal, |$dag:ident, $vars:ident| $body:expr) => {
-        #[derive(Clone, Copy)]
-        struct $name;
-
-        impl StaticKernelTarget<$target_vars> for $name {
-            #[inline(always)]
-            fn eval($dag: &mut SearchDag, $vars: &[NodeId]) -> NodeId {
-                $body
-            }
-        }
-    };
-}
+include!(concat!(env!("OUT_DIR"), "/static_kernel_targets.rs"));
 
 #[derive(Clone, Copy)]
 struct StaticKernelTargetPlan<E, const TARGET_VARS: usize, const NPOINTS: usize> {
@@ -254,29 +241,6 @@ where
     }
 }
 
-static_kernel_target!(TargetExp, 1, |dag, vars| dag.exp(vars[0]));
-static_kernel_target!(TargetLn, 1, |dag, vars| dag.ln(vars[0]));
-static_kernel_target!(TargetNeg, 1, |dag, vars| {
-    target_catalog::kernel_neg(dag, vars[0])
-});
-static_kernel_target!(TargetRecip, 1, |dag, vars| {
-    target_catalog::kernel_recip(dag, vars[0])
-});
-static_kernel_target!(TargetSub, 2, |dag, vars| dag.sub(vars[0], vars[1]));
-static_kernel_target!(TargetAdd, 2, |dag, vars| {
-    target_catalog::kernel_add(dag, vars[0], vars[1])
-});
-static_kernel_target!(TargetMul, 2, |dag, vars| {
-    target_catalog::kernel_mul(dag, vars[0], vars[1])
-});
-static_kernel_target!(TargetDiv, 2, |dag, vars| {
-    let recip = target_catalog::kernel_recip(dag, vars[1]);
-    target_catalog::kernel_mul(dag, vars[0], recip)
-});
-static_kernel_target!(TargetSqr, 1, |dag, vars| {
-    target_catalog::kernel_mul(dag, vars[0], vars[0])
-});
-
 #[derive(Clone, Copy)]
 struct DynamicTarget<'a> {
     target: &'a targets::TargetDef,
@@ -313,6 +277,11 @@ macro_rules! dispatch_static_target_vars {
             1 => $with_vars!(1),
             2 => $with_vars!(2),
             3 => $with_vars!(3),
+            4 => $with_vars!(4),
+            5 => $with_vars!(5),
+            6 => $with_vars!(6),
+            7 => $with_vars!(7),
+            8 => $with_vars!(8),
             _ => $fallback,
         }
     };
@@ -490,21 +459,6 @@ where
             }
         };
     }
-    macro_rules! try_static_rat_targets_for_vars {
-        ($target_vars:literal) => {
-            match target.eval_points.len() {
-                1 => try_static_rat_target!($target_vars, 1),
-                2 => try_static_rat_target!($target_vars, 2),
-                3 => try_static_rat_target!($target_vars, 3),
-                4 => try_static_rat_target!($target_vars, 4),
-                5 => try_static_rat_target!($target_vars, 5),
-                6 => try_static_rat_target!($target_vars, 6),
-                7 => try_static_rat_target!($target_vars, 7),
-                8 => try_static_rat_target!($target_vars, 8),
-                _ => {}
-            }
-        };
-    }
     macro_rules! try_static_kernel_target {
         ($marker:ty, $target_vars:literal, $npoints:literal) => {
             if let Some(static_target) =
@@ -514,38 +468,41 @@ where
             }
         };
     }
-    macro_rules! try_static_kernel_targets_for_vars {
-        ($marker:ty, $target_vars:literal) => {
+    macro_rules! try_static_point_counts {
+        ($invoke:ident, $($args:tt),+) => {
             match target.eval_points.len() {
-                1 => try_static_kernel_target!($marker, $target_vars, 1),
-                2 => try_static_kernel_target!($marker, $target_vars, 2),
-                3 => try_static_kernel_target!($marker, $target_vars, 3),
-                4 => try_static_kernel_target!($marker, $target_vars, 4),
-                5 => try_static_kernel_target!($marker, $target_vars, 5),
-                6 => try_static_kernel_target!($marker, $target_vars, 6),
-                7 => try_static_kernel_target!($marker, $target_vars, 7),
-                8 => try_static_kernel_target!($marker, $target_vars, 8),
+                1 => $invoke!($($args),+, 1),
+                2 => $invoke!($($args),+, 2),
+                3 => $invoke!($($args),+, 3),
+                4 => $invoke!($($args),+, 4),
+                5 => $invoke!($($args),+, 5),
+                6 => $invoke!($($args),+, 6),
+                7 => $invoke!($($args),+, 7),
+                8 => $invoke!($($args),+, 8),
                 _ => {}
             }
         };
     }
-
-    match target.kind {
-        target_catalog::TargetKind::Exp => try_static_kernel_targets_for_vars!(TargetExp, 1),
-        target_catalog::TargetKind::Ln => try_static_kernel_targets_for_vars!(TargetLn, 1),
-        target_catalog::TargetKind::Neg => try_static_kernel_targets_for_vars!(TargetNeg, 1),
-        target_catalog::TargetKind::Recip => try_static_kernel_targets_for_vars!(TargetRecip, 1),
-        target_catalog::TargetKind::Sub => try_static_kernel_targets_for_vars!(TargetSub, 2),
-        target_catalog::TargetKind::Add => try_static_kernel_targets_for_vars!(TargetAdd, 2),
-        target_catalog::TargetKind::Mul => try_static_kernel_targets_for_vars!(TargetMul, 2),
-        target_catalog::TargetKind::Div => try_static_kernel_targets_for_vars!(TargetDiv, 2),
-        target_catalog::TargetKind::Sqr => try_static_kernel_targets_for_vars!(TargetSqr, 1),
-        target_catalog::TargetKind::Half | target_catalog::TargetKind::Sqrt => {}
+    macro_rules! try_static_rat_targets_for_vars {
+        ($target_vars:literal) => {
+            try_static_point_counts!(try_static_rat_target, $target_vars)
+        };
     }
+    macro_rules! try_static_kernel_targets_for_vars {
+        ($marker:ty, $target_vars:literal) => {
+            try_static_point_counts!(try_static_kernel_target, $marker, $target_vars)
+        };
+    }
+
+    dispatch_generated_static_kernel_target!(target.kind, try_static_kernel_targets_for_vars);
     try_static_rat_targets_for_vars!(1);
     try_static_rat_targets_for_vars!(2);
     try_static_rat_targets_for_vars!(3);
     try_static_rat_targets_for_vars!(4);
+    try_static_rat_targets_for_vars!(5);
+    try_static_rat_targets_for_vars!(6);
+    try_static_rat_targets_for_vars!(7);
+    try_static_rat_targets_for_vars!(8);
     search_at_k_core(k, base, shape_counts, leaf_map, DynamicTarget { target })
 }
 
@@ -846,8 +803,6 @@ fn write_cache_entry(
 /// Reads existing reductions.csv and skips targets that are already cached.
 pub fn cmd_generate(
     base: &dyn Base,
-    cost_model: &CostModel,
-    rule_files: &[String],
     bench_dir: &str,
     reductions_path: &str,
     target_list: &str,
@@ -862,19 +817,14 @@ pub fn cmd_generate(
         );
         std::process::exit(1);
     }
-    let (preamble, reduction_mode) = build_reduction_preamble(base, cost_model, rule_files)
-        .unwrap_or_else(|e| {
-            eprintln!("reduction preamble: {e}");
-            std::process::exit(1);
-        });
-    if matches!(reduction_mode, ReductionMode::Kernel(_)) {
-        eprintln!(
-            "Using generated {} kernel-rule oracle for reductions",
-            base.name()
-        );
-    } else {
-        eprintln!("Using explicit custom egglog rule files for reductions");
-    }
+    let (preamble, reduction_mode) = build_reduction_preamble(base).unwrap_or_else(|e| {
+        eprintln!("reduction preamble: {e}");
+        std::process::exit(1);
+    });
+    eprintln!(
+        "Using generated {} kernel-rule oracle for reductions",
+        base.name()
+    );
     let cache_meta = reduction_mode.cache_meta(base.name(), &preamble);
 
     let target_names: Vec<&str> = if target_list == "all" {
@@ -916,14 +866,14 @@ pub fn cmd_generate(
 
     for name in &target_names {
         if let Some(entry) = cache.get(*name) {
-            let compatible =
-                reduction_mode.cache_entry_compatible(&entry.meta, &cache_meta, &entry.reduction);
+            let metadata_matches =
+                reduction_mode.cache_entry_matches(&entry.meta, &cache_meta, &entry.reduction);
             let cached_k = entry.k;
-            if compatible {
+            if metadata_matches {
                 eprintln!("=== {name}: cached (K={cached_k}) ===");
                 continue;
             }
-            eprintln!("=== {name}: cached reduction metadata is incompatible; recomputing ===");
+            eprintln!("=== {name}: cached reduction metadata changed; recomputing ===");
         }
 
         let target = match targets::get_target(name) {
@@ -994,9 +944,8 @@ pub fn cmd_generate(
         let (sexp, k) = &hits[0];
         eprintln!("  {name}: K={k}");
 
-        // Reduce via egglog. The default path expands search-basis trees into
-        // the generated kernel vocabulary first; explicit --rules preserves the
-        // older caller-selected vocabulary.
+        // Reduce via egglog after expanding search-basis trees into the
+        // generated kernel vocabulary.
         let reduction = match reduction_mode.input_sexp(sexp) {
             Ok(reduction_input) => match reduction_mode.reduce(&preamble, &reduction_input) {
                 Ok(r) => r,

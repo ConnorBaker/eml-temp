@@ -41,7 +41,7 @@ namespace backend::gpu {
 template <class Tag, class K>
 inline constexpr uint8_t disc_for_v = index_of_v<K, typename BasisTraits<Tag>::kinds>;
 
-// ---------- MatchAppliesAt: compile-time kind compatibility ----------
+// ---------- MatchAppliesAt: compile-time kind applicability ----------
 //
 // Structural check: given a Match `M`, does its outer Shape
 // match the operator Op and positional child kinds Ks...?

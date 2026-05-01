@@ -240,20 +240,14 @@ fn kernel_entry_name(
     workload: KernelWorkloadSpec,
     target_vars: usize,
 ) -> String {
-    match (basis, workload) {
-        (KernelBasis::Eml, KernelWorkloadSpec::Search) => {
-            format!("search_kernel_rewrite_vars{target_vars}_batched")
-        }
-        (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => {
-            format!("pilot_fingerprint_kernel_vars{target_vars}_batched")
-        }
-        (_, KernelWorkloadSpec::Search) => {
+    match workload {
+        KernelWorkloadSpec::Search => {
             format!(
                 "search_kernel_{}_vars{target_vars}_batched",
                 basis_code_ident(basis)
             )
         }
-        (_, KernelWorkloadSpec::Pilot) => format!(
+        KernelWorkloadSpec::Pilot => format!(
             "pilot_fingerprint_kernel_{}_vars{target_vars}_batched",
             basis_code_ident(basis)
         ),
@@ -269,14 +263,10 @@ fn kernel_const_ident(
         KernelWorkloadSpec::Search => "SEARCH",
         KernelWorkloadSpec::Pilot => "PILOT",
     };
-    if basis == KernelBasis::Eml {
-        format!("{workload_name}_VARS{target_vars}")
-    } else {
-        format!(
-            "{}_{workload_name}_VARS{target_vars}",
-            basis_const_prefix(basis)
-        )
-    }
+    format!(
+        "{}_{workload_name}_VARS{target_vars}",
+        basis_const_prefix(basis)
+    )
 }
 
 fn basis_kernel_specializations()
@@ -304,14 +294,6 @@ fn basis_kernel_specializations()
     })
 }
 
-fn target_vars_variant(target_vars: usize) -> String {
-    assert!(
-        (1..=8).contains(&target_vars),
-        "generated CUDA TargetVars supports Vars1..Vars8, got {target_vars}"
-    );
-    format!("Vars{target_vars}")
-}
-
 fn generated_entrypoint_src_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
     format!(
         "generated_kernel_{}_{}.cu",
@@ -325,18 +307,6 @@ fn generated_frontier_src_name(basis: KernelBasis) -> String {
 }
 
 fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
-    if basis == KernelBasis::Eml && workload == KernelWorkloadSpec::Search {
-        return "kernel_search".to_string();
-    }
-    if basis == KernelBasis::Eml && workload == KernelWorkloadSpec::Pilot {
-        return "kernel_pilot".to_string();
-    }
-    if basis == KernelBasis::Tt && workload == KernelWorkloadSpec::Search {
-        return "kernel_tt".to_string();
-    }
-    if basis == KernelBasis::Tt && workload == KernelWorkloadSpec::Pilot {
-        return "kernel_tt_pilot".to_string();
-    }
     format!(
         "kernel_{}_{}",
         basis_code_ident(basis),
@@ -345,71 +315,40 @@ fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String
 }
 
 fn kernel_module_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
-    match (basis, workload) {
-        (KernelBasis::Eml, KernelWorkloadSpec::Search) => "search".to_string(),
-        (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => "pilot".to_string(),
-        _ => format!("{}-{}", basis.as_str(), workload_name(workload)),
-    }
+    format!("{}-{}", basis.as_str(), workload_name(workload))
 }
 
 fn frontier_entry_name(basis: KernelBasis) -> Option<String> {
-    match basis.arity() {
-        2 if basis == KernelBasis::Eml => Some("frontier_join_kernel_binary".to_string()),
-        2 => Some(format!(
-            "frontier_join_kernel_{}_binary",
-            basis_code_ident(basis)
-        )),
-        3 if basis == KernelBasis::Tt => Some("frontier_join_kernel_tt_ternary".to_string()),
-        3 => Some(format!(
-            "frontier_join_kernel_{}_ternary",
-            basis_code_ident(basis)
-        )),
-        _ => None,
+    if basis.arity() < 2 {
+        return None;
     }
+    Some(format!(
+        "frontier_join_kernel_{}_arity{}",
+        basis_code_ident(basis),
+        basis.arity()
+    ))
 }
 
 fn frontier_kernel_const_ident(basis: KernelBasis) -> Option<String> {
-    match basis.arity() {
-        2 if basis == KernelBasis::Eml => Some("FRONTIER_BINARY".to_string()),
-        2 => Some(format!("{}_FRONTIER_BINARY", basis_const_prefix(basis))),
-        3 if basis == KernelBasis::Tt => Some("TT_FRONTIER_TERNARY".to_string()),
-        3 => Some(format!("{}_FRONTIER_TERNARY", basis_const_prefix(basis))),
-        _ => None,
+    if basis.arity() < 2 {
+        return None;
     }
-}
-
-fn frontier_define_macro(basis: KernelBasis) -> Option<&'static str> {
-    match basis.arity() {
-        2 => Some("GPU_SEARCH_DEFINE_BINARY_FRONTIER_KERNEL"),
-        3 => Some("GPU_SEARCH_DEFINE_TERNARY_FRONTIER_KERNEL"),
-        _ => None,
-    }
+    Some(format!(
+        "{}_FRONTIER_ARITY{}",
+        basis_const_prefix(basis),
+        basis.arity()
+    ))
 }
 
 fn frontier_kernel_image_stem(basis: KernelBasis) -> Option<String> {
-    if basis == KernelBasis::Eml {
-        return Some("kernel_frontier".to_string());
-    }
-    if basis == KernelBasis::Tt {
-        return Some("kernel_tt_frontier".to_string());
-    }
     frontier_entry_name(basis).map(|_| format!("kernel_{}_frontier", basis_code_ident(basis)))
 }
 
 fn frontier_module_ident_for(basis: KernelBasis) -> Option<String> {
-    if basis == KernelBasis::Eml {
-        return Some("FRONTIER".to_string());
-    }
-    if basis == KernelBasis::Tt {
-        return Some("TT_FRONTIER".to_string());
-    }
     frontier_entry_name(basis).map(|_| format!("{}_FRONTIER", basis_const_prefix(basis)))
 }
 
 fn frontier_module_name(basis: KernelBasis) -> Option<String> {
-    if basis == KernelBasis::Eml {
-        return Some("frontier".to_string());
-    }
     frontier_entry_name(basis).map(|_| format!("{}-frontier", basis.as_str()))
 }
 
@@ -511,20 +450,21 @@ fn render_cuda_basis_expr(expr: &BasisExpr, basis_ty: &str) -> String {
 }
 
 fn render_var_list(namespace: &str, max_vars: usize) -> String {
-    (0..max_vars)
-        .map(|idx| format!("syntax::{namespace}::Var{idx}"))
-        .collect::<Vec<_>>()
-        .join(", ")
+    if max_vars == 0 {
+        String::new()
+    } else {
+        format!("syntax::{namespace}::Var")
+    }
 }
 
 fn render_leaf_enum(max_vars: usize) -> String {
-    let mut leaves = vec!["ONE".to_string()];
-    leaves.extend((0..max_vars).map(|idx| format!("VAR{idx}")));
-    leaves.extend([
+    let mut leaves = vec![
         "NEGINF".to_string(),
         "ZERO".to_string(),
+        "ONE".to_string(),
         "POSINF".to_string(),
-    ]);
+    ];
+    leaves.extend((0..max_vars).map(|idx| format!("VAR{idx}")));
     leaves.push("NUM_LEAVES_".to_string());
     leaves.join(", ")
 }
@@ -538,10 +478,8 @@ fn generated_basis_kind_specs() -> Vec<(String, String, u8, u8)> {
             specs.push((base.clone(), kind.to_string(), disc, 0));
             disc += 1;
         }
-        for idx in 0..basis.max_vars() {
-            specs.push((base.clone(), format!("Var{idx}"), disc, 2));
-            disc += 1;
-        }
+        specs.push((base.clone(), "Var".to_string(), disc, 2));
+        disc += 1;
         for (kind, priority) in [
             ("Rat", 1u8),
             ("Exp", 3),
@@ -723,7 +661,6 @@ fn write_generated_search_basis(out_dir: &str, basis: KernelBasis) {
          #include \"backend/gpu/{ns}/traits.cuh\"\n\
          #include \"backend/gpu/{ns}/handlers.cuh\"\n\
          #include \"theory/{ns}/theory.cuh\"\n\
-         #include \"theory/{ns}/audits.cuh\"\n\
          #include \"rewrite_kernel_config.cuh\"\n\
          #include \"search_basis_common.cuh\"\n\
          \n\
@@ -760,42 +697,11 @@ fn write_generated_search_basis(out_dir: &str, basis: KernelBasis) {
 
 fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
     let ns = basis_code_ident(basis);
-    let max_vars = basis.max_vars();
-    let var_structs = (0..max_vars)
-        .map(|idx| {
-            format!(
-                "struct Var{idx} : NullaryKind<finite_t> {{\n\
-                 \x20\x20\x20\x20static constexpr std::string_view egglog_name = \"Var{idx}\";\n\
-                 }};"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let vars = (0..max_vars)
-        .map(|idx| format!("Var{idx}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let comma_vars = if vars.is_empty() {
-        String::new()
-    } else {
-        format!("{vars}, ")
-    };
-    let var_priorities = (0..max_vars)
-        .map(|idx| {
-            format!(
-                "template <> struct KindPriority<Var{idx}> : std::integral_constant<uint8_t, 2> {{}};"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
     let table_items = [
         "kind_priority_v<Undef>".to_string(),
         "kind_priority_v<NegInf>".to_string(),
         "kind_priority_v<PosInf>".to_string(),
-    ]
-    .into_iter()
-    .chain((0..max_vars).map(|idx| format!("kind_priority_v<Var{idx}>")))
-    .chain([
+        "kind_priority_v<Var>".to_string(),
         "kind_priority_v<Rat>".to_string(),
         "kind_priority_v<Exp>".to_string(),
         "kind_priority_v<Ln>".to_string(),
@@ -803,26 +709,10 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
         "kind_priority_v<Sub>".to_string(),
         "kind_priority_v<Add>".to_string(),
         "kind_priority_v<Mul>".to_string(),
-    ])
+    ]
+    .into_iter()
     .collect::<Vec<_>>()
     .join(",\n        ");
-    let var_asserts = (0..max_vars)
-        .map(|idx| {
-            format!(
-                "static_assert(priority_of_disc(disc_v<Var{idx}>) == 2, \"Var{idx} priority\");"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let var_order_assert = if max_vars >= 2 {
-        "static_assert(!commutative_needs_swap(disc_v<Var0>, 5, disc_v<Var1>, 7),\n\
-                      \"Var0 idx 5 precedes Var1 idx 7 within variable priority band\");\n\
-         static_assert( commutative_needs_swap(disc_v<Var1>, 7, disc_v<Var0>, 5),\n\
-                      \"Var1 idx 7 must swap past Var0 idx 5\");"
-            .to_string()
-    } else {
-        String::new()
-    };
     let contents = format!(
         "#pragma once\n\
          \n\
@@ -840,7 +730,7 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
          struct Undef  : NullaryKind<nonfinite_t> {{ static constexpr std::string_view egglog_name = \"Undef\"; }};\n\
          struct NegInf : NullaryKind<nonfinite_t> {{ static constexpr std::string_view egglog_name = \"NegInf\"; }};\n\
          struct PosInf : NullaryKind<nonfinite_t> {{ static constexpr std::string_view egglog_name = \"PosInf\"; }};\n\
-         {var_structs}\n\
+         struct Var    : ValueKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Var\"; }};\n\
          struct Rat    : ValueKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Rat\"; }};\n\
          struct Exp    : UnaryKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Exp\"; }};\n\
          struct Ln     : UnaryKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Ln\"; }};\n\
@@ -849,7 +739,7 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
          struct Add    : BinaryKind<finite_t, commutative_t> {{ static constexpr std::string_view egglog_name = \"Add\"; }};\n\
          struct Mul    : BinaryKind<finite_t, commutative_t> {{ static constexpr std::string_view egglog_name = \"Mul\"; }};\n\
          \n\
-         using Kinds = std::tuple<Undef, NegInf, PosInf, {comma_vars}Rat, Exp, Ln, Recip, Sub, Add, Mul>;\n\
+         using Kinds = std::tuple<Undef, NegInf, PosInf, Var, Rat, Exp, Ln, Recip, Sub, Add, Mul>;\n\
          \n\
          template <class K>\n\
          using KindTraits = syntax::KindTraitsFor<Kinds, K>;\n\
@@ -872,8 +762,8 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
          template <> struct KindPriority<Undef>  : std::integral_constant<uint8_t, 0> {{}};\n\
          template <> struct KindPriority<NegInf> : std::integral_constant<uint8_t, 0> {{}};\n\
          template <> struct KindPriority<PosInf> : std::integral_constant<uint8_t, 0> {{}};\n\
+         template <> struct KindPriority<Var>    : std::integral_constant<uint8_t, 2> {{}};\n\
          template <> struct KindPriority<Rat>    : std::integral_constant<uint8_t, 1> {{}};\n\
-         {var_priorities}\n\
          \n\
          template <Kind K> inline constexpr uint8_t kind_priority_v = KindPriority<K>::value;\n\
          \n\
@@ -897,7 +787,7 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
          static_assert(priority_of_disc(disc_v<NegInf>) == 0, \"NegInf priority\");\n\
          static_assert(priority_of_disc(disc_v<PosInf>) == 0, \"PosInf priority\");\n\
          static_assert(priority_of_disc(disc_v<Rat>)    == 1, \"Rat priority\");\n\
-         {var_asserts}\n\
+         static_assert(priority_of_disc(disc_v<Var>)    == 2, \"Var priority\");\n\
          static_assert(priority_of_disc(disc_v<Mul>)    == 3, \"Mul priority\");\n\
          static_assert(priority_of_disc(disc_v<Recip>)  == 3, \"Recip priority\");\n\
          static_assert(!commutative_needs_swap(disc_v<Rat>, 9, disc_v<Mul>, 0),\n\
@@ -908,12 +798,15 @@ fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
                        \"Within a priority band, lower pool idx wins\");\n\
          static_assert( commutative_needs_swap(disc_v<Recip>, 7, disc_v<Mul>, 3),\n\
                        \"Within a priority band, higher pool idx swaps\");\n\
-         {var_order_assert}\n\
+         static_assert(!commutative_needs_swap(disc_v<Var>, 5, disc_v<Var>, 7),\n\
+                       \"Var0 idx 5 precedes Var1 idx 7 within variable priority band\");\n\
+         static_assert( commutative_needs_swap(disc_v<Var>, 7, disc_v<Var>, 5),\n\
+                       \"Var1 idx 7 must swap past Var0 idx 5\");\n\
          static_assert(!commutative_needs_swap(disc_v<Rat>, 7, disc_v<Rat>, 7),\n\
                        \"identical (disc, idx) must not trigger swap\");\n\
          \n\
          }}  // namespace syntax::{ns}\n",
-        kind_count = max_vars + 10,
+        kind_count = 11,
     );
     write_file(
         out_dir,
@@ -1033,7 +926,7 @@ fn write_generated_theory_seeds(out_dir: &str, basis: KernelBasis) {
     let var_aliases = (0..max_vars)
         .map(|idx| {
             let seed_idx = idx + 5;
-            format!("using CanonVar{idx} = CanonicalSeed<syntax::{ns}::Var{idx}, {seed_idx}>;")
+            format!("using CanonVar{idx} = CanonicalSeed<syntax::{ns}::Var, {seed_idx}, {idx}>;")
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -1592,12 +1485,13 @@ fn write_generated_backend_traits(out_dir: &str, basis: KernelBasis) {
              using pos_inf_kind = syntax::{ns}::PosInf;\n\
          \n\
              static constexpr bool hash_kinds_contiguous = true;\n\
-             static constexpr uint8_t hash_value_disc = syntax::{ns}::disc_v<syntax::{ns}::Rat>;\n\
+             static constexpr uint8_t hash_first_value_disc = syntax::{ns}::disc_v<syntax::{ns}::Var>;\n\
+             static constexpr uint8_t hash_last_value_disc = syntax::{ns}::disc_v<syntax::{ns}::Rat>;\n\
              static constexpr uint8_t hash_first_unary_disc = syntax::{ns}::disc_v<syntax::{ns}::Exp>;\n\
              static constexpr uint8_t hash_last_unary_disc = syntax::{ns}::disc_v<syntax::{ns}::Recip>;\n\
              static constexpr uint8_t hash_first_commutative_disc = syntax::{ns}::disc_v<syntax::{ns}::Add>;\n\
-             static_assert(hash_value_disc + 1 == hash_first_unary_disc,\n\
-                           \"{pascal} hash fast path assumes Rat precedes unary kinds\");\n\
+             static_assert(hash_last_value_disc + 1 == hash_first_unary_disc,\n\
+                           \"{pascal} hash fast path assumes value kinds precede unary kinds\");\n\
              static_assert(hash_last_unary_disc + 2 == hash_first_commutative_disc,\n\
                            \"{pascal} hash fast path assumes Sub lies between unary and commutative kinds\");\n\
          \n\
@@ -2242,7 +2136,7 @@ fn write_generated_kernel_entrypoint_source(
                      \x20\x20\x20\x20{}, {}, {})",
                     kernel_entry_name(basis, workload, target_vars),
                     basis_ty,
-                    target_vars_variant(target_vars)
+                    target_vars
                 )
             })
             .collect::<Vec<_>>()
@@ -2256,7 +2150,7 @@ fn write_generated_kernel_entrypoint_source(
                      \x20\x20\x20\x20{}, {}, {})",
                     kernel_entry_name(basis, workload, target_vars),
                     basis_ty,
-                    target_vars_variant(target_vars)
+                    target_vars
                 )
             })
             .collect::<Vec<_>>()
@@ -2282,24 +2176,63 @@ fn write_generated_frontier_entrypoint_source(out_dir: &str, basis: KernelBasis)
     let Some(entry_name) = frontier_entry_name(basis) else {
         return;
     };
-    let Some(define_macro) = frontier_define_macro(basis) else {
-        return;
-    };
     let ns = basis_code_ident(basis);
     let basis_ty = basis_search_ty(basis);
     let source_name = generated_frontier_src_name(basis);
+    let body = render_frontier_entrypoint(&entry_name, &basis_ty, basis.arity() as usize);
     let contents = format!(
         "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
          \n\
          #include \"generated_search_basis_{ns}.cuh\"\n\
-         #include \"kernel_entrypoint_macros.cuh\"\n\
          #include \"kernel_pilot_fingerprint.cuh\"\n\
          #include \"kernel_frontier.cuh\"\n\
          \n\
-         {define_macro}(\n\
-         \x20\x20\x20\x20{entry_name}, {basis_ty})\n"
+         {body}\n"
     );
     write_file(out_dir, source_name, contents);
+}
+
+fn render_frontier_entrypoint(entry_name: &str, basis_ty: &str, arity: usize) -> String {
+    let child_params = (0..arity)
+        .map(|idx| {
+            format!(
+                "    const uint8_t* __restrict__ witnesses_{idx},\n\
+                 \x20\x20\x20\x20uint32_t       witness_len_{idx},\n\
+                 \x20\x20\x20\x20uint32_t       num_{idx}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let witnesses = (0..arity)
+        .map(|idx| format!("witnesses_{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let witness_lens = (0..arity)
+        .map(|idx| format!("witness_len_{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let counts = (0..arity)
+        .map(|idx| format!("num_{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "extern \"C\" __global__ void {entry_name}(\n\
+{child_params},\n\
+         \x20\x20\x20\x20uint64_t*      fingerprints_lo_out,\n\
+         \x20\x20\x20\x20uint64_t*      fingerprints_hi_out,\n\
+         \x20\x20\x20\x20uint8_t*       valid_out,\n\
+         \x20\x20\x20\x20uint8_t*       form_class_out,\n\
+         \x20\x20\x20\x20uint32_t*      overflow_count\n\
+         ) {{\n\
+         \x20\x20\x20\x20const uint8_t* const witnesses[{arity}] = {{ {witnesses} }};\n\
+         \x20\x20\x20\x20const uint32_t witness_lens[{arity}] = {{ {witness_lens} }};\n\
+         \x20\x20\x20\x20const uint32_t counts[{arity}] = {{ {counts} }};\n\
+         \x20\x20\x20\x20frontier_join_kernel_impl<{basis_ty}>(\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20witnesses, witness_lens, counts,\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fingerprints_lo_out, fingerprints_hi_out,\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20valid_out, form_class_out, overflow_count);\n\
+         }}"
+    )
 }
 
 fn write_generated_egglog_emit_dispatch(out_dir: &str) {
@@ -2492,15 +2425,11 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
 }
 
 fn module_ident_for(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
-    match (basis, workload) {
-        (KernelBasis::Eml, KernelWorkloadSpec::Search) => "SEARCH".to_string(),
-        (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => "PILOT".to_string(),
-        _ => format!(
-            "{}_{}",
-            basis_const_prefix(basis),
-            workload_name(workload).to_ascii_uppercase()
-        ),
-    }
+    format!(
+        "{}_{}",
+        basis_const_prefix(basis),
+        workload_name(workload).to_ascii_uppercase()
+    )
 }
 
 fn main() {

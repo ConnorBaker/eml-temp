@@ -2,8 +2,8 @@
 
 This document specifies the GPU search kernel's layered design as
 currently implemented. It captures: (a) the canonical form and
-reduction measure the EML basis commits to; (b) the four-layer
-architecture (syntax / rewrite library / GPU backend / EML theory);
+reduction measure generated bases commit to; (b) the four-layer
+architecture (syntax / rewrite library / GPU backend / basis theory);
 (c) the library's DSLs, normalization, classification, shape
 extraction, Plan metaprogram, and audit machinery; (d) the backend's
 `Lower` interface and synthesized continuation registry; (e) the
@@ -17,12 +17,12 @@ redesign.
 
 ## Constraints
 
-- **Single basis per kernel image.** EML has full search, pilot,
-  frontier, scatter, and audit support. TT (ternary T operator) has
-  its own theory, GPU backend shape layer, search kernel image, pilot
-  kernel image, ternary frontier kernel image, and a generated
-  kernel-rule egglog oracle for host equiv-audit. Coexistence of
-  multiple bases in one CUDA translation unit is not a goal.
+- **Single basis per kernel image.** Each active basis registry entry gets
+  its own generated syntax, theory, GPU backend shape layer, search kernel
+  image, pilot kernel image, frontier kernel image when arity is within the
+  generated frontier bound, and generated kernel-rule egglog oracle for host
+  equiv-audit. Coexistence of multiple bases in one CUDA translation unit is
+  not a goal.
 - **Compile-time erasure.** All abstraction machinery resolves at
   template instantiation time. The generated PTX matches — within
   inliner noise — what a hand-written specialized kernel would
@@ -52,7 +52,7 @@ redesign.
 Baseline performance (mul K=17, sm_89) is ~77-80 ms / 38-40 regs /
 82% occupancy. The 2026-04-30 `tree-search bench mul --max-k 17
 --runs 1` spot-check measured 80.20 ms / 40 regs / 82.06% occupancy
-for `search_kernel_rewrite_vars2_batched`. Every abstraction change is
+for `search_kernel_eml_vars2_batched`. Every abstraction change is
 verified with `ncu` and `cargo bench -p tree-search` before/after.
 
 ---
@@ -90,7 +90,7 @@ order on kinds (`syntax/eml/kinds.cuh::KindPriority`):
 | --- | --- |
 | 0 (special) | `Undef`, `NegInf`, `PosInf` |
 | 1 (literals) | `Rat` |
-| 2 (variables) | `Var0`, `Var1` |
+| 2 (variables) | `Var` |
 | 3 (compound) | `Recip`, `Ln`, `Exp`, `Mul`, `Sub`, `Add` |
 
 Within a band, tie-breaks are deterministic (lower pool index wins
@@ -98,7 +98,7 @@ position 0). The ordering depends only on the structure of the
 Exprs, not on their allocation order across threads.
 
 Consequence: `Mul(1, x)` and `Mul(x, 1)` both canonicalize to
-`Mul(1, x)` because `Rat` has priority 1 and `Var0` has priority 2.
+`Mul(1, x)` because `Rat` has priority 1 and `Var` has priority 2.
 Rules are authored in the canonical form only —
 `Shape<Mul, Exactly<One>, Var<0>> → Return<Ref<0>>` covers both
 input orderings. The mirror pairs that a pool-index ordering would
@@ -189,7 +189,7 @@ crates/gpu-search/src/
 │   │   ├── arity.cuh               # rewrite::ArityOf / KindsAllowed
 │   │   │                           # specializations.
 │   │   └── dispatch.cuh            # visit_expr kind-visitor.
-│   └── tt/                         # TT kind universe, including Var2.
+│   └── tt/                         # TT kind universe, sharing parametric Var.
 │
 ├── rewrite/                        # namespace: rewrite::
 │   [AST, DSL, normalization, classification, shape extraction,
@@ -429,7 +429,7 @@ namespace rewrite {
 `ArityOf<Op>` and `KindsAllowed<Op>` specializations live in
 `syntax/eml/arity.cuh`; the `Kinds` tuple in
 `syntax/eml/kinds.cuh` is the EML kind universe (`Undef`,
-`NegInf`, `PosInf`, `Var0`, `Var1`, `Rat`, `Exp`, `Ln`, `Recip`,
+`NegInf`, `PosInf`, `Var`, `Rat`, `Exp`, `Ln`, `Recip`,
 `Sub`, `Add`, `Mul`).
 
 Seeds and sorts are intentionally not in the signature. Seeds are
@@ -2033,8 +2033,9 @@ and (in principle) correctness. Mitigations:
 
 ### Risk: debuggability
 
-When a simplification fires wrong, the stack trace points into
-`InterpretForRuntime<EmlBackend, EmlTheory, Mul, Rat, Var0>::run`.
+When a simplification fires wrong, the stack trace points into a
+fully instantiated interpreter such as
+`InterpretForRuntime<EmlBackend, EmlTheory, Mul, Rat, Var>::run`.
 Mitigations:
 
 - Every `Rule` carries `Meta::name` (enforced by `AllRulesNamed`).
@@ -2125,9 +2126,9 @@ The abstraction-first pieces for TT search have landed:
   counts (ordinary Catalan for EML's binary case), and
   `rewrite_search_kernel.cuh` pops a compile-time-known basis arity
   into a fixed-size child array before calling `Basis::combine`.
-  Host search/generation steps K by `base.arity()` and rejects CPU
-  search for non-binary bases until the CPU `ExprDag` surface grows
-  a TT evaluator.
+  Host search/generation steps K by `base.arity()`, and CPU enumeration uses
+  generated `StaticKernelBase<IDX, ARITY, UNDEF_LEFT>` specializations rather
+  than dedicated EML/TT evaluators.
 
 - **Shared `theory::common::standard_rules::` layer** (landed).
   EML and TT import the same rule templates parameterized over
@@ -2165,17 +2166,17 @@ The abstraction-first pieces for TT search have landed:
   kernels. TT pilot shares the generic pilot loop and basis-derived
   pool fingerprinting. TT frontier uses a generated frontier entrypoint
   TU plus the arity-aware host frontier loop:
-  valid TT frontier sizes satisfy `K = 3*n + 1`, witness leaves use
-  TT's `0,1,2,4` binary alphabet, and target fingerprints use TT disc
-  constants.
+  valid TT frontier sizes satisfy `K = 3*n + 1`, witness leaves use the
+  basis-independent concrete alphabet `{NegInf, Zero, One, PosInf, Vars...}`,
+  and target fingerprints use TT disc constants.
 
-EML and TT equiv-audit are wired through checked-in generated kernel
-rule files: `bases/eml/kernel_rules.egg` and `bases/tt/rules.egg`.
-Both are emitted by `tests/egglog_emit/driver.cu` from
+EML and TT equiv-audit are wired through the generated kernel-rule
+oracle. The Rust renderer is checked against `tests/egglog_emit/driver.cu`,
+which emits the C++ template renderer's
 `rewrite::renderers::egglog_preamble<Theory>()` plus
 `rewrite::render_theory<EgglogRuleRenderer, Theory, Theory::Sig>()`.
 The Rust audit path expands each search-basis witness inline into the
-kernel canonical algebra (`Rat BigRat`, `Var0/1/2`, `Ln`, `Recip`)
+kernel canonical algebra (`Rat BigRat`, indexed `Var`, `Ln`, `Recip`)
 rather than emitting `(EML ...)` or `(T ...)` constructors, because
 those are search-basis operators and not canonical-form kinds. A
 regression test compares each checked-in file byte-for-byte against
@@ -2217,10 +2218,10 @@ structurally and need no separate follow-up:
 
 ### Risk: `Target` / `build_target` integration
 
-`Targets = std::tuple<TargetExp, TargetLn, ...>` in the generated
-search-basis header describes search endpoints (the expressions
-the search compares against), not rewrite rules. The rewrite
-framework must not accidentally absorb them into its machinery.
+`StandardTargets<Basis> = std::tuple<...>` in the generated target
+header describes search endpoints (the expressions the search compares
+against), not rewrite rules. The rewrite framework must not accidentally
+absorb them into its machinery.
 
 **Mitigation**: `Target` types stay outside the `rewrite::` and
 `backend::gpu::` namespaces. The two systems communicate only
@@ -2378,7 +2379,7 @@ three-variable target plumbing is a later extension.
 
 | File | Role |
 | --- | --- |
-| `seeds.cuh` | Parallel to `theory/eml/seeds.cuh`, plus `CanonVar2` (T is 3-variable) |
+| `seeds.cuh` | Generated canonical seeds for TT's configured variable count |
 | `domains.cuh` | Same `HasUndef` / `FiniteDomain` / `HasOneInfinite` family, on `syntax::tt::*` kinds |
 | `theory.cuh` | `TtTheory` + `ProgramFor<Op>` for each canonical-form op, importing the shared EML-shaped algebraic rules and TT's syntax/seeds/domains |
 | `compute_properties.cuh` | `theory_properties_of<Prim>` on TT seeds plus `OverflowPolicy`, `BackendRatIntern`, and `BackendInternFor` bridges for TT State |
@@ -2409,7 +2410,7 @@ asserts every `static_assert` passes.
 | `eml/expr.cuh` | Runtime `Expr` / `Id<K>` / `Node` handles |
 | `eml/arity.cuh` | `rewrite::ArityOf<Op>` / `KindsAllowed<Op>` specializations |
 | `eml/dispatch.cuh` | `visit_expr` kind-visitor (compile-time exhaustiveness checked) |
-| `tt/kinds.cuh` | TT kind tags (parallel to EML, adds `Var2`) + `Kinds` tuple + priority table |
+| `tt/kinds.cuh` | TT kind tags (parallel to EML, sharing indexed `Var`) + `Kinds` tuple + priority table |
 | `tt/expr.cuh` | TT runtime `Expr` / `Id<K>` / `Node` handles (parallel to EML's) |
 | `tt/arity.cuh` | `rewrite::ArityOf` / `KindsAllowed` / `IsCommutative` specializations for TT's ops |
 | `tt/dispatch.cuh` | `visit_expr` kind-visitor over `syntax::tt::Kinds` |
@@ -2424,12 +2425,9 @@ asserts every `static_assert` passes.
 | generated search-basis header | Leaf alphabet, basis `combine`, `Target` dispatch |
 | `kernel_pilot_fingerprint.cuh` | Basis-generic `pool_subtree_hash` + pilot implementation template |
 | `kernel_frontier.cuh` | Frontier implementation template |
-| generated `kernel_search` TU | EML search kernel entries (`search_kernel_rewrite_vars{1,2}_batched`) |
-| generated `kernel_tt` TU | TT search kernel entries (`search_kernel_tt_vars{1,2}_batched`) |
-| generated `kernel_pilot` TU | EML pilot kernel entries (`pilot_fingerprint_kernel_vars{1,2}_batched`) |
-| generated `kernel_tt_pilot` TU | TT pilot kernel entries (`pilot_fingerprint_kernel_tt_vars{1,2,3}_batched`) |
-| generated `kernel_frontier` TU | EML frontier kernel entry (`frontier_join_kernel_binary`) |
-| generated `kernel_tt_frontier` TU | TT frontier kernel entry (`frontier_join_kernel_tt_ternary`) |
+| generated `kernel_<base>_search` TU | search kernel entries (`search_kernel_<base>_vars<N>_batched`) |
+| generated `kernel_<base>_pilot` TU | pilot kernel entries (`pilot_fingerprint_kernel_<base>_vars<N>_batched`) |
+| generated `kernel_<base>_frontier` TU | frontier kernel entries (`frontier_join_kernel_<base>_arity<N>`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
 | `kernel_scheme_a.cu` | Optional Scheme A frontier entry (`frontier_join_kernel_binary_scheme_a`, feature `scheme-a`) |
 
@@ -2449,9 +2447,8 @@ asserts every `static_assert` passes.
 
 ### Build
 
-`build.rs` compiles seven default PTX artifacts and seven exact-arch
-CUBIN images from generated search/pilot/frontier TUs plus checked-in
-scatter TUs. Runtime launchers load
+`build.rs` compiles one search, pilot, and frontier PTX/CUBIN pair per
+registered kernel basis, plus checked-in scatter TUs. Runtime launchers load
 the embedded CUBIN by default to avoid driver PTX JIT; PTX remains
 available for invariants and explicit `KERNEL_PTX_*` debug overrides.
 With `--features scheme-a`, the script adds an extra PTX/CUBIN pair for
@@ -2459,11 +2456,11 @@ the 64-bit frontier variant:
 
 | Source | PTX env var | CUBIN env var |
 | --- | --- | --- |
-| generated EML search TU | `GPU_SEARCH_KERNEL_SEARCH_PTX` | `GPU_SEARCH_KERNEL_SEARCH_CUBIN` |
+| generated EML search TU | `GPU_SEARCH_KERNEL_EML_SEARCH_PTX` | `GPU_SEARCH_KERNEL_EML_SEARCH_CUBIN` |
 | generated TT search TU | `GPU_SEARCH_KERNEL_TT_SEARCH_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN` |
-| generated EML pilot TU | `GPU_SEARCH_KERNEL_PILOT_PTX` | `GPU_SEARCH_KERNEL_PILOT_CUBIN` |
+| generated EML pilot TU | `GPU_SEARCH_KERNEL_EML_PILOT_PTX` | `GPU_SEARCH_KERNEL_EML_PILOT_CUBIN` |
 | generated TT pilot TU | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
-| generated EML frontier TU | `GPU_SEARCH_KERNEL_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_FRONTIER_CUBIN` |
+| generated EML frontier TU | `GPU_SEARCH_KERNEL_EML_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_EML_FRONTIER_CUBIN` |
 | generated TT frontier TU | `GPU_SEARCH_KERNEL_TT_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN` |
 | `src/kernel_scatter_ep.cu` | `GPU_SEARCH_KERNEL_SCATTER_PTX` | `GPU_SEARCH_KERNEL_SCATTER_CUBIN` |
 | `src/kernel_scheme_a.cu` | `GPU_SEARCH_KERNEL_SCHEME_A_PTX` | `GPU_SEARCH_KERNEL_SCHEME_A_CUBIN` (feature `scheme-a`) |

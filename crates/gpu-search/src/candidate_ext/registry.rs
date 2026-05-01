@@ -28,7 +28,7 @@
 //!
 //! The registry is seeded with the leaf-layer fps via
 //! [`FpRegistry::write_initial`]. For an EML run this is 4 fps
-//! (Var0, Var1, One, NegInf). Subsequent calls to [`merge_layer`]
+//! (Var(0), Var(1), One, NegInf). Subsequent calls to [`merge_layer`]
 //! grow the registry.
 //!
 //! # Why files over a single in-memory `Vec<u128>`

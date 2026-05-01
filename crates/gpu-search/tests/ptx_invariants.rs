@@ -4,9 +4,8 @@
 //! within budget, expected kernel entry points present).
 //!
 //! Runs without a GPU — inspects the PTX files as text. Covers every
-//! default per-kernel PTX blob (EML search, TT search, EML pilot, TT pilot,
-//! frontier, scatter) since the file-split refactor. A vprintf leak in any of
-//! them fails the corresponding test.
+//! generated per-kernel PTX blob (EML/TT search, pilot, frontier, and scatter).
+//! A vprintf leak in any of them fails the corresponding test.
 
 use std::fs;
 use std::process::Command;
@@ -15,11 +14,11 @@ use std::process::Command;
 /// Using env! (vs. re-deriving OUT_DIR) picks up THIS build's
 /// feature set — a rule-tracing-enabled sibling build in a different
 /// target hash can't leak in.
-fn search_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_SEARCH_PTX").to_string()
+fn eml_search_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_SEARCH_PTX").to_string()
 }
-fn search_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_SEARCH_CUBIN").to_string()
+fn eml_search_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_SEARCH_CUBIN").to_string()
 }
 fn tt_search_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_SEARCH_PTX").to_string()
@@ -27,11 +26,11 @@ fn tt_search_ptx_path() -> String {
 fn tt_search_cubin_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN").to_string()
 }
-fn pilot_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_PILOT_PTX").to_string()
+fn eml_pilot_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_PILOT_PTX").to_string()
 }
-fn pilot_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_PILOT_CUBIN").to_string()
+fn eml_pilot_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_PILOT_CUBIN").to_string()
 }
 fn tt_pilot_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_PILOT_PTX").to_string()
@@ -39,11 +38,11 @@ fn tt_pilot_ptx_path() -> String {
 fn tt_pilot_cubin_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_PILOT_CUBIN").to_string()
 }
-fn frontier_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_FRONTIER_PTX").to_string()
+fn eml_frontier_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_FRONTIER_PTX").to_string()
 }
-fn frontier_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_FRONTIER_CUBIN").to_string()
+fn eml_frontier_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_FRONTIER_CUBIN").to_string()
 }
 fn tt_frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_TT_FRONTIER_PTX").to_string()
@@ -79,9 +78,9 @@ fn generated_kernel_ptx_path(
     use gpu_search::kernel_manifest::AotKernelWorkload;
 
     match (workload, base_name) {
-        (AotKernelWorkload::Search, "eml") => search_ptx_path(),
+        (AotKernelWorkload::Search, "eml") => eml_search_ptx_path(),
         (AotKernelWorkload::Search, "tt") => tt_search_ptx_path(),
-        (AotKernelWorkload::Pilot, "eml") => pilot_ptx_path(),
+        (AotKernelWorkload::Pilot, "eml") => eml_pilot_ptx_path(),
         (AotKernelWorkload::Pilot, "tt") => tt_pilot_ptx_path(),
         _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
     }
@@ -94,9 +93,9 @@ fn generated_kernel_cubin_path(
     use gpu_search::kernel_manifest::AotKernelWorkload;
 
     match (workload, base_name) {
-        (AotKernelWorkload::Search, "eml") => search_cubin_path(),
+        (AotKernelWorkload::Search, "eml") => eml_search_cubin_path(),
         (AotKernelWorkload::Search, "tt") => tt_search_cubin_path(),
-        (AotKernelWorkload::Pilot, "eml") => pilot_cubin_path(),
+        (AotKernelWorkload::Pilot, "eml") => eml_pilot_cubin_path(),
         (AotKernelWorkload::Pilot, "tt") => tt_pilot_cubin_path(),
         _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
     }
@@ -116,12 +115,12 @@ fn cubin_symbols_at(path: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Reads the search kernel PTX. The other kernels each have
+/// Reads the EML search kernel PTX. The other kernels each have
 /// their own reader; call them by name rather than reaching through
 /// sibling paths so that a build.rs rename surfaces here and not in
 /// a cryptic file-not-found.
 fn ptx_text() -> String {
-    ptx_text_at(&search_ptx_path())
+    ptx_text_at(&eml_search_ptx_path())
 }
 
 /// The default (no `rule-tracing` feature) build must NOT contain any
@@ -147,13 +146,13 @@ fn default_build_has_no_vprintf() {
 #[test]
 fn kernel_ptx_body_line_count_within_budget() {
     for (name, path, max_body_lines) in [
-        ("search", search_ptx_path(), 650_000),
+        ("eml-search", eml_search_ptx_path(), 650_000),
         // TT TUs include the larger ternary basis and target-var leaf maps,
         // so keep TT-specific body budgets instead of weakening EML/scatter.
         ("tt-search", tt_search_ptx_path(), 690_000),
-        ("pilot", pilot_ptx_path(), 650_000),
+        ("eml-pilot", eml_pilot_ptx_path(), 650_000),
         ("tt-pilot", tt_pilot_ptx_path(), 690_000),
-        ("frontier", frontier_ptx_path(), 650_000),
+        ("eml-frontier", eml_frontier_ptx_path(), 650_000),
         ("tt-frontier", tt_frontier_ptx_path(), 690_000),
         ("scatter", scatter_ptx_path(), 650_000),
     ] {
@@ -210,9 +209,9 @@ fn both_batched_kernels_present() {
 fn non_search_ptx_have_no_vprintf() {
     for (name, path) in [
         ("tt-search", tt_search_ptx_path()),
-        ("pilot", pilot_ptx_path()),
+        ("eml-pilot", eml_pilot_ptx_path()),
         ("tt-pilot", tt_pilot_ptx_path()),
-        ("frontier", frontier_ptx_path()),
+        ("eml-frontier", eml_frontier_ptx_path()),
         ("tt-frontier", tt_frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
     ] {
@@ -234,11 +233,11 @@ fn non_search_ptx_have_no_vprintf() {
 #[test]
 fn production_ptx_has_no_extended_leaf_globals() {
     for (name, path) in [
-        ("search", search_ptx_path()),
+        ("eml-search", eml_search_ptx_path()),
         ("tt-search", tt_search_ptx_path()),
-        ("pilot", pilot_ptx_path()),
+        ("eml-pilot", eml_pilot_ptx_path()),
         ("tt-pilot", tt_pilot_ptx_path()),
-        ("frontier", frontier_ptx_path()),
+        ("eml-frontier", eml_frontier_ptx_path()),
         ("tt-frontier", tt_frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
     ] {
@@ -269,10 +268,10 @@ fn per_kernel_entry_points_present() {
         );
     }
 
-    let frontier = ptx_text_at(&frontier_ptx_path());
-    assert!(frontier.contains(kernels::FRONTIER_BINARY));
+    let frontier = ptx_text_at(&eml_frontier_ptx_path());
+    assert!(frontier.contains(kernels::EML_FRONTIER_ARITY2));
     let tt_frontier = ptx_text_at(&tt_frontier_ptx_path());
-    assert!(tt_frontier.contains(kernels::TT_FRONTIER_TERNARY));
+    assert!(tt_frontier.contains(kernels::TT_FRONTIER_ARITY3));
     let scatter = ptx_text_at(&scatter_ptx_path());
     assert!(scatter.contains(kernels::SCATTER_NAIVE));
     assert!(scatter.contains(kernels::SCATTER_WARP_AGGREGATED));
@@ -300,10 +299,10 @@ fn per_kernel_entry_points_present_in_cubins() {
         );
     }
 
-    let frontier = cubin_symbols_at(&frontier_cubin_path());
-    assert!(frontier.contains(kernels::FRONTIER_BINARY));
+    let frontier = cubin_symbols_at(&eml_frontier_cubin_path());
+    assert!(frontier.contains(kernels::EML_FRONTIER_ARITY2));
     let tt_frontier = cubin_symbols_at(&tt_frontier_cubin_path());
-    assert!(tt_frontier.contains(kernels::TT_FRONTIER_TERNARY));
+    assert!(tt_frontier.contains(kernels::TT_FRONTIER_ARITY3));
     let scatter = cubin_symbols_at(&scatter_cubin_path());
     assert!(scatter.contains(kernels::SCATTER_NAIVE));
     assert!(scatter.contains(kernels::SCATTER_WARP_AGGREGATED));

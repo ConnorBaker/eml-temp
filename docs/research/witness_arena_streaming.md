@@ -634,7 +634,7 @@ Implications:
    borderline (see §3.E above).
 2. Consumer (a) adds: sequential reads at ~20 GB/s+ for kernel
    upload (now a smaller per-layer cost at 40-50 GB).
-3. Consumer (c) adds: sequential iteration per layer (compatible
+3. Consumer (c) adds: sequential iteration per layer (fits
    with (a) and (a')).
 4. Consumer (d) adds: random-access support at any reasonable
    latency (≤ 100 µs per lookup). At ~2.7 rechecks per K=21
@@ -1696,7 +1696,7 @@ is at most ~2.7 × per-lookup-latency:
 - **E (lazy):** ~1-2 µs per lookup (recursive descent through
   K/2 ≈ 10 levels). K=21 aggregate ≈ **~3-6 µs per layer**.
 
-**Scheme A compatibility verdict:** all five candidates are
+**Scheme A fit verdict:** all five candidates are
 fast enough to be indifferent to the arena representation at the
 real collision counts — the aggregate recheck cost is
 microseconds to milliseconds per layer across all five, against
@@ -1758,7 +1758,7 @@ decomps, not per-invocation.
 
 ### `streaming_frontier.md` Candidate D (UVM)
 
-UVM + witness arena is compatible with this doc's A, C, and E:
+UVM + witness arena fits this doc's A, C, and E:
 just promote the final-materialized flat Vec to
 `cudaMallocManaged`. Works as a near-term K=19 stopgap while
 the disk-backed pipeline is being implemented. Doesn't help at
@@ -2288,7 +2288,7 @@ already RAM-friendly), compare two upload paths:
 **Measurements.**
 
 - Wall time for `launch_frontier_join` at K=17 mul target, with
-  `KERNEL_PTX_FRONTIER` set (so only the upload path differs
+  `KERNEL_PTX_EML_FRONTIER` set (so only the upload path differs
   between runs).
 - `perf stat -e cycles,cache-misses,dTLB-load-misses` for each
   variant.

@@ -1,10 +1,11 @@
 //! Shared kernel-vocabulary S-expression helpers.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-
 use crate::sexp::{Sexp, atom, list, parse};
 use crate::{DagOps, NodeId, target_catalog};
+use std::collections::BTreeSet;
+
+pub const WITNESS_LEAF_PREFIX_LEN: usize = 4;
+pub const WITNESS_MAX_VAR_COUNT: usize = 128 - WITNESS_LEAF_PREFIX_LEN;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct KernelBasis {
@@ -167,7 +168,6 @@ pub struct BasisSpec {
     pub rust_ident: &'static str,
     pub name: &'static str,
     pub sexp_tag: &'static str,
-    pub sexp_aliases: &'static [&'static str],
     pub arity: u32,
     pub max_vars: usize,
     pub c_template: &'static str,
@@ -177,7 +177,6 @@ pub struct BasisSpec {
     pub default_basis_leaves: &'static [&'static str],
     pub search_kernel_target_vars: &'static [usize],
     pub pilot_kernel_target_vars: &'static [usize],
-    pub kernel_rule_rel: &'static str,
     pub operator: &'static BasisExpr,
     pub undef_propagates_left: bool,
     pub profile_k: u32,
@@ -185,7 +184,7 @@ pub struct BasisSpec {
 
 impl BasisSpec {
     pub fn matches_sexp_tag(self, tag: &str) -> bool {
-        self.sexp_tag == tag || self.sexp_aliases.contains(&tag)
+        self.sexp_tag == tag
     }
 }
 
@@ -201,7 +200,6 @@ pub struct BasisSpecDraft<'a> {
     pub rust_ident: &'a str,
     pub name: &'a str,
     pub sexp_tag: &'a str,
-    pub sexp_aliases: &'a [&'a str],
     pub arity: u32,
     pub max_vars: usize,
     pub c_template: &'a str,
@@ -211,7 +209,6 @@ pub struct BasisSpecDraft<'a> {
     pub default_basis_leaves: &'a [&'a str],
     pub search_kernel_target_vars: &'a [usize],
     pub pilot_kernel_target_vars: &'a [usize],
-    pub kernel_rule_rel: &'a str,
     pub operator: &'a BasisExpr,
     pub undef_propagates_left: bool,
     pub profile_k: u32,
@@ -237,10 +234,6 @@ pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, S
         out.push_str(&format!("            {idx},\n"));
         out.push_str(&format!("            name: {:?},\n", entry.name));
         out.push_str(&format!("            sexp_tag: {:?},\n", entry.sexp_tag));
-        out.push_str(&format!(
-            "            sexp_aliases: {},\n",
-            render_str_array(entry.sexp_aliases)
-        ));
         out.push_str(&format!("            arity: {},\n", entry.arity));
         out.push_str(&format!("            max_vars: {},\n", entry.max_vars));
         out.push_str(&format!(
@@ -267,10 +260,6 @@ pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, S
         out.push_str(&format!(
             "            pilot_kernel_target_vars: {},\n",
             render_usize_array(entry.pilot_kernel_target_vars)
-        ));
-        out.push_str(&format!(
-            "            kernel_rule_rel: {:?},\n",
-            entry.kernel_rule_rel
         ));
         out.push_str(&format!(
             "            operator: {},\n",
@@ -309,14 +298,6 @@ fn validate_basis_drafts(entries: &[BasisSpecDraft<'_>]) -> Result<(), String> {
                 entry.sexp_tag
             ));
         }
-        for alias in entry.sexp_aliases {
-            if !sexp_tags.insert(*alias) {
-                return Err(format!(
-                    "duplicate basis S-expression tag or alias {:?}",
-                    alias
-                ));
-            }
-        }
     }
     Ok(())
 }
@@ -354,10 +335,10 @@ fn validate_basis_draft(entry: &BasisSpecDraft<'_>) -> Result<(), String> {
             entry.name, entry.max_vars, entry.arity
         ));
     }
-    if entry.max_vars > 246 {
+    if entry.max_vars > WITNESS_MAX_VAR_COUNT {
         return Err(format!(
-            "basis '{}' max_vars={} exceeds the frontier discriminator layout limit of 246",
-            entry.name, entry.max_vars
+            "basis '{}' max_vars={} exceeds the concrete witness alphabet limit of {}",
+            entry.name, entry.max_vars, WITNESS_MAX_VAR_COUNT
         ));
     }
     for target_vars in entry
@@ -413,7 +394,6 @@ macro_rules! basis_registry {
                     $idx:literal,
                     name: $name:literal,
                     sexp_tag: $sexp_tag:literal,
-                    sexp_aliases: [$($sexp_alias:literal),* $(,)?],
                     arity: $arity:literal,
                     max_vars: $max_vars:literal,
                     c_template: $c_template:literal,
@@ -423,7 +403,6 @@ macro_rules! basis_registry {
                     default_basis_leaves: [$($default_basis_leaf:literal),* $(,)?],
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
                     pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
-                    kernel_rule_rel: $kernel_rule_rel:literal,
                     operator: $operator:expr,
                     undef_propagates_left: $undef_propagates_left:literal,
                     profile_k: $profile_k:literal $(,)?
@@ -431,6 +410,16 @@ macro_rules! basis_registry {
             ),+ $(,)?
         ];
     ) => {
+        const _: () = {
+            $(
+                assert!($arity >= 2, "basis arity must be at least 2");
+                assert!(
+                    $max_vars <= WITNESS_MAX_VAR_COUNT,
+                    "basis max_vars exceeds concrete witness alphabet limit"
+                );
+            )+
+        };
+
         impl KernelBasis {
             $(
                 #[allow(non_upper_case_globals)]
@@ -448,7 +437,6 @@ macro_rules! basis_registry {
                     rust_ident: stringify!($ident),
                     name: $name,
                     sexp_tag: $sexp_tag,
-                    sexp_aliases: &[$($sexp_alias),*],
                     arity: $arity,
                     max_vars: $max_vars,
                     c_template: $c_template,
@@ -456,12 +444,11 @@ macro_rules! basis_registry {
                     egglog_constructor_args: $egglog_constructor_args,
                     default_basis_ops: &[$($default_basis_op),*],
                     default_basis_leaves: &[$($default_basis_leaf),*],
-                    search_kernel_target_vars: &[$($search_kernel_target_var),*],
-                    pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
-                    kernel_rule_rel: $kernel_rule_rel,
-                    operator: &$operator,
-                    undef_propagates_left: $undef_propagates_left,
-                    profile_k: $profile_k,
+                        search_kernel_target_vars: &[$($search_kernel_target_var),*],
+                        pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
+                        operator: &$operator,
+                        undef_propagates_left: $undef_propagates_left,
+                        profile_k: $profile_k,
                 }
             ),+
         ];
@@ -577,20 +564,12 @@ impl KernelBasis {
         self.spec().pilot_kernel_target_vars
     }
 
-    pub fn kernel_rule_rel(self) -> &'static str {
-        self.spec().kernel_rule_rel
-    }
-
     pub fn profile_k(self) -> u32 {
         self.spec().profile_k
     }
 
-    pub fn kernel_rule_path(self) -> Result<PathBuf, String> {
-        let path = workspace_root()?.join(self.kernel_rule_rel());
-        if !path.exists() {
-            return Err(format!("rule file not found: {}", path.display()));
-        }
-        Ok(path)
+    pub fn render_kernel_rules(self) -> String {
+        render_kernel_rules_for_vars(self.max_vars())
     }
 
     pub fn conversion_cache_fingerprint(self) -> String {
@@ -607,6 +586,227 @@ impl KernelBasis {
     }
 }
 
+fn render_kernel_rules_for_vars(max_vars: usize) -> String {
+    let nullary = ["Undef", "NegInf", "PosInf"];
+    let binary = ["Mul", "Sub", "Add"];
+    let unary = ["Ln", "Exp", "Recip"];
+    let mut out = String::new();
+
+    out.push_str(";; Auto-generated by rewrite::renderers::egglog.\n");
+    out.push_str(";; DO NOT EDIT — regenerate via tests/egglog_emit/driver.cu.\n\n");
+    out.push_str("(datatype Expr\n");
+    out.push_str("  (Rat BigRat)\n");
+    for var in 0..max_vars {
+        out.push_str(&format!("  (Var{var})\n"));
+    }
+    for name in nullary {
+        out.push_str(&format!("  ({name})\n"));
+    }
+    for name in binary {
+        out.push_str(&format!("  ({name} Expr Expr)\n"));
+    }
+    for name in unary {
+        out.push_str(&format!("  ({name} Expr)\n"));
+    }
+    out.push_str(")\n\n");
+
+    out.push_str(";; ---- Analysis relations ----\n");
+    for relation in [
+        "finite-kind",
+        "has-undef",
+        "has-one-infinite",
+        "is-infinite",
+        "rat-positive",
+        "rat-negative",
+        "rat-zero",
+        "rat-nonzero",
+    ] {
+        out.push_str(&format!("(relation {relation} (Expr))\n"));
+    }
+    out.push_str("(relation is-Rat (Expr))\n");
+    for var in 0..max_vars {
+        out.push_str(&format!("(relation is-Var{var} (Expr))\n"));
+    }
+    for name in nullary.into_iter().chain(binary).chain(unary) {
+        out.push_str(&format!("(relation is-{name} (Expr))\n"));
+    }
+
+    out.push_str(
+        "\n;; ---- Rulesets ----\n\
+         (ruleset kernel-faithful)\n\
+         (ruleset kernel-approximate)\n\n\
+         ;; ---- Analysis rules (populate relations from top constructor) ----\n\
+         ;; ---- is-<K> relations (top-constructor discrimination) ----\n",
+    );
+    emit_dual_top_rule(&mut out, "Rat", "(Rat ?r)", "is-Rat");
+    for var in 0..max_vars {
+        emit_dual_top_rule(
+            &mut out,
+            &format!("Var{var}"),
+            &format!("(Var{var})"),
+            &format!("is-Var{var}"),
+        );
+    }
+    for name in ["Undef", "NegInf", "PosInf"] {
+        emit_dual_top_rule(&mut out, name, &format!("({name})"), &format!("is-{name}"));
+    }
+    for name in ["Mul", "Sub", "Add"] {
+        emit_dual_top_rule(
+            &mut out,
+            name,
+            &format!("({name} ?a ?b)"),
+            &format!("is-{name}"),
+        );
+    }
+    for name in ["Ln", "Exp", "Recip"] {
+        emit_dual_top_rule(
+            &mut out,
+            name,
+            &format!("({name} ?a)"),
+            &format!("is-{name}"),
+        );
+    }
+
+    out.push_str("\n;; ---- finite-kind (top constructor is finite) ----\n");
+    emit_dual_relation_rule(&mut out, "(Rat ?r)", "finite-kind");
+    for var in 0..max_vars {
+        emit_dual_relation_rule(&mut out, &format!("(Var{var})"), "finite-kind");
+    }
+    for name in ["Mul", "Sub", "Add"] {
+        emit_dual_relation_rule(&mut out, &format!("({name} ?a ?b)"), "finite-kind");
+    }
+    for name in ["Ln", "Exp", "Recip"] {
+        emit_dual_relation_rule(&mut out, &format!("({name} ?a)"), "finite-kind");
+    }
+
+    out.push_str(KERNEL_RULE_STATIC_TAIL);
+    out
+}
+
+fn emit_dual_top_rule(out: &mut String, _name: &str, pattern: &str, relation: &str) {
+    emit_dual_relation_rule(out, pattern, relation);
+}
+
+fn emit_dual_relation_rule(out: &mut String, pattern: &str, relation: &str) {
+    out.push_str(&format!(
+        "(rule ((= e {pattern})) (({relation} e)) :ruleset kernel-faithful)\n"
+    ));
+    out.push_str(&format!(
+        "(rule ((= e {pattern})) (({relation} e)) :ruleset kernel-approximate)\n"
+    ));
+}
+
+const KERNEL_RULE_STATIC_TAIL: &str = r#"
+;; ---- is-infinite (NegInf or PosInf) ----
+(rule ((= e (NegInf))) ((is-infinite e)) :ruleset kernel-faithful)
+(rule ((= e (NegInf))) ((is-infinite e)) :ruleset kernel-approximate)
+(rule ((= e (PosInf))) ((is-infinite e)) :ruleset kernel-faithful)
+(rule ((= e (PosInf))) ((is-infinite e)) :ruleset kernel-approximate)
+
+;; ---- has-undef (top constructor is Undef) ----
+(rule ((= e (Undef))) ((has-undef e)) :ruleset kernel-faithful)
+(rule ((= e (Undef))) ((has-undef e)) :ruleset kernel-approximate)
+
+;; ---- has-one-infinite (top constructor is NegInf or PosInf) ----
+(rule ((= e (NegInf))) ((has-one-infinite e)) :ruleset kernel-faithful)
+(rule ((= e (NegInf))) ((has-one-infinite e)) :ruleset kernel-approximate)
+(rule ((= e (PosInf))) ((has-one-infinite e)) :ruleset kernel-faithful)
+(rule ((= e (PosInf))) ((has-one-infinite e)) :ruleset kernel-approximate)
+
+;; ---- rat-sign predicates (inspect Rat's BigRat payload) ----
+(rule ((= e (Rat ?r)) (> ?r (bigrat (bigint 0) (bigint 1)))) ((rat-positive e)) :ruleset kernel-faithful)
+(rule ((= e (Rat ?r)) (< ?r (bigrat (bigint 0) (bigint 1)))) ((rat-negative e)) :ruleset kernel-faithful)
+(rule ((= e (Rat ?r)) (= ?r (bigrat (bigint 0) (bigint 1)))) ((rat-zero e)) :ruleset kernel-faithful)
+(rule ((= e (Rat ?r)) (!= ?r (bigrat (bigint 0) (bigint 1)))) ((rat-nonzero e)) :ruleset kernel-faithful)
+(rule ((= e (Rat ?r)) (> ?r (bigrat (bigint 0) (bigint 1)))) ((rat-positive e)) :ruleset kernel-approximate)
+(rule ((= e (Rat ?r)) (< ?r (bigrat (bigint 0) (bigint 1)))) ((rat-negative e)) :ruleset kernel-approximate)
+(rule ((= e (Rat ?r)) (= ?r (bigrat (bigint 0) (bigint 1)))) ((rat-zero e)) :ruleset kernel-approximate)
+(rule ((= e (Rat ?r)) (!= ?r (bigrat (bigint 0) (bigint 1)))) ((rat-nonzero e)) :ruleset kernel-approximate)
+;; op Mul
+(rule ((= e (Mul ?v0 ?v1)) (has-undef ?v0) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-approximate :name "mul_undef_propagation")
+(rule ((= e (Mul (NegInf) (NegInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_neginf_neginf")
+(rule ((= e (Mul (NegInf) (PosInf)))) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_neginf_posinf")
+(rule ((= e (Mul (PosInf) (PosInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_posinf")
+(rule ((= e (Mul (NegInf) (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (Undef))) :ruleset kernel-faithful :name "mul_neginf_zero")
+(rule ((= e (Mul (PosInf) (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (Undef))) :ruleset kernel-faithful :name "mul_posinf_zero")
+(rule ((= e (Mul (NegInf) ?v0)) (rat-negative ?v0)) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_neginf_ratneg")
+(rule ((= e (Mul (NegInf) ?v0)) (rat-positive ?v0)) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_neginf_ratpos")
+(rule ((= e (Mul (PosInf) ?v0)) (rat-negative ?v0)) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_posinf_ratneg")
+(rule ((= e (Mul (PosInf) ?v0)) (rat-positive ?v0)) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_ratpos")
+(rule ((= e (Mul (NegInf) ?v0))) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_neginf_x")
+(rule ((= e (Mul (PosInf) ?v0))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_x")
+(rule ((= e (Mul ?v0 ?v1)) (is-Rat ?v0) (is-Rat ?v1) (= ?v0 (Rat ?r0)) (= ?v1 (Rat ?r1))) ((union e (Rat (* ?r0 ?r1)))) :ruleset kernel-approximate :name "mul_rat_rat")
+(rule ((= e (Mul (Rat (bigrat (bigint 1) (bigint 1))) ?v0))) ((union e ?v0)) :ruleset kernel-faithful :name "mul_identity")
+(rule ((= e (Mul (Rat (bigrat (bigint 0) (bigint 1))) ?v0)) (finite-kind ?v0)) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-faithful :name "mul_absorber")
+(rule ((= e (Mul (Rat (bigrat (bigint -1) (bigint 1))) ?v0)) (finite-kind ?v0)) ((union e (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0))) :ruleset kernel-faithful :name "mul_neg_one_bridge")
+(rule ((= e (Mul ?v0 (Recip ?v0))) (finite-kind ?v0)) ((union e (Rat (bigrat (bigint 1) (bigint 1))))) :ruleset kernel-approximate :name "mul_inverse_cancel")
+;;   terminal Mul
+
+;; op Sub
+(rule ((= e (Sub ?v0 ?v1)) (has-undef ?v0) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-approximate :name "sub_undef_propagation")
+(rule ((= e (Sub ?v0 ?v1)) (is-Rat ?v0) (is-Rat ?v1) (= ?v0 (Rat ?r0)) (= ?v1 (Rat ?r1))) ((union e (Rat (- ?r0 ?r1)))) :ruleset kernel-approximate :name "sub_rat_rat")
+(rule ((= e (Sub (NegInf) (NegInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "sub_neginf_neginf")
+(rule ((= e (Sub (PosInf) (PosInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "sub_posinf_posinf")
+(rule ((= e (Sub ?v0 ?v0))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-approximate :name "sub_self")
+(rule ((= e (Sub (Rat (bigrat (bigint 0) (bigint 1))) (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0)))) ((union e ?v0)) :ruleset kernel-faithful :name "sub_zero_sub_zero_x")
+(rule ((= e (Sub ?v0 (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e ?v0)) :ruleset kernel-faithful :name "sub_x_zero")
+(rule ((= e (Sub ?v0 (NegInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "sub_x_neginf")
+(rule ((= e (Sub ?v0 (PosInf)))) ((union e (NegInf))) :ruleset kernel-faithful :name "sub_x_posinf")
+(rule ((= e (Sub (PosInf) ?v0))) ((union e (PosInf))) :ruleset kernel-faithful :name "sub_posinf_x")
+(rule ((= e (Sub (NegInf) ?v0))) ((union e (NegInf))) :ruleset kernel-faithful :name "sub_neginf_x")
+(rule ((= e (Sub (Rat (bigrat (bigint 0) (bigint 1))) (Ln ?v0)))) ((union e (Ln (Recip ?v0)))) :ruleset kernel-faithful :name "sub_zero_ln")
+(rule ((= e (Sub ?v0 (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v1)))) ((union e (Add ?v0 ?v1))) :ruleset kernel-faithful :name "sub_x_sub_zero_y")
+(rule ((= e (Sub ?v0 (Sub ?v0 ?v1)))) ((union e ?v1)) :ruleset kernel-approximate :name "sub_x_sub_x_y")
+(rule ((= e (Sub (Sub ?v0 ?v1) (Sub ?v0 ?v2)))) ((union e (Sub ?v2 ?v1))) :ruleset kernel-approximate :name "sub_sub_xy_sub_xz")
+(rule ((= e (Sub (Sub ?v0 ?v1) ?v0))) ((union e (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v1))) :ruleset kernel-approximate :name "sub_sub_x_y_x")
+(rule ((= e (Sub (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0) ?v1))) ((union e (Sub (Rat (bigrat (bigint 0) (bigint 1))) (Add ?v0 ?v1)))) :ruleset kernel-faithful :name "sub_sub_zero_y_c")
+(rule ((= e (Sub (Ln ?v0) (Ln ?v1)))) ((union e (Ln (Mul ?v0 (Recip ?v1))))) :ruleset kernel-faithful :name "sub_ln_ln")
+;;   terminal Sub
+
+;; op Add
+(rule ((= e (Add ?v0 ?v1)) (has-undef ?v0) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-approximate :name "add_undef_propagation")
+(rule ((= e (Add ?v0 ?v1)) (is-Rat ?v0) (is-Rat ?v1) (= ?v0 (Rat ?r0)) (= ?v1 (Rat ?r1))) ((union e (Rat (+ ?r0 ?r1)))) :ruleset kernel-approximate :name "add_rat_rat")
+(rule ((= e (Add (NegInf) (PosInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "add_neginf_posinf")
+(rule ((= e (Add (PosInf) ?v0))) ((union e (PosInf))) :ruleset kernel-faithful :name "add_posinf_x")
+(rule ((= e (Add (NegInf) ?v0))) ((union e (NegInf))) :ruleset kernel-faithful :name "add_neginf_x")
+(rule ((= e (Add (Rat (bigrat (bigint 0) (bigint 1))) ?v0))) ((union e ?v0)) :ruleset kernel-faithful :name "add_identity")
+(rule ((= e (Add ?v0 (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0)))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-approximate :name "add_inverse")
+(rule ((= e (Add (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v0) ?v1))) ((union e (Sub ?v1 ?v0))) :ruleset kernel-faithful :name "add_neg_left")
+(rule ((= e (Add ?v0 (Sub (Rat (bigrat (bigint 0) (bigint 1))) ?v1)))) ((union e (Sub ?v0 ?v1))) :ruleset kernel-faithful :name "add_neg_right")
+(rule ((= e (Add (Ln ?v0) (Ln ?v1)))) ((union e (Ln (Mul ?v0 ?v1)))) :ruleset kernel-faithful :name "add_ln_ln")
+;;   terminal Add
+
+;; op Ln
+(rule ((= e (Ln (Exp ?v0)))) ((union e ?v0)) :ruleset kernel-faithful :name "ln_exp")
+(rule ((= e (Ln (Undef)))) ((union e (Undef))) :ruleset kernel-faithful :name "ln_undef")
+(rule ((= e (Ln (NegInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "ln_neginf")
+(rule ((= e (Ln (PosInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "ln_posinf")
+(rule ((= e (Ln (Rat (bigrat (bigint 1) (bigint 1)))))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-faithful :name "ln_one")
+(rule ((= e (Ln (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (NegInf))) :ruleset kernel-faithful :name "ln_zero")
+(rule ((= e (Ln ?v0)) (rat-negative ?v0)) ((union e (Undef))) :ruleset kernel-faithful :name "ln_rat_negative")
+;;   terminal Ln
+
+;; op Exp
+(rule ((= e (Exp (Ln ?v0)))) ((union e ?v0)) :ruleset kernel-faithful :name "exp_ln")
+(rule ((= e (Exp (Undef)))) ((union e (Undef))) :ruleset kernel-faithful :name "exp_undef")
+(rule ((= e (Exp (NegInf)))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-faithful :name "exp_neginf")
+(rule ((= e (Exp (PosInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "exp_posinf")
+(rule ((= e (Exp (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (Rat (bigrat (bigint 1) (bigint 1))))) :ruleset kernel-faithful :name "exp_zero")
+;;   terminal Exp
+
+;; op Recip
+(rule ((= e (Recip (Recip ?v0)))) ((union e ?v0)) :ruleset kernel-faithful :name "recip_recip")
+(rule ((= e (Recip (Undef)))) ((union e (Undef))) :ruleset kernel-faithful :name "recip_undef")
+(rule ((= e (Recip (NegInf)))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-faithful :name "recip_neginf")
+(rule ((= e (Recip (PosInf)))) ((union e (Rat (bigrat (bigint 0) (bigint 1))))) :ruleset kernel-faithful :name "recip_posinf")
+(rule ((= e (Recip (Rat (bigrat (bigint 0) (bigint 1)))))) ((union e (Undef))) :ruleset kernel-faithful :name "recip_zero")
+(rule ((= e (Recip (Rat (bigrat (bigint 1) (bigint 1)))))) ((union e (Rat (bigrat (bigint 1) (bigint 1))))) :ruleset kernel-faithful :name "recip_one")
+(rule ((= e (Recip ?v0)) (= ?v0 (Rat (bigrat (bigint -1) (bigint 1))))) ((union e ?v0)) :ruleset kernel-faithful :name "recip_neg_one")
+(rule ((= e (Recip (Mul ?v0 ?v1)))) ((union e (Mul (Recip ?v0) (Recip ?v1)))) :ruleset kernel-faithful :name "recip_mul")
+;;   terminal Recip
+
+"#;
+
 const KERNEL_SYNTAX_SOURCE: &str = include_str!("kernel_syntax.rs");
 const SEXP_SOURCE: &str = include_str!("sexp.rs");
 
@@ -616,14 +816,6 @@ fn fnv1a64_update(mut hash: u64, bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
-}
-
-fn workspace_root() -> Result<PathBuf, String> {
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    here.parent()
-        .and_then(|p| p.parent())
-        .map(PathBuf::from)
-        .ok_or_else(|| "CARGO_MANIFEST_DIR has no grandparent".to_string())
 }
 
 pub fn search_sexp_to_kernel(sexp: &str, basis: KernelBasis) -> Result<String, String> {
@@ -814,13 +1006,6 @@ mod tests {
     }
 
     #[test]
-    fn tt_long_tag_alias_converts_to_kernel_vocabulary() {
-        let short = search_sexp_to_kernel("(T (One) (Var 0) (NegInf))", KernelBasis::Tt).unwrap();
-        let long = search_sexp_to_kernel("(TT (One) (Var 0) (NegInf))", KernelBasis::Tt).unwrap();
-        assert_eq!(long, short);
-    }
-
-    #[test]
     fn kernel_var_atoms_are_basis_bounded() {
         assert!(search_sexp_to_kernel("(Var2)", KernelBasis::Eml).is_err());
         assert_eq!(
@@ -834,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn kernel_rule_paths_are_basis_specific() {
+    fn default_basis_metadata_is_specific() {
         assert_eq!(KernelBasis::ALL, &[KernelBasis::Eml, KernelBasis::Tt]);
         assert_eq!(KernelBasis::Eml.arity(), 2);
         assert_eq!(KernelBasis::Tt.arity(), 3);
@@ -856,11 +1041,16 @@ mod tests {
         assert_eq!(KernelBasis::Tt.pilot_kernel_target_vars(), [1, 2, 3]);
         assert_eq!(KernelBasis::Eml.profile_k(), 17);
         assert_eq!(KernelBasis::Tt.profile_k(), 13);
-        assert_eq!(
-            KernelBasis::Eml.kernel_rule_rel(),
-            "bases/eml/kernel_rules.egg"
-        );
-        assert_eq!(KernelBasis::Tt.kernel_rule_rel(), "bases/tt/rules.egg");
+    }
+
+    #[test]
+    fn kernel_rule_renderer_is_variable_count_driven() {
+        let eml_rules = KernelBasis::Eml.render_kernel_rules();
+        let tt_rules = KernelBasis::Tt.render_kernel_rules();
+        assert!(eml_rules.contains("(Var1)"));
+        assert!(!eml_rules.contains("(Var2)"));
+        assert!(tt_rules.contains("(Var2)"));
+        assert!(tt_rules.contains(":name \"recip_mul\""));
     }
 
     #[test]
@@ -873,7 +1063,6 @@ mod tests {
             rust_ident: "Trial",
             name: "trial",
             sexp_tag: "Trial",
-            sexp_aliases: &[],
             arity: 2,
             max_vars: 2,
             c_template: "trial({0}, {1})",
@@ -883,7 +1072,6 @@ mod tests {
             default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[1, 2],
             pilot_kernel_target_vars: &[1, 2],
-            kernel_rule_rel: "bases/trial/rules.egg",
             operator: &op,
             undef_propagates_left: true,
             profile_k: 9,
@@ -902,7 +1090,6 @@ mod tests {
             rust_ident: "Bad",
             name: "bad",
             sexp_tag: "Bad",
-            sexp_aliases: &[],
             arity: 2,
             max_vars: 2,
             c_template: "bad({0}, {1})",
@@ -912,7 +1099,6 @@ mod tests {
             default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[1],
             pilot_kernel_target_vars: &[1],
-            kernel_rule_rel: "bases/bad/rules.egg",
             operator: &op,
             undef_propagates_left: false,
             profile_k: 3,
@@ -928,7 +1114,6 @@ mod tests {
             rust_ident: "Trial",
             name: "trial",
             sexp_tag: "Trial",
-            sexp_aliases: &[],
             arity: 2,
             max_vars: 2,
             c_template: "trial({0}, {1})",
@@ -938,13 +1123,20 @@ mod tests {
             default_basis_leaves: &["One", "NegInf"],
             search_kernel_target_vars: &[3],
             pilot_kernel_target_vars: &[1],
-            kernel_rule_rel: "bases/trial/rules.egg",
             operator: &op,
             undef_propagates_left: true,
             profile_k: 9,
         };
         let err = render_basis_registry(&[draft]).unwrap_err();
         assert!(err.contains("target_vars=3"));
+
+        let too_many_witness_vars = BasisSpecDraft {
+            max_vars: WITNESS_MAX_VAR_COUNT + 1,
+            search_kernel_target_vars: &[1],
+            ..draft
+        };
+        let err = render_basis_registry(&[too_many_witness_vars]).unwrap_err();
+        assert!(err.contains("witness alphabet limit"));
 
         let duplicate = BasisSpecDraft {
             search_kernel_target_vars: &[1],

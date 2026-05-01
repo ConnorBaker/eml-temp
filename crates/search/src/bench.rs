@@ -92,7 +92,7 @@ pub type BenchBase = SearchBasis;
 ///
 /// NOTE: there is no `PilotSchemeA` variant because there is no
 /// separate Scheme A pilot kernel — the 128-bit pilot kernel
-/// (`pilot_fingerprint_kernel_vars2_batched`) is still used under
+/// (`pilot_fingerprint_kernel_eml_vars2_batched`) is still used under
 /// `--features scheme-a`. To profile the pilot under Scheme A, build
 /// with `--features scheme-a` and run the `pilot` kernel; the pilot
 /// kernel's SCHEME_A conditional path in `kernel_pilot_fingerprint.cuh`
@@ -196,12 +196,9 @@ impl KernelKind {
     /// `max_k` controls depth everywhere.
     ///
     /// The `FrontierSchemeA` variant shares the `frontier` subcommand
-    /// arg list — when the tree-search binary is built with
-    /// `--features scheme-a`, `Commands::Frontier` dispatches to
-    /// `run_frontier_search_scheme_a` instead of `run_frontier_search`
-    /// (see `main.rs`). The two paths produce identical launch-count
-    /// structure so `launch_skip` can stay shared with
-    /// [`Self::Frontier`].
+    /// but passes `--driver scheme-a` explicitly. The two paths produce
+    /// identical launch-count structure so `launch_skip` can stay shared
+    /// with [`Self::Frontier`].
     fn subcommand_args(
         &self,
         base: BenchBase,
@@ -247,6 +244,8 @@ impl KernelKind {
                 max_k.to_string(),
                 "--base".into(),
                 base_name.into(),
+                "--driver".into(),
+                "scheme-a".into(),
             ],
         })
     }
@@ -320,13 +319,10 @@ impl KernelKind {
 /// derive the `--launch-skip` that lands on the final frontier kernel
 /// invocation not exceeding `max_k`.
 fn frontier_total_launches(max_k: u32, arity: u32) -> Result<u32, String> {
-    match arity {
-        2 | 3 => {}
-        other => {
-            return Err(format!(
-                "bench frontier launch counter does not support arity {other}"
-            ));
-        }
+    if arity < 2 {
+        return Err(format!(
+            "bench frontier launch counter requires arity >= 2, got {arity}"
+        ));
     }
 
     let mut total = 0u32;
@@ -1340,25 +1336,25 @@ mod tests {
             KernelKind::Search
                 .ncu_kernel_name(BenchBase::Eml, Some(1))
                 .unwrap(),
-            gpu_search::kernels::SEARCH_VARS1
+            gpu_search::kernels::EML_SEARCH_VARS1
         );
         assert_eq!(
             KernelKind::Search
                 .ncu_kernel_name(BenchBase::Eml, Some(2))
                 .unwrap(),
-            gpu_search::kernels::SEARCH_VARS2
+            gpu_search::kernels::EML_SEARCH_VARS2
         );
         assert_eq!(
             KernelKind::Pilot
                 .ncu_kernel_name(BenchBase::Eml, Some(2))
                 .unwrap(),
-            gpu_search::kernels::PILOT_VARS2
+            gpu_search::kernels::EML_PILOT_VARS2
         );
         assert_eq!(
             KernelKind::Frontier
                 .ncu_kernel_name(BenchBase::Eml, None)
                 .unwrap(),
-            gpu_search::kernels::FRONTIER_BINARY
+            gpu_search::kernels::EML_FRONTIER_ARITY2
         );
         assert_eq!(
             KernelKind::Search
@@ -1376,7 +1372,7 @@ mod tests {
             KernelKind::Frontier
                 .ncu_kernel_name(BenchBase::Tt, None)
                 .unwrap(),
-            gpu_search::kernels::TT_FRONTIER_TERNARY
+            gpu_search::kernels::TT_FRONTIER_ARITY3
         );
         assert_eq!(
             KernelKind::Search
@@ -1467,10 +1463,8 @@ mod tests {
     fn kernel_kind_frontier_scheme_a_parse_and_name() {
         // Feature-gated: verify the Scheme A frontier variant parses,
         // maps to the right gpu_search constant, and produces the same
-        // subcommand args / launch-skip as the default frontier kernel
-        // (the feature flag does the compile-time dispatch in
-        // main.rs; the bench subcommand only needs to route the ncu
-        // kernel-name correctly).
+        // launch-skip as the default frontier kernel, while adding the
+        // explicit scheme-a driver flag for the frontier subcommand.
         let k = KernelKind::parse("frontier-scheme-a").unwrap();
         assert!(matches!(k, KernelKind::FrontierSchemeA));
         assert_eq!(
@@ -1479,7 +1473,7 @@ mod tests {
         );
         assert!(k.ncu_kernel_name(BenchBase::Tt, None).is_err());
         assert_eq!(k.as_str(), "frontier-scheme-a");
-        // launch_skip and subcommand_args mirror the 128-bit frontier.
+        // launch_skip mirrors the 128-bit frontier.
         assert_eq!(
             k.launch_skip(BenchBase::Eml, 17, None),
             KernelKind::Frontier.launch_skip(BenchBase::Eml, 17, None),
@@ -1487,11 +1481,12 @@ mod tests {
              launch-enumeration so a single --launch-skip derivation \
              hits the final decomposition"
         );
+        let args = k.subcommand_args(BenchBase::Eml, "mul", 17, None).unwrap();
         assert_eq!(
-            k.subcommand_args(BenchBase::Eml, "mul", 17, None),
-            KernelKind::Frontier.subcommand_args(BenchBase::Eml, "mul", 17, None),
-            "Scheme A frontier reuses the `frontier` subcommand; \
-             the scheme-a feature switches the dispatch in main.rs"
+            args,
+            [
+                "frontier", "mul", "--max-k", "17", "--base", "eml", "--driver", "scheme-a"
+            ]
         );
         assert!(k.wants_scheme_a_diagnostics());
         assert!(!KernelKind::Frontier.wants_scheme_a_diagnostics());

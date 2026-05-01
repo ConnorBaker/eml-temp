@@ -6,7 +6,7 @@
 
 // MAX_HITS caps the per-kernel-launch hit buffer. Overridable via
 // `KERNEL_MAX_HITS` env var at build time (build.rs passes
-// `-DKERNEL_MAX_HITS=N`). Default matches prior hard-coded value.
+// `-DKERNEL_MAX_HITS=N`). Keep the default aligned with host allocation.
 #ifndef KERNEL_MAX_HITS
 #define KERNEL_MAX_HITS 1048576
 #endif
@@ -36,19 +36,11 @@ inline constexpr uint32_t MAX_LEAVES = 16;
 static_assert(2u * MAX_LEAVES < 64u,
               "MAX_LEAVES * 2 must leave headroom under uint64_t shift width");
 
-// Target-variable count for finite AOT kernel specializations. This
-// is deliberately separate from Basis::ARITY, which is the search
-// operator arity (2 for EML, 3 for TT, ...).
-enum class TargetVars : uint8_t {
-    Vars1 = 1,
-    Vars2 = 2,
-    Vars3 = 3,
-    Vars4 = 4,
-    Vars5 = 5,
-    Vars6 = 6,
-    Vars7 = 7,
-    Vars8 = 8,
-};
+// Target-variable count is a numeric non-type template parameter in
+// search/pilot entry points. It is deliberately separate from
+// Basis::ARITY, which is the search operator arity (2 for EML, 3 for
+// TT, ...). Build-time basis metadata decides which target-var counts
+// get concrete AOT kernels.
 
 // Leaf alphabet policy for finite AOT kernel specializations. The
 // production search/pilot entry points currently instantiate Minimal

@@ -79,7 +79,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS};
+use crate::witness::{
+    LEAF_NEGINF, LEAF_ONE, LEAF_POSINF, LEAF_VAR0, LEAF_VAR1, LEAF_ZERO, OP_BASIS_WITNESS,
+};
 
 /// Process-lifetime counter of recheck invocations. Incremented iff
 /// `SchemeAConfig::trace_collisions` is true at the call site.
@@ -786,10 +788,12 @@ impl CanonPool {
     /// Mirrors `BasisTraits<eml_tag>::witness_leaf_expr` from the kernel.
     fn leaf(&mut self, byte: u8) -> CanonId {
         match byte {
+            LEAF_NEGINF => self.neginf(),
+            LEAF_ZERO => self.rat(0, 1),
             LEAF_ONE => self.rat(1, 1),
+            LEAF_POSINF => self.posinf(),
             LEAF_VAR0 => self.var0(),
             LEAF_VAR1 => self.var1(),
-            LEAF_NEGINF => self.neginf(),
             _ => self.undef(), // matches kernel's default → EXPR_UNDEF
         }
     }

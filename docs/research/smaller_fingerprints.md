@@ -1543,7 +1543,7 @@ Kernel signature:
 
 ```cpp
 // Was:
-extern "C" __global__ void frontier_join_kernel_binary(
+extern "C" __global__ void frontier_join_kernel_eml_arity2(
     ...,
     uint64_t* fingerprints_lo_out,
     uint64_t* fingerprints_hi_out,
@@ -1553,7 +1553,7 @@ extern "C" __global__ void frontier_join_kernel_binary(
 );
 
 // Becomes:
-extern "C" __global__ void frontier_join_kernel_binary(
+extern "C" __global__ void frontier_join_kernel_eml_arity2(
     ...,
     uint64_t* fingerprints_out,   // single buffer
     uint8_t*  valid_out,

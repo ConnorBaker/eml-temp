@@ -1,9 +1,9 @@
-// Host generator for checked-in kernel egglog rule files.
+// Host generator for kernel egglog rule files.
 //
 // Usage:
 //   nvcc ... driver.cu -o egglog_emit
-//   ./egglog_emit eml > bases/eml/kernel_rules.egg
-//   ./egglog_emit tt > bases/tt/rules.egg
+//   ./egglog_emit eml
+//   ./egglog_emit tt
 //
 // The output is intentionally just the egglog program for the selected
 // theory: preamble plus every canonical ProgramFor<Op> rendered through

@@ -11,9 +11,9 @@
 //!
 //! | Mode         | Question                                            | Launcher             | Kernel image      | Kernel entry points                                                    |
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
-//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_search` / `kernel_tt` | `search_kernel_rewrite_vars{1,2}_batched`, `search_kernel_tt_vars{1,2}_batched` |
-//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_pilot` / `kernel_tt_pilot` | `pilot_fingerprint_kernel_vars{1,2}_batched`, `pilot_fingerprint_kernel_tt_vars{1,2,3}_batched` |
-//! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_frontier` / `kernel_tt_frontier` | `frontier_join_kernel_binary`, `frontier_join_kernel_tt_ternary`       |
+//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_<base>_search` | `search_kernel_<base>_vars<N>_batched` |
+//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_<base>_pilot` | `pilot_fingerprint_kernel_<base>_vars<N>_batched` |
+//! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_<base>_frontier` | `frontier_join_kernel_<base>_arity<N>`       |
 //! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
 //!
@@ -31,12 +31,11 @@
 //! inflate search's register pressure, (b) scatter experiments don't
 //! pull in the rewrite runtime, and (c) each runtime mode loads only
 //! the CUBIN image it needs. Search/pilot/frontier entrypoint TUs are
-//! generated from `BasisSpec` into `OUT_DIR`; scatter support remains in
-//! a checked-in source TU. The default CUDA build emits EML search, TT
-//! search, EML pilot, TT pilot, EML frontier, TT frontier, and scatter
-//! PTX for inspection plus exact-arch CUBIN for runtime; `--features
-//! scheme-a` adds the 64-bit frontier variant. See `build.rs` for the
-//! compile mapping.
+//! generated from `KernelBasis::ALL` into `OUT_DIR`; scatter support remains
+//! in a checked-in source TU. The default CUDA build emits search, pilot,
+//! and frontier PTX/CUBIN pairs for every registered kernel basis, plus
+//! scatter; `--features scheme-a` adds the 64-bit frontier variant. See
+//! `build.rs` for the compile mapping.
 //!
 //! # File layout
 //!
@@ -62,7 +61,7 @@
 //! ├── rewrite_search_kernel.cuh      — search impl template (shared Basis/Runtime)
 //! ├── rewrite_kernel_config.cuh      — POOL_SIZE / MAX_LEAVES / INTERN_CAP
 //! ├── backend/gpu/pool_machine.cuh   — per-thread State + intern helpers
-//! ├── generated_search_basis_{eml,tt}.cuh
+//! ├── generated_search_basis_<base>.cuh
 //! │                                    — generated basis metadata, combine, Target dispatch
 //! ├── witness.rs                     — concrete frontier witness byte alphabet
 //! │
@@ -194,22 +193,15 @@ pub mod kernel_manifest {
 
 pub use equiv_audit::{
     AuditConfig, DEFAULT_AUDIT_SIZE_LIMIT, DEFAULT_AUDIT_THREADS, EquivalenceClass, FullAudit,
-    LayerAudit, audit_all_layers, audit_all_layers_basis, audit_all_layers_tt,
-    audit_all_layers_with_basis, audit_layer, audit_layer_tt, audit_layer_with,
-    audit_layer_with_basis, audit_layer_with_faithful, audit_layer_with_tt,
-    audit_layer_with_tt_faithful, build_eml_kernel_preamble, build_kernel_preamble,
-    build_tt_preamble, eml_witness_to_kernel_sexp, sexp_to_witness, sexp_to_witness_for_syntax,
-    tt_sexp_to_witness, tt_witness_to_kernel_sexp, tt_witness_to_sexp, witness_to_sexp,
+    LayerAudit, audit_all_layers_basis, audit_all_layers_with_basis, audit_layer_with_basis,
+    build_kernel_preamble, sexp_to_witness_for_syntax, witness_to_kernel_sexp_for_basis,
     witness_to_sexp_for_syntax,
 };
 pub use expr_dag::{Base, ExprDag, Leaf, LeafKind, LeafPolicy, NodeId};
 pub use launch_frontier::{
-    FrontierSearchResult, FrontierWorkspace, JoinOutputs, default_binary_seeds,
-    default_binary_seeds_tt, default_frontier_seeds_for_basis, default_frontier_seeds_for_vars,
-    default_frontier_seeds_tt_for_vars, run_frontier_search, run_frontier_search_for_basis,
-    run_frontier_search_for_basis_with, run_frontier_search_tt, run_frontier_search_tt_with,
-    run_frontier_search_with, target_fingerprint, target_fingerprint_for_basis,
-    tt_target_fingerprint,
+    FrontierSearchResult, FrontierWorkspace, JoinOutputs, default_frontier_seeds_for_basis,
+    run_frontier_search_for_basis, run_frontier_search_for_basis_with,
+    target_fingerprint_for_basis,
 };
 /// Fingerprint helpers — the CPU half of a contract the GPU kernel
 /// implements in `kernel_pilot_fingerprint.cuh::pool_subtree_hash`.
@@ -218,12 +210,12 @@ pub use launch_frontier::{
 /// test reaches in via this module to keep a single source of truth.
 ///
 /// External callers that just want a target fingerprint to search
-/// for should use [`target_fingerprint`] rather than composing these
+/// for should use [`target_fingerprint_for_basis`] rather than composing these
 /// primitives manually.
 pub mod fingerprint {
     pub use crate::launch_frontier::{
-        binary_fp, fnv1a_hi_init, fnv1a_hi_step, fnv1a_lo_init, fnv1a_lo_step, fp128,
-        nullary_fingerprint, rat_fingerprint, rat_fingerprint_with_disc, unary_fp,
+        binary_fp_with_commutativity, fnv1a_hi_init, fnv1a_hi_step, fnv1a_lo_init, fnv1a_lo_step,
+        fp128, nullary_fingerprint, rat_fingerprint, rat_fingerprint_with_disc, unary_fp,
     };
 }
 pub use launch_pilot::{PilotResult, RawPilotResult, gpu_pilot_at_k, gpu_pilot_raw};

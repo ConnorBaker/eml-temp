@@ -6,7 +6,7 @@ nothing in this document modifies the driver or kernel.
 
 ## 0. Problem restatement
 
-At each odd layer `k`, `run_frontier_search_with` builds
+For a binary basis at each odd layer `k`, `run_frontier_search_for_basis_with` builds
 `R_k = ⋃_{a+b+1=k} { canon(eml(x, y)) : x ∈ R_a, y ∈ R_b } \ ⋃_{i<k} R_i`.
 Each form is stored as a 16-byte 128-bit dual-channel FNV-1a
 fingerprint plus a `k`-byte witness bytecode.
@@ -1234,7 +1234,7 @@ E is needed on uniformity grounds.
 ### 4.D. GDS availability
 
 GPUDirect Storage requires nvidia-fs in the NVMe driver stack
-and a compatible filesystem (ext4/XFS for local). Fallback to
+and a suitable filesystem (ext4/XFS for local). Fallback to
 host-routed I/O is ~2× slower but still workable. GDS is an
 **optimization**, not a requirement.
 
@@ -2205,7 +2205,7 @@ The `launch_frontier_join` function is extended with:
 
 ### Per-layer dedup flow
 
-Currently inside `run_frontier_search_with` the per-layer body
+Currently inside `run_frontier_search_for_basis_with` the per-layer body
 is the `for k in (3..=max_k).step_by(2)` loop. Target shape:
 
 ```
