@@ -5,11 +5,14 @@
 //! the enumeration contract a single implementation instead of two copies that
 //! can drift.
 
-/// Maximum arity handled without heap allocation in child-plan construction.
+use crate::kernel_syntax::WITNESS_MAX_VAR_COUNT;
+
+/// Maximum arity handled by child-plan construction.
 ///
-/// EML and TT use arities 2 and 3. The fallback path below remains generic for
-/// larger experimental bases, but common production paths stay stack-only.
-pub const MAX_STACK_ARITY: usize = 8;
+/// Basis declarations require `arity <= max_vars`, and `max_vars` is bounded
+/// by the concrete witness alphabet. Keeping the runtime child-plan path at
+/// that same bound makes arity support explicit and allocation-free.
+pub const MAX_STACK_ARITY: usize = WITNESS_MAX_VAR_COUNT;
 
 /// Child subtree plan for one full N-ary internal node.
 ///
@@ -18,24 +21,11 @@ pub const MAX_STACK_ARITY: usize = 8;
 pub struct ChildPlan {
     len: usize,
     stack: [(u32, u64); MAX_STACK_ARITY],
-    heap: Option<Vec<(u32, u64)>>,
 }
 
 impl ChildPlan {
     fn from_stack(len: usize, stack: [(u32, u64); MAX_STACK_ARITY]) -> Self {
-        Self {
-            len,
-            stack,
-            heap: None,
-        }
-    }
-
-    fn from_heap(heap: Vec<(u32, u64)>) -> Self {
-        Self {
-            len: heap.len(),
-            stack: [(0, 0); MAX_STACK_ARITY],
-            heap: Some(heap),
-        }
+        Self { len, stack }
     }
 
     pub fn len(&self) -> usize {
@@ -46,10 +36,7 @@ impl ChildPlan {
         if idx >= self.len {
             return None;
         }
-        Some(match &self.heap {
-            Some(heap) => heap[idx],
-            None => self.stack[idx],
-        })
+        Some(self.stack[idx])
     }
 
     pub fn iter(&self) -> ChildPlanIter<'_> {
@@ -139,11 +126,11 @@ pub fn child_plan(
     shape_counts: &[u64],
 ) -> ChildPlan {
     assert!(arity >= 2, "arity must be at least 2");
-    if arity <= MAX_STACK_ARITY {
-        child_plan_stack(arity, num_leaves, shape_rank, shape_counts)
-    } else {
-        child_plan_heap(arity, num_leaves, shape_rank, shape_counts)
-    }
+    assert!(
+        arity <= MAX_STACK_ARITY,
+        "arity {arity} exceeds stack child-plan limit {MAX_STACK_ARITY}"
+    );
+    child_plan_stack(arity, num_leaves, shape_rank, shape_counts)
 }
 
 /// Const-generic child-plan unranking for compile-time-known arity.
@@ -331,92 +318,6 @@ fn find_partition_stack(
     false
 }
 
-fn child_plan_heap(
-    arity: usize,
-    num_leaves: u32,
-    shape_rank: u64,
-    shape_counts: &[u64],
-) -> ChildPlan {
-    let internal = num_internal(arity, num_leaves);
-    assert!(internal > 0, "child_plan requires an internal node");
-
-    let mut rank = shape_rank;
-    let mut partition = vec![0usize; arity];
-    assert!(
-        find_partition_heap(
-            shape_counts,
-            internal - 1,
-            arity,
-            0,
-            &mut partition,
-            &mut rank,
-        ),
-        "shape_rank {shape_rank} out of range for arity={arity}, leaves={num_leaves}"
-    );
-
-    let mut suffix = vec![1u64; arity + 1];
-    for i in (0..arity).rev() {
-        suffix[i] = suffix[i + 1].saturating_mul(shape_count(shape_counts, partition[i]));
-    }
-
-    let mut child_rank = rank;
-    let children = partition
-        .iter()
-        .enumerate()
-        .map(|(i, &child_internal)| {
-            let divisor = suffix[i + 1];
-            let rank_i = if divisor == 0 {
-                0
-            } else {
-                child_rank / divisor
-            };
-            child_rank = if divisor == 0 {
-                0
-            } else {
-                child_rank % divisor
-            };
-            (child_leaves_for_internal(arity, child_internal), rank_i)
-        })
-        .collect();
-    ChildPlan::from_heap(children)
-}
-
-fn find_partition_heap(
-    shape_counts: &[u64],
-    remaining: usize,
-    arity: usize,
-    depth: usize,
-    partition: &mut [usize],
-    rank: &mut u64,
-) -> bool {
-    if depth == arity - 1 {
-        partition[depth] = remaining;
-        let block = partition.iter().fold(1u64, |acc, &internal| {
-            acc.saturating_mul(shape_count(shape_counts, internal))
-        });
-        if *rank < block {
-            return true;
-        }
-        *rank -= block;
-        return false;
-    }
-
-    for internal in 0..=remaining {
-        partition[depth] = internal;
-        if find_partition_heap(
-            shape_counts,
-            remaining - internal,
-            arity,
-            depth + 1,
-            partition,
-            rank,
-        ) {
-            return true;
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,8 +353,8 @@ mod tests {
     }
 
     #[test]
-    fn child_plan_heap_fallback_handles_large_arity() {
-        let arity = MAX_STACK_ARITY + 1;
+    fn child_plan_stack_handles_large_arity() {
+        let arity = 9;
         let shapes = fuss_catalan_table(arity, 2);
 
         let first: Vec<_> = child_plan(arity, 17, 0, &shapes).iter().collect();
@@ -506,7 +407,7 @@ mod tests {
             child_plan(3, 5, 2, &ternary).iter().collect::<Vec<_>>()
         );
 
-        let arity = MAX_STACK_ARITY + 1;
+        let arity = 9;
         let large = fuss_catalan_table(arity, 2);
         assert_eq!(
             child_plan_fixed::<9>(17, 4, &large).to_vec(),
