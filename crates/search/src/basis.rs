@@ -10,8 +10,20 @@ use expr_dag::kernel_syntax::KernelBasis;
 macro_rules! search_basis_items {
     ($m:ident) => {
         $m! {
-            (Eml, expr_dag::Eml, expr_dag::Eml, 2, true),
-            (Tt, expr_dag::Tt, expr_dag::Tt, 3, true),
+            (
+                Eml,
+                expr_dag::Eml,
+                expr_dag::Eml,
+                expr_dag::Eml::ARITY,
+                expr_dag::Eml::UNDEF_PROPAGATES_LEFT
+            ),
+            (
+                Tt,
+                expr_dag::Tt,
+                expr_dag::Tt,
+                expr_dag::Tt::ARITY,
+                expr_dag::Tt::UNDEF_PROPAGATES_LEFT
+            ),
         }
     };
 }
@@ -19,7 +31,7 @@ macro_rules! search_basis_items {
 pub(crate) use search_basis_items;
 
 macro_rules! search_basis_consts {
-    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
         $(
             #[allow(non_upper_case_globals)]
             pub const $variant: Self = Self(KernelBasis::$variant);
@@ -28,7 +40,7 @@ macro_rules! search_basis_consts {
 }
 
 macro_rules! search_basis_all {
-    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
         &[$(Self::$variant),+]
     };
 }

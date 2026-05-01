@@ -4,7 +4,7 @@
 // invokes `nvcc` on this file to produce a host executable, runs it,
 // and greps stdout for known-good substrings. The point is to exercise
 // the two renderers at runtime — the production audits in
-// `theory/eml/audits.cuh` already static_assert the scaffold instantiates
+// `theory/common/standard_audits.cuh` already static_asserts the scaffold instantiates
 // to `std::string`, but they never call `::run()`. Without this driver,
 // a regression that made `render_rule` emit an empty string or garbled
 // format would silently compile.

@@ -1,7 +1,7 @@
 //! Runtime regression for the `MeasureReport` and `CostReport`
 //! renderers defined in `src/rewrite/renderers.cuh`.
 //!
-//! The production audits in `theory/eml/audits.cuh` already
+//! The production audits in `theory/common/standard_audits.cuh` already
 //! `static_assert` that these renderers' `InterpretForStatic::run()`
 //! return type is `std::string`, but that check never executes the
 //! returned function — it only verifies the scaffold instantiates.

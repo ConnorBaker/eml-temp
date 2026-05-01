@@ -163,3 +163,41 @@ consistently into CPU search, GPU search, witness rendering, and tests.
 
 Each step must preserve AOT specialization and be benchmarked against the
 current EML/TT baselines before continuing.
+
+## Implementation Status
+
+The landing-order items are implemented for the current checked-in EML and TT
+bases:
+
+- Rust basis metadata and operator expansion are centralized in
+  `expr_dag::kernel_syntax::BasisSpec`.
+- CPU `Base` and `FixedSearchBase` application paths evaluate the declared
+  basis operator instead of maintaining dedicated evaluator bodies.
+- CUDA basis-facing headers for syntax kinds, arity, expression handles,
+  dispatch, seeds, domains, theory traits, compute properties, plan properties,
+  audits, pool policies, backend traits, alg registries, handlers, rewrite
+  logic, supported shapes, and search-basis `combine` functions are generated
+  by `crates/gpu-search/build.rs`.
+- AOT kernel names, target manifests, search/pilot/frontier entrypoint TUs, and
+  module routing are generated from the same registry; runtime still loads
+  exact-arch CUBINs.
+- EML and TT share the standard elementary `ProgramFor` rule sequences through
+  `theory/common/standard_rules.cuh`.
+- EML and TT share the standard compile-time audit contract through
+  `theory/common/standard_audits.cuh`; per-basis `audits.cuh` files are thin
+  generated wrappers.
+- Supported-shape registries are derived from each theory's normalized
+  `ProgramFor<Op>` rule actions via `rewrite::SupportedShapesFor_t`; there is
+  no parallel hand-maintained EML/TT shape list.
+- CUDA leaf mapping no longer hard-codes unary/binary/ternary basis cases; it
+  derives leaf enum positions from `Basis::MAX_TARGET_VARS`. Tests consume
+  generated kind priority/pool tables rather than mirroring discriminator
+  order by hand.
+- `tree-search basis` prints the checked-in basis registry, and
+  `tree-search basis --commands` emits the reproducible AOT build, NCU, and
+  gungraun command workflow for candidate-basis benchmarking.
+
+The deliberate boundary is still checked-in AOT specialization. New bases are
+added as `BasisSpec` entries and compiled before benchmarking; runtime-loaded
+TOML/JSON basis interpretation remains out of scope because it would put
+dynamic dispatch into hot search paths.

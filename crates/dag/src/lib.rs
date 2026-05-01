@@ -235,12 +235,12 @@ pub struct Eml;
 
 impl Eml {
     pub const BASIS: KernelBasis = KernelBasis::Eml;
+    pub const ARITY: usize = 2;
+    pub const UNDEF_PROPAGATES_LEFT: bool = true;
 
     #[inline(always)]
     pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
-        let exp_l = dag.exp(left);
-        let ln_r = dag.ln(right);
-        dag.sub(exp_l, ln_r)
+        Self::BASIS.eval_operator(dag, &[left, right])
     }
 }
 
@@ -257,7 +257,7 @@ impl Base for Eml {
             "Eml base has arity {}",
             self.arity()
         );
-        self.apply_to(dag, children[0], children[1])
+        Self::BASIS.eval_operator(dag, children)
     }
     #[inline]
     fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
@@ -276,19 +276,14 @@ impl Base for Eml {
         Eml::BASIS.c_template()
     }
     fn c_header(&self) -> String {
-        "#pragma once\n\
-         #include <math.h>\n\n\
-         static inline double eml(double a, double b) {\n\
-         \x20\x20return exp(a) - log(b);\n\
-         }\n"
-        .to_string()
+        Eml::BASIS.c_header().to_string()
     }
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
         vec![(Eml::BASIS.sexp_tag(), Eml::BASIS.egglog_constructor_args())]
     }
 
     fn undef_propagates_left(&self) -> bool {
-        true
+        Eml::BASIS.spec().undef_propagates_left
     }
 }
 
@@ -301,38 +296,8 @@ pub struct Tt;
 
 impl Tt {
     pub const BASIS: KernelBasis = KernelBasis::Tt;
-}
-
-#[inline(always)]
-fn tt_neg<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
-    let eml = Eml;
-    let exp_x = dag.exp(x);
-    let neg_inf = dag.neginf();
-    eml.apply_to(dag, neg_inf, exp_x)
-}
-
-#[inline(always)]
-fn tt_add<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
-    let eml = Eml;
-    let ln_x = dag.ln(x);
-    let neg_y = tt_neg(dag, y);
-    let exp_neg_y = dag.exp(neg_y);
-    eml.apply_to(dag, ln_x, exp_neg_y)
-}
-
-#[inline(always)]
-fn tt_mul<D: DagOps + ?Sized>(dag: &mut D, x: NodeId, y: NodeId) -> NodeId {
-    let ln_x = dag.ln(x);
-    let ln_y = dag.ln(y);
-    let sum = tt_add(dag, ln_x, ln_y);
-    dag.exp(sum)
-}
-
-#[inline(always)]
-fn tt_recip<D: DagOps + ?Sized>(dag: &mut D, x: NodeId) -> NodeId {
-    let ln_x = dag.ln(x);
-    let neg_ln_x = tt_neg(dag, ln_x);
-    dag.exp(neg_ln_x)
+    pub const ARITY: usize = 3;
+    pub const UNDEF_PROPAGATES_LEFT: bool = true;
 }
 
 impl Base for Tt {
@@ -362,12 +327,7 @@ impl Base for Tt {
     }
 
     fn c_header(&self) -> String {
-        "#pragma once\n\
-         #include <math.h>\n\n\
-         static inline double tt(double a, double b, double c) {\n\
-         \x20\x20return exp(a) * log(c) / (log(a) * exp(b));\n\
-         }\n"
-        .to_string()
+        Tt::BASIS.c_header().to_string()
     }
 
     fn egglog_constructors(&self) -> Vec<(&str, &str)> {
@@ -375,7 +335,7 @@ impl Base for Tt {
     }
 
     fn undef_propagates_left(&self) -> bool {
-        true
+        Tt::BASIS.spec().undef_propagates_left
     }
 }
 
@@ -388,24 +348,13 @@ impl Tt {
         b: NodeId,
         c: NodeId,
     ) -> NodeId {
-        let exp_a = dag.exp(a);
-        let ln_c = dag.ln(c);
-        let ln_a = dag.ln(a);
-        let exp_b = dag.exp(b);
-        let recip_ln_a = tt_recip(dag, ln_a);
-        let recip_exp_b = tt_recip(dag, exp_b);
-        let left = tt_mul(dag, exp_a, ln_c);
-        let right = tt_mul(dag, recip_ln_a, recip_exp_b);
-        tt_mul(dag, left, right)
+        self.apply_n_to(dag, &[a, b, c])
     }
 
     #[inline(always)]
     pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId {
-        debug_assert_eq!(children.len(), 3, "TT base has arity 3");
-        let [a, b, c] = children else {
-            unreachable!("TT base has arity 3")
-        };
-        self.apply3_to(dag, *a, *b, *c)
+        debug_assert_eq!(children.len(), Self::ARITY, "TT base has arity 3");
+        Self::BASIS.eval_operator(dag, children)
     }
 }
 

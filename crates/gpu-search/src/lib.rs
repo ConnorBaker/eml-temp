@@ -30,10 +30,13 @@
 //! KiB-per-thread `Fp128 h[POOL_SIZE]` array in pilot/frontier doesn't
 //! inflate search's register pressure, (b) scatter experiments don't
 //! pull in the rewrite runtime, and (c) each runtime mode loads only
-//! the CUBIN image it needs. The default CUDA build emits EML search,
-//! TT search, EML pilot, TT pilot, EML frontier, TT frontier, and scatter PTX for inspection plus
-//! exact-arch CUBIN for runtime; `--features scheme-a` adds the 64-bit
-//! frontier variant. See `build.rs` for the compile mapping.
+//! the CUBIN image it needs. Search/pilot/frontier entrypoint TUs are
+//! generated from `BasisSpec` into `OUT_DIR`; scatter support remains in
+//! a checked-in source TU. The default CUDA build emits EML search, TT
+//! search, EML pilot, TT pilot, EML frontier, TT frontier, and scatter
+//! PTX for inspection plus exact-arch CUBIN for runtime; `--features
+//! scheme-a` adds the 64-bit frontier variant. See `build.rs` for the
+//! compile mapping.
 //!
 //! # File layout
 //!
@@ -51,19 +54,14 @@
 //! ├── candidate_ext/                 — external-sort frontier driver (`candidate-ext`)
 //! ├── scheme_a/                      — 64-bit fingerprint frontier support (`scheme-a`)
 //! │
-//! ├── kernel_search.cu               — search entry points (nvcc translation unit)
-//! ├── kernel_tt.cu                   — TT search entry points (nvcc TU)
-//! ├── kernel_pilot.cu                — EML pilot entry points (nvcc TU)
-//! ├── kernel_tt_pilot.cu             — TT pilot entry points (nvcc TU)
-//! ├── kernel_frontier_ep.cu          — EML frontier entry point (nvcc TU)
-//! ├── kernel_tt_frontier_ep.cu       — TT frontier entry point (nvcc TU)
+//! ├── build.rs generates search/pilot/frontier entrypoint TUs into OUT_DIR
 //! ├── kernel_scatter_ep.cu           — radix scatter entry points (nvcc TU)
 //! ├── kernel_scheme_a.cu             — optional Scheme A frontier entry point
 //! ├── kernel_pilot_fingerprint.cuh   — pool_subtree_hash + pilot impl template
 //! ├── kernel_frontier.cuh            — frontier impl template
 //! ├── rewrite_search_kernel.cuh      — search impl template (shared Basis/Runtime)
 //! ├── rewrite_kernel_config.cuh      — POOL_SIZE / MAX_LEAVES / INTERN_CAP
-//! ├── flat_pool_machine.cuh          — per-thread State + intern helpers
+//! ├── backend/gpu/pool_machine.cuh   — per-thread State + intern helpers
 //! ├── eml_search_basis.cuh           — EML basis metadata, combine, Target dispatch
 //! ├── tt_search_basis.cuh            — TT basis metadata, ternary combine, Target dispatch
 //! ├── witness.rs                     — concrete frontier witness byte alphabet
@@ -130,27 +128,7 @@ pub mod witness;
 /// silent string-literal drift across launchers, profilers, and
 /// the `ptx_invariants` test.
 pub mod kernels {
-    pub const SEARCH_VARS1: &str = "search_kernel_rewrite_vars1_batched";
-    pub const SEARCH_VARS2: &str = "search_kernel_rewrite_vars2_batched";
-    pub const TT_SEARCH_VARS1: &str = "search_kernel_tt_vars1_batched";
-    pub const TT_SEARCH_VARS2: &str = "search_kernel_tt_vars2_batched";
-    pub const PILOT_VARS1: &str = "pilot_fingerprint_kernel_vars1_batched";
-    pub const PILOT_VARS2: &str = "pilot_fingerprint_kernel_vars2_batched";
-    pub const TT_PILOT_VARS1: &str = "pilot_fingerprint_kernel_tt_vars1_batched";
-    pub const TT_PILOT_VARS2: &str = "pilot_fingerprint_kernel_tt_vars2_batched";
-    pub const TT_PILOT_VARS3: &str = "pilot_fingerprint_kernel_tt_vars3_batched";
-    pub const FRONTIER_BINARY: &str = "frontier_join_kernel_binary";
-    pub const TT_FRONTIER_TERNARY: &str = "frontier_join_kernel_tt_ternary";
-    pub const SCATTER_NAIVE: &str = "scatter_kernel_naive";
-    pub const SCATTER_WARP_AGGREGATED: &str = "scatter_kernel_warp_aggregated";
-    pub const SCATTER_COUNT_ONLY: &str = "scatter_kernel_count_only";
-    pub const SCATTER_SCATTER_OFFSETS: &str = "scatter_kernel_scatter_offsets";
-    /// Scheme A 64-bit-fingerprint frontier kernel entry point. Only
-    /// present when the `scheme-a` feature is active; the kernel is
-    /// compiled from `src/kernel_scheme_a.cu` with `-DSCHEME_A` and
-    /// ships alongside the default 128-bit frontier image.
-    #[cfg(feature = "scheme-a")]
-    pub const FRONTIER_BINARY_SCHEME_A: &str = "frontier_join_kernel_binary_scheme_a";
+    include!(concat!(env!("OUT_DIR"), "/kernel_names.rs"));
 }
 
 pub mod kernel_manifest {

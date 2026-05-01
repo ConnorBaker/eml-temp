@@ -1,4 +1,5 @@
 #include "../../src/tt_search_basis.cuh"
+#include "../search_basis_test_helpers.cuh"
 
 extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
     using Basis = TtSearchBasis;
@@ -10,6 +11,9 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
 
     State s;
     Expr children[3];
+    const Expr vars1[] = {theory::tt::EXPR_VAR0};
+    const Expr vars2[] = {theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1};
+    const Expr vars3[] = {theory::tt::EXPR_VAR0, theory::tt::EXPR_VAR1, theory::tt::EXPR_VAR2};
     uint32_t i = 0;
 
     Runtime::init(&s);
@@ -130,54 +134,29 @@ extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {
                 && Basis::template leaf_at<TargetVars::Vars3>(3) == Leaf::VAR2
                 && Basis::template leaf_at<TargetVars::Vars3>(4) == Leaf::NEGINF);
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars3, LeafPolicy::FullExtendedReal>() == 7
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(0)
-                    == Leaf::NEGINF
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(1)
-                    == Leaf::ZERO
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(2)
-                    == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(3)
-                    == Leaf::POSINF
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(4)
-                    == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(5)
-                    == Leaf::VAR1
-                && Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(6)
-                    == Leaf::VAR2);
-
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1, LeafPolicy::FullExtendedReal>() == 5
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(0)
-                    == Leaf::NEGINF
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(1)
-                    == Leaf::ZERO
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(2)
-                    == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(3)
-                    == Leaf::POSINF
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(4)
-                    == Leaf::VAR0);
-
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2, LeafPolicy::FullExtendedReal>() == 6
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(0)
-                    == Leaf::NEGINF
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(1)
-                    == Leaf::ZERO
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(2)
-                    == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(3)
-                    == Leaf::POSINF
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(4)
-                    == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(5)
-                    == Leaf::VAR1);
+    Runtime::init(&s);
+    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
+                   Basis, TargetVars::Vars3>(&s, vars3)
+               && !Runtime::overflowed(s);
 
     Runtime::init(&s);
-    out[i++] = (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
-                    &s, Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(1))
+    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
+                   Basis, TargetVars::Vars1>(&s, vars1)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
+                   Basis, TargetVars::Vars2>(&s, vars2)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::NEGINF)
+                    == theory::tt::EXPR_NEGINF
+                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::ZERO)
                     == theory::tt::EXPR_RAT_ZERO
-                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
-                    &s, Basis::template leaf_at<TargetVars::Vars3, LeafPolicy::FullExtendedReal>(3))
+                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::ONE)
+                    == theory::tt::EXPR_RAT_ONE
+                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::POSINF)
                     == theory::tt::EXPR_POSINF)
                && !Runtime::overflowed(s);
 

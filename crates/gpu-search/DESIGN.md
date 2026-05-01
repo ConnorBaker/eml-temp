@@ -43,7 +43,7 @@ redesign.
   `rewrite::computes::*` (or a `Compose` over them); `Where` /
   `Satisfies` take one of `rewrite::predicates::*` (or a boolean
   combinator). The runtime trust base is the pool layer
-  (`intern_for<Op>` in `flat_pool_machine.cuh`), whose invariants
+  (`intern_for<Op>` in `backend/gpu/pool_machine.cuh`), whose invariants
   are named and CI-property-tested, not ad-hoc.
 - **Layered.** Syntax, rewrite library, backend, and theory live in
   separate directories, separate namespaces, and separate type
@@ -214,17 +214,12 @@ crates/gpu-search/src/
 │   ├── eml/                        # EML rules, seeds, domains, audits.
 │   └── tt/                         # TT rules, seeds, domains, audits.
 │
-├── flat_pool_machine.cuh           # per-thread State + intern helpers
+├── backend/gpu/pool_machine.cuh    # per-thread State + intern helpers
 ├── rewrite_search_kernel.cuh       # generic search loop
 ├── rewrite_kernel_config.cuh       # POOL_SIZE / MAX_LEAVES / INTERN_CAP
 ├── eml_search_basis.cuh            # Leaf alphabet, combine, Target dispatch
-├── kernel_search.cu                # kernel entry: baseline search
 ├── tt_search_basis.cuh             # TT leaf alphabet, combine, Target dispatch
-├── kernel_tt.cu                    # kernel entry: TT search
-├── kernel_pilot.cu                 # kernel entry: EML fingerprint pilot
-├── kernel_tt_pilot.cu              # kernel entry: TT fingerprint pilot
-├── kernel_frontier_ep.cu           # kernel entry: EML frontier-DP join
-├── kernel_tt_frontier_ep.cu        # kernel entry: TT ternary frontier-DP join
+├── build.rs generates search/pilot/frontier entrypoint TUs into OUT_DIR
 ├── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
 └── kernel_scheme_a.cu              # optional Scheme A 64-bit frontier join
 ```
@@ -283,10 +278,11 @@ no backend content, no theory content. Theory and backend
 (`theory::eml` aliases them via `using syntax::eml::Mul;` at
 namespace scope).
 
-**`flat_pool_machine.cuh`** and the kernel-level files are
-runtime primitives. The pool machine exposes `intern_unary`,
-`intern_binary`, `intern_for<Op>`, `init_state`, and
-`set_overflow`; the commutative canonicalization invariant
+**`backend/gpu/pool_machine.cuh`** and the kernel-level files are
+runtime primitives. The pool machine exposes `FlatPool<Policy>`,
+`intern_unary`, `intern_binary`, `intern_for<Op>`, and `set_overflow`;
+generated per-basis `backend/gpu/<basis>/pool.cuh` wrappers provide
+`PoolPolicy` and `init_state`. The commutative canonicalization invariant
 (I2 below) is realized inside `intern_binary` when the Op's
 `is_commutative_v` is true.
 
@@ -853,7 +849,7 @@ Four concrete renderers ship in `rewrite/renderers.cuh`:
   `TailInto<Op>` = 2, `CallTree<Plan>` = 2 + (#stages). Useful for
   the CPU-side planner when choosing between candidate rewrites.
 
-All four renderers are exercised by `theory/eml/audits.cuh`, which
+All four renderers are exercised by `theory/common/standard_audits.cuh`, which
 instantiates the scaffold on `EmlTheory::ProgramFor<Mul>` and
 asserts the returned type is `std::string`. Additional interpreters
 (egglog generator, docs emitter) are additive files consuming the
@@ -1618,7 +1614,7 @@ catches any refactor that leaves a rule with `DefaultMeta`.
 
 ### The audit block
 
-At the end of `theory/eml/audits.cuh`, after all `ProgramFor<Op>`
+At the end of `theory/common/standard_audits.cuh`, after all `ProgramFor<Op>`
 declarations and the `NegationEncoding`:
 
 ```cpp
@@ -1781,7 +1777,7 @@ struct ComputeTestVectorFailed { /* ... */ };
 ### The audit set
 
 Every audit is a template in `rewrite/audits.cuh` (or, for
-EML-specific pins, in `theory/eml/audits.cuh`).
+standard-theory pins, in `theory/common/standard_audits.cuh`).
 
 | Audit | What it checks | Error type |
 | --- | --- | --- |
@@ -1936,7 +1932,7 @@ Two interpreters are live today:
 - **Runtime** — `InterpretForRuntime` drives the kernel.
 - **Static** — `InterpretForStatic` with `RuleNameDumper`,
   `ClassificationReport`, `MeasureReport`, and `CostReport`
-  renderers. All four are exercised in `theory/eml/audits.cuh` as
+  renderers. All four are exercised in `theory/common/standard_audits.cuh` as
   scaffold probes.
 
 Plausible future interpreters consuming
@@ -1984,9 +1980,8 @@ rules per operator, 5 distinct CallTree shapes), the
 `InterpretOp_t` instantiation count is ~600 triples × several
 rules each ≈ 2500 `try_fire` instantiations.
 
-Kernel entry points are split across `kernel_search.cu`,
-`kernel_tt.cu`, `kernel_pilot.cu`, `kernel_tt_pilot.cu`,
-`kernel_frontier_ep.cu`, and standalone support TUs such as
+Kernel entry points are split across generated search/pilot/frontier TUs in
+`OUT_DIR` and standalone support TUs such as
 `kernel_scatter_ep.cu` and the optional `kernel_scheme_a.cu`.
 Each TU compiles independently, so adding a new kernel or growing one
 does not inflate the others' compile time. The build.rs runs `nvcc` in
@@ -2103,7 +2098,7 @@ Items named in the design but not implemented today:
   classify as `NegationCompose<NegEnc, Sub>` across classifier
   refactors.
 - **Shrink the zero-`Rearrangement` allow-list** —
-  `theory/eml/audits.cuh::EmlRearrangementAllowList` currently
+  `theory/common/standard_audits.cuh::StandardRearrangementAllowList` currently
   contains 6 Sub-rules with nested Shape matches the classifier
   doesn't recognize (`sub_zero_sub_zero_x`, `sub_zero_ln`,
   `sub_x_sub_x_y`, `sub_sub_xy_sub_xz`, `sub_sub_x_y_x`,
@@ -2164,12 +2159,12 @@ The abstraction-first pieces for TT search have landed:
   (`backend/gpu/tt/`) now instantiate the generic runtime scaffolding:
   TT has a `SupportedShapes` tuple, `canonical_plan<Raw*>`
   specializations for its CallTree rules, `TtBackend`, and backend-side
-  shape/plan audits. TT search uses `kernel_tt.cu` +
-  `tt_search_basis.cuh`, loaded as its own CUBIN/PTX image, and
-  `tree-search --base tt --gpu` routes to that kernel. TT pilot uses a
-  separate `kernel_tt_pilot.cu` image but shares the generic pilot loop
-  and basis-derived pool fingerprinting. TT frontier uses
-  `kernel_tt_frontier_ep.cu` plus the arity-aware host frontier loop:
+  shape/plan audits. TT search and pilot entrypoint TUs are generated
+  from `BasisSpec` plus `tt_search_basis.cuh`, loaded as their own
+  CUBIN/PTX images, and `tree-search --base tt --gpu` routes to those
+  kernels. TT pilot shares the generic pilot loop and basis-derived
+  pool fingerprinting. TT frontier uses a generated frontier entrypoint
+  TU plus the arity-aware host frontier loop:
   valid TT frontier sizes satisfy `K = 3*n + 1`, witness leaves use
   TT's `0,1,2,4` binary alphabet, and target fingerprints use TT disc
   constants.
@@ -2425,16 +2420,16 @@ asserts every `static_assert` passes.
 | --- | --- |
 | `rewrite_search_kernel.cuh` | Shared search loop (Basis/Runtime template) |
 | `rewrite_kernel_config.cuh` | `POOL_SIZE`, `MAX_LEAVES`, `INTERN_CAP`, `HYLO_STACK_SIZE` |
-| `flat_pool_machine.cuh` | `State`, `init_state`, `intern_unary`, `intern_binary`, `intern_for<Op>`, `intern_rat`, `set_overflow` |
+| `backend/gpu/pool_machine.cuh` | `FlatPool<Policy>`, `intern_unary`, `intern_binary`, `intern_for<Op>`, `set_overflow`; per-basis `pool.cuh` generates `State` and `init_state` |
 | `eml_search_basis.cuh` | Leaf alphabet, `Combine<EmlRuntime>`, `Target` dispatch |
 | `kernel_pilot_fingerprint.cuh` | Basis-generic `pool_subtree_hash` + pilot implementation template |
 | `kernel_frontier.cuh` | Frontier implementation template |
-| `kernel_search.cu` | EML search kernel entries (`search_kernel_rewrite_vars{1,2}_batched`) |
-| `kernel_tt.cu` | TT search kernel entries (`search_kernel_tt_vars{1,2}_batched`) |
-| `kernel_pilot.cu` | EML pilot kernel entries (`pilot_fingerprint_kernel_vars{1,2}_batched`) |
-| `kernel_tt_pilot.cu` | TT pilot kernel entries (`pilot_fingerprint_kernel_tt_vars{1,2,3}_batched`) |
-| `kernel_frontier_ep.cu` | EML frontier kernel entry (`frontier_join_kernel_binary`) |
-| `kernel_tt_frontier_ep.cu` | TT frontier kernel entry (`frontier_join_kernel_tt_ternary`) |
+| generated `kernel_search` TU | EML search kernel entries (`search_kernel_rewrite_vars{1,2}_batched`) |
+| generated `kernel_tt` TU | TT search kernel entries (`search_kernel_tt_vars{1,2}_batched`) |
+| generated `kernel_pilot` TU | EML pilot kernel entries (`pilot_fingerprint_kernel_vars{1,2}_batched`) |
+| generated `kernel_tt_pilot` TU | TT pilot kernel entries (`pilot_fingerprint_kernel_tt_vars{1,2,3}_batched`) |
+| generated `kernel_frontier` TU | EML frontier kernel entry (`frontier_join_kernel_binary`) |
+| generated `kernel_tt_frontier` TU | TT frontier kernel entry (`frontier_join_kernel_tt_ternary`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
 | `kernel_scheme_a.cu` | Optional Scheme A frontier entry (`frontier_join_kernel_binary_scheme_a`, feature `scheme-a`) |
 
@@ -2455,7 +2450,8 @@ asserts every `static_assert` passes.
 ### Build
 
 `build.rs` compiles seven default PTX artifacts and seven exact-arch
-CUBIN images from seven `.cu` translation units. Runtime launchers load
+CUBIN images from generated search/pilot/frontier TUs plus checked-in
+scatter TUs. Runtime launchers load
 the embedded CUBIN by default to avoid driver PTX JIT; PTX remains
 available for invariants and explicit `KERNEL_PTX_*` debug overrides.
 With `--features scheme-a`, the script adds an extra PTX/CUBIN pair for
@@ -2463,12 +2459,12 @@ the 64-bit frontier variant:
 
 | Source | PTX env var | CUBIN env var |
 | --- | --- | --- |
-| `src/kernel_search.cu` | `GPU_SEARCH_KERNEL_SEARCH_PTX` | `GPU_SEARCH_KERNEL_SEARCH_CUBIN` |
-| `src/kernel_tt.cu` | `GPU_SEARCH_KERNEL_TT_SEARCH_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN` |
-| `src/kernel_pilot.cu` | `GPU_SEARCH_KERNEL_PILOT_PTX` | `GPU_SEARCH_KERNEL_PILOT_CUBIN` |
-| `src/kernel_tt_pilot.cu` | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
-| `src/kernel_frontier_ep.cu` | `GPU_SEARCH_KERNEL_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_FRONTIER_CUBIN` |
-| `src/kernel_tt_frontier_ep.cu` | `GPU_SEARCH_KERNEL_TT_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN` |
+| generated EML search TU | `GPU_SEARCH_KERNEL_SEARCH_PTX` | `GPU_SEARCH_KERNEL_SEARCH_CUBIN` |
+| generated TT search TU | `GPU_SEARCH_KERNEL_TT_SEARCH_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN` |
+| generated EML pilot TU | `GPU_SEARCH_KERNEL_PILOT_PTX` | `GPU_SEARCH_KERNEL_PILOT_CUBIN` |
+| generated TT pilot TU | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
+| generated EML frontier TU | `GPU_SEARCH_KERNEL_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_FRONTIER_CUBIN` |
+| generated TT frontier TU | `GPU_SEARCH_KERNEL_TT_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN` |
 | `src/kernel_scatter_ep.cu` | `GPU_SEARCH_KERNEL_SCATTER_PTX` | `GPU_SEARCH_KERNEL_SCATTER_CUBIN` |
 | `src/kernel_scheme_a.cu` | `GPU_SEARCH_KERNEL_SCHEME_A_PTX` | `GPU_SEARCH_KERNEL_SCHEME_A_CUBIN` (feature `scheme-a`) |
 

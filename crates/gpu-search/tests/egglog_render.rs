@@ -2,7 +2,7 @@
 //! `EgglogFidelityRenderer` in `src/rewrite/renderers_egglog.cuh`
 //! (Implementation 1).
 //!
-//! The production audits in `theory/eml/audits.cuh` already
+//! The production audits in `theory/common/standard_audits.cuh` already
 //! `static_assert` both renderers' `InterpretForStatic::run()`
 //! returns `std::string`; that check proves the scaffold instantiates
 //! but never invokes the returned function. This harness closes the

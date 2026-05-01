@@ -1,4 +1,5 @@
 #include "../../src/eml_search_basis.cuh"
+#include "../search_basis_test_helpers.cuh"
 
 extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
     using Basis = EmlSearchBasis;
@@ -9,6 +10,8 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
     using Traits = backend::gpu::BasisTraits<typename Basis::tag>;
 
     State s;
+    const Expr vars1[] = {theory::eml::EXPR_VAR0};
+    const Expr vars2[] = {theory::eml::EXPR_VAR0, theory::eml::EXPR_VAR1};
     uint32_t i = 0;
 
     out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1>() == 3
@@ -37,40 +40,24 @@ extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {
                 && Traits::witness_leaf_expr(3) == theory::eml::EXPR_NEGINF
                 && Traits::witness_leaf_expr(4) == theory::eml::EXPR_UNDEF);
 
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars2, LeafPolicy::FullExtendedReal>()
-                    == 6
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(0)
-                    == Leaf::NEGINF
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(1)
-                    == Leaf::ZERO
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(2)
-                    == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(3)
-                    == Leaf::POSINF
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(4)
-                    == Leaf::VAR0
-                && Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(5)
-                    == Leaf::VAR1);
-
-    out[i++] = (Basis::template num_leaf_types<TargetVars::Vars1, LeafPolicy::FullExtendedReal>()
-                    == 5
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(0)
-                    == Leaf::NEGINF
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(1)
-                    == Leaf::ZERO
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(2)
-                    == Leaf::ONE
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(3)
-                    == Leaf::POSINF
-                && Basis::template leaf_at<TargetVars::Vars1, LeafPolicy::FullExtendedReal>(4)
-                    == Leaf::VAR0);
+    Runtime::init(&s);
+    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
+                   Basis, TargetVars::Vars2>(&s, vars2)
+               && !Runtime::overflowed(s);
 
     Runtime::init(&s);
-    out[i++] = (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
-                    &s, Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(1))
+    out[i++] = gpu_search_tests::full_extended_real_leaf_roundtrip<
+                   Basis, TargetVars::Vars1>(&s, vars1)
+               && !Runtime::overflowed(s);
+
+    Runtime::init(&s);
+    out[i++] = (Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::NEGINF)
+                    == theory::eml::EXPR_NEGINF
+                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::ZERO)
                     == theory::eml::EXPR_RAT_ZERO
-                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(
-                    &s, Basis::template leaf_at<TargetVars::Vars2, LeafPolicy::FullExtendedReal>(3))
+                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::ONE)
+                    == theory::eml::EXPR_RAT_ONE
+                && Basis::template leaf_expr<LeafPolicy::FullExtendedReal>(&s, Leaf::POSINF)
                     == theory::eml::EXPR_POSINF)
                && !Runtime::overflowed(s);
 

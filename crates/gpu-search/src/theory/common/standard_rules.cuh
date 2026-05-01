@@ -667,4 +667,122 @@ using RecipMul =
         met::Tag<"recip_mul">>;
 
 }  // namespace standard_rules
+
+// ---------- Standard ProgramFor registry ----------
+//
+// EML and TT currently share the complete canonical elementary theory.
+// Keeping the rule sequences here makes the per-basis theory files pure
+// trait declarations; adding a basis with the same canonical vocabulary no
+// longer requires copying six ProgramFor lists.
+
+template <TheoryTraitsC T, class Op>
+struct StandardProgramFor;
+
+template <TheoryTraitsC T>
+struct StandardProgramFor<T, typename T::Mul> {
+    using type = rewrite::Seq<
+        standard_rules::MulUndefPropagation<T>,
+        standard_rules::MulNegInfNegInf<T>,
+        standard_rules::MulNegInfPosInf<T>,
+        standard_rules::MulPosInfPosInf<T>,
+        standard_rules::MulNegInfZero<T>,
+        standard_rules::MulPosInfZero<T>,
+        standard_rules::MulNegInfRatNegative<T>,
+        standard_rules::MulNegInfRatPositive<T>,
+        standard_rules::MulPosInfRatNegative<T>,
+        standard_rules::MulPosInfRatPositive<T>,
+        standard_rules::MulNegInfX<T>,
+        standard_rules::MulPosInfX<T>,
+        standard_rules::MulRatRat<T>,
+        standard_rules::MulIdentity<T>,
+        standard_rules::MulAbsorber<T>,
+        standard_rules::MulNegOneBridge<T>,
+        standard_rules::MulInverseCancel<T>,
+        rewrite::Terminal<typename T::Mul>
+    >;
+};
+
+template <TheoryTraitsC T>
+struct StandardProgramFor<T, typename T::Sub> {
+    using type = rewrite::Seq<
+        standard_rules::SubUndefPropagation<T>,
+        standard_rules::SubRatRat<T>,
+        standard_rules::SubNegInfNegInf<T>,
+        standard_rules::SubPosInfPosInf<T>,
+        standard_rules::SubSelf<T>,
+        standard_rules::SubZeroSubZeroX<T>,
+        standard_rules::SubXZero<T>,
+        standard_rules::SubXNegInf<T>,
+        standard_rules::SubXPosInf<T>,
+        standard_rules::SubPosInfX<T>,
+        standard_rules::SubNegInfX<T>,
+        standard_rules::SubZeroLn<T>,
+        standard_rules::SubXSubZeroY<T>,
+        standard_rules::SubXSubXY<T>,
+        standard_rules::SubSubXYSubXZ<T>,
+        standard_rules::SubSubXYX<T>,
+        standard_rules::SubSubZeroYC<T>,
+        standard_rules::SubLnLn<T>,
+        rewrite::Terminal<typename T::Sub>
+    >;
+};
+
+template <TheoryTraitsC T>
+struct StandardProgramFor<T, typename T::Add> {
+    using type = rewrite::Seq<
+        standard_rules::AddUndefPropagation<T>,
+        standard_rules::AddRatRat<T>,
+        standard_rules::AddNegInfPosInf<T>,
+        standard_rules::AddPosInfX<T>,
+        standard_rules::AddNegInfX<T>,
+        standard_rules::AddIdentity<T>,
+        standard_rules::AddInverse<T>,
+        standard_rules::AddNegLeft<T>,
+        standard_rules::AddNegRight<T>,
+        standard_rules::AddLnLn<T>,
+        rewrite::Terminal<typename T::Add>
+    >;
+};
+
+template <TheoryTraitsC T>
+struct StandardProgramFor<T, typename T::Ln> {
+    using type = rewrite::Seq<
+        standard_rules::LnExp<T>,
+        standard_rules::LnUndef<T>,
+        standard_rules::LnNegInf<T>,
+        standard_rules::LnPosInf<T>,
+        standard_rules::LnOne<T>,
+        standard_rules::LnZero<T>,
+        standard_rules::LnRatNegative<T>,
+        rewrite::Terminal<typename T::Ln>
+    >;
+};
+
+template <TheoryTraitsC T>
+struct StandardProgramFor<T, typename T::Exp> {
+    using type = rewrite::Seq<
+        standard_rules::ExpLn<T>,
+        standard_rules::ExpUndef<T>,
+        standard_rules::ExpNegInf<T>,
+        standard_rules::ExpPosInf<T>,
+        standard_rules::ExpZero<T>,
+        rewrite::Terminal<typename T::Exp>
+    >;
+};
+
+template <TheoryTraitsC T>
+struct StandardProgramFor<T, typename T::Recip> {
+    using type = rewrite::Seq<
+        standard_rules::RecipRecip<T>,
+        standard_rules::RecipUndef<T>,
+        standard_rules::RecipNegInf<T>,
+        standard_rules::RecipPosInf<T>,
+        standard_rules::RecipZero<T>,
+        standard_rules::RecipOne<T>,
+        standard_rules::RecipNegOne<T>,
+        standard_rules::RecipMul<T>,
+        rewrite::Terminal<typename T::Recip>
+    >;
+};
+
 }  // namespace theory::common

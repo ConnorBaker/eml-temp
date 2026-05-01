@@ -37,6 +37,10 @@ fn generated_include_dir() -> &'static Path {
     Path::new(env!("GPU_SEARCH_GENERATED_INCLUDE_DIR"))
 }
 
+fn src_include_dir() -> PathBuf {
+    crate_dir().join("src")
+}
+
 pub fn nvcc_available() -> bool {
     Command::new("nvcc")
         .arg("--version")
@@ -71,6 +75,8 @@ pub fn compile_cuda_driver(driver_path: &Path, stem: &str) -> PathBuf {
         .arg("50")
         .arg("--ftemplate-depth")
         .arg("4096")
+        .arg("-I")
+        .arg(src_include_dir())
         .arg("-I")
         .arg(generated_include_dir())
         .arg("-o")
@@ -108,6 +114,8 @@ pub fn compile_cuda_ptx(driver_path: &Path, stem: &str) -> PathBuf {
         .arg("50")
         .arg("--ftemplate-depth")
         .arg("4096")
+        .arg("-I")
+        .arg(src_include_dir())
         .arg("-I")
         .arg(generated_include_dir())
         .arg("-o")

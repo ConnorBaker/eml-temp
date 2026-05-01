@@ -5,8 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cudarc::driver::{CudaContext, CudaModule};
 use cudarc::nvrtc::Ptx;
 
-use crate::launch_common::KernelWorkload;
-
 pub(crate) struct KernelModuleSpec {
     pub name: &'static str,
     pub cubin_env: &'static str,
@@ -15,19 +13,6 @@ pub(crate) struct KernelModuleSpec {
 }
 
 include!(concat!(env!("OUT_DIR"), "/kernel_modules.rs"));
-
-pub(crate) fn rewrite_module_for_base(
-    workload: KernelWorkload,
-    base_name: &str,
-) -> Option<&'static KernelModuleSpec> {
-    match (workload, base_name) {
-        (KernelWorkload::Search, "eml") => Some(&SEARCH),
-        (KernelWorkload::Search, "tt") => Some(&TT_SEARCH),
-        (KernelWorkload::Pilot, "eml") => Some(&PILOT),
-        (KernelWorkload::Pilot, "tt") => Some(&TT_PILOT),
-        _ => None,
-    }
-}
 
 static CUBIN_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 

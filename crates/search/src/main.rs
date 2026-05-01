@@ -1,6 +1,7 @@
 //! K-minimal tree search and benchmark generation.
 
 use clap::{Parser, Subcommand};
+use expr_dag::kernel_syntax::KernelBasis;
 use expr_dag::{Base, LeafPolicy};
 #[cfg(feature = "gpu")]
 use tree_search::basis::SearchBasis;
@@ -52,6 +53,103 @@ fn gpu_target_vars_or_exit(target: &str) -> usize {
         );
         std::process::exit(1);
     })
+}
+
+fn selected_kernel_bases_or_exit(name: &str) -> Vec<KernelBasis> {
+    if name == "all" {
+        return KernelBasis::ALL.to_vec();
+    }
+    match KernelBasis::parse_name(name) {
+        Ok(basis) => vec![basis],
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn join_usize(values: &[usize]) -> String {
+    values
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn join_str(values: &[&str]) -> String {
+    values.join("|")
+}
+
+fn csv_cell(value: &str) -> String {
+    if value.contains([',', '"', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn recommended_profile_k(basis: KernelBasis) -> u32 {
+    match basis {
+        KernelBasis::Eml => 17,
+        KernelBasis::Tt => 13,
+    }
+}
+
+fn print_basis_registry(bases: &[KernelBasis]) {
+    println!(
+        "name,sexp_tag,arity,max_vars,search_target_vars,pilot_target_vars,default_ops,default_leaves,kernel_rules,c_template"
+    );
+    for &basis in bases {
+        println!(
+            "{},{},{},{},{},{},{},{},{},{}",
+            csv_cell(basis.as_str()),
+            csv_cell(basis.sexp_tag()),
+            basis.arity(),
+            basis.max_vars(),
+            csv_cell(&join_usize(basis.search_kernel_target_vars())),
+            csv_cell(&join_usize(basis.pilot_kernel_target_vars())),
+            csv_cell(&join_str(basis.default_basis_ops())),
+            csv_cell(&join_str(basis.default_basis_leaves())),
+            csv_cell(basis.kernel_rule_rel()),
+            csv_cell(basis.c_template()),
+        );
+    }
+}
+
+fn print_basis_benchmark_commands(bases: &[KernelBasis]) {
+    println!("# Build exact-arch AOT CUDA images and the benchmark CLI");
+    println!("nix develop .#cuda --command cargo build --release -p tree-search --features gpu");
+    println!();
+    println!("# Then run wall-clock + NCU profiles. Add --baseline <old.ncu-rep> to compare.");
+    for &basis in bases {
+        let k = recommended_profile_k(basis);
+        println!();
+        println!(
+            "# basis={} arity={} max_vars={}",
+            basis.as_str(),
+            basis.arity(),
+            basis.max_vars()
+        );
+        println!(
+            "target/release/tree-search bench mul --base {} --kernel search --max-k {k} --runs 3",
+            basis.as_str()
+        );
+        for &target_vars in basis.pilot_kernel_target_vars() {
+            println!(
+                "target/release/tree-search bench mul --base {} --kernel pilot --target-vars {target_vars} --max-k {k} --runs 3",
+                basis.as_str()
+            );
+        }
+        println!(
+            "target/release/tree-search bench mul --base {} --kernel frontier --max-k {k} --runs 3",
+            basis.as_str()
+        );
+    }
+    println!();
+    println!("# CPU hot-path instruction counts");
+    println!(
+        "nix develop --command bash -lc 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo bench -p tree-search'"
+    );
 }
 
 #[cfg(feature = "gpu")]
@@ -170,6 +268,15 @@ enum Commands {
         /// Baseline ncu report for comparison
         #[arg(long)]
         baseline: Option<String>,
+    },
+    /// Inspect checked-in basis specs and the generated benchmark workflow.
+    Basis {
+        /// Basis to inspect, or `all`.
+        #[arg(long, default_value = "all")]
+        base: String,
+        /// Print reproducible build/profile commands instead of the CSV registry.
+        #[arg(long)]
+        commands: bool,
     },
     /// Numerical equivalence audit: find canonical forms the kernel
     /// treats as distinct but which evaluate to the same function.
@@ -410,6 +517,14 @@ fn main() {
                     ncu_report: report.as_deref().map(std::path::Path::new),
                     baseline_report: baseline.as_deref().map(std::path::Path::new),
                 });
+            }
+        }
+        Commands::Basis { base, commands } => {
+            let bases = selected_kernel_bases_or_exit(&base);
+            if commands {
+                print_basis_benchmark_commands(&bases);
+            } else {
+                print_basis_registry(&bases);
             }
         }
         Commands::EquivAudit {

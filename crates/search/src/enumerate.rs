@@ -130,30 +130,24 @@ pub trait FixedSearchBase<const ARITY: usize>: Base {
 }
 
 macro_rules! impl_fixed_search_base_for_arity {
-    ($base_ty:ty, 2, $undef_left:literal) => {
-        impl FixedSearchBase<2> for $base_ty {
+    ($base_ty:ty, $arity:expr, $undef_left:expr) => {
+        impl FixedSearchBase<{ $arity }> for $base_ty {
             const UNDEF_PROPAGATES_LEFT: bool = $undef_left;
 
             #[inline]
-            fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; 2]) -> NodeId {
-                self.apply_to(dag, children[0], children[1])
-            }
-        }
-    };
-    ($base_ty:ty, 3, $undef_left:literal) => {
-        impl FixedSearchBase<3> for $base_ty {
-            const UNDEF_PROPAGATES_LEFT: bool = $undef_left;
-
-            #[inline]
-            fn apply_search_fixed(&self, dag: &mut SearchDag, children: &[NodeId; 3]) -> NodeId {
-                self.apply3_to(dag, children[0], children[1], children[2])
+            fn apply_search_fixed(
+                &self,
+                dag: &mut SearchDag,
+                children: &[NodeId; { $arity }],
+            ) -> NodeId {
+                <$base_ty>::BASIS.eval_operator(dag, children)
             }
         }
     };
 }
 
 macro_rules! impl_fixed_search_bases {
-    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:tt, $undef_left:literal)),+ $(,)?) => {
+    ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
         $(impl_fixed_search_base_for_arity!($base_ty, $arity, $undef_left);)+
     };
 }
@@ -460,9 +454,9 @@ mod tests {
     #[test]
     fn fixed_search_base_manifest_matches_base_metadata() {
         macro_rules! assert_basis {
-            ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+            ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
                 $(
-                    assert_fixed_base_metadata::<$base_ty, $arity>($base_expr, $undef_left);
+                    assert_fixed_base_metadata::<$base_ty, { $arity }>($base_expr, $undef_left);
                 )+
             };
         }

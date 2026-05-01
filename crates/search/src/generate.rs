@@ -627,10 +627,10 @@ fn search_at_k(
     });
 
     macro_rules! dispatch {
-        ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:literal, $undef_left:literal)),+ $(,)?) => {
+        ($(($variant:ident, $base_ty:ty, $base_expr:expr, $arity:expr, $undef_left:expr)),+ $(,)?) => {
             match basis {
                 $(SearchBasis::$variant => {
-                    search_at_k_specialized::<$base_ty, $arity>(
+                    search_at_k_specialized::<$base_ty, { $arity }>(
                         k,
                         &$base_expr,
                         target,

@@ -527,7 +527,7 @@ inline constexpr size_t max_saved_slots_v =
 // max_plan_stages_v<SupportedShapes>: max `stage_count_v<Plan>` across
 // every CallTree plan. Parallels max_saved_slots_v and gives the
 // theory-level bound on HYLO_STACK_SIZE. Consolidates the per-theory
-// duplicate that used to live in theory/eml/audits.cuh.
+// duplicate that used to live in the per-theory audit wrapper.
 
 namespace detail {
 

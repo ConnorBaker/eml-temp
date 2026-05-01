@@ -39,7 +39,16 @@ static_assert(2u * MAX_LEAVES < 64u,
 // Target-variable count for finite AOT kernel specializations. This
 // is deliberately separate from Basis::ARITY, which is the search
 // operator arity (2 for EML, 3 for TT, ...).
-enum class TargetVars : uint8_t { Vars1 = 1, Vars2 = 2, Vars3 = 3 };
+enum class TargetVars : uint8_t {
+    Vars1 = 1,
+    Vars2 = 2,
+    Vars3 = 3,
+    Vars4 = 4,
+    Vars5 = 5,
+    Vars6 = 6,
+    Vars7 = 7,
+    Vars8 = 8,
+};
 
 // Leaf alphabet policy for finite AOT kernel specializations. The
 // production search/pilot entry points currently instantiate Minimal

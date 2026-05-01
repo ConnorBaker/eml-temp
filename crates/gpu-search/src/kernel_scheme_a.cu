@@ -1,7 +1,7 @@
 /**
  * Scheme A frontier join kernel — 64-bit single-channel fingerprint.
  *
- * Mirrors `kernel_frontier_ep.cu` but emits only a single u64
+ * Mirrors the generated EML frontier entrypoint but emits only a single u64
  * fingerprint per pair (no hi channel). The per-thread hash accumulator
  * shrinks from 2 KiB to 1 KiB as a direct consequence, which is the
  * primary kernel-side win (see `docs/research/smaller_fingerprints.md`

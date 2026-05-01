@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::sexp::{Sexp, atom, list, parse};
+use crate::{DagOps, NodeId, target_catalog};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KernelBasis {
@@ -10,93 +11,305 @@ pub enum KernelBasis {
     Tt,
 }
 
+/// Basis-operator expression over the canonical kernel vocabulary.
+///
+/// This is the Rust-side seed of the AOT basis-generation path: a basis
+/// declares its search operator once as an AST over `Arg(i)` plus the
+/// canonical `{Exp, Ln, Recip, Add, Sub, Mul}` vocabulary. Callers can render
+/// it to kernel S-expressions or evaluate it directly into a `DagOps` DAG.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BasisExpr {
+    Arg(u8),
+    Rat(i8),
+    NegInf,
+    PosInf,
+    Undef,
+    Exp(&'static BasisExpr),
+    Ln(&'static BasisExpr),
+    Recip(&'static BasisExpr),
+    Add(&'static BasisExpr, &'static BasisExpr),
+    Sub(&'static BasisExpr, &'static BasisExpr),
+    Mul(&'static BasisExpr, &'static BasisExpr),
+}
+
+impl BasisExpr {
+    pub fn eval<D: DagOps + ?Sized>(self, dag: &mut D, args: &[NodeId]) -> Result<NodeId, String> {
+        match self {
+            Self::Arg(idx) => args
+                .get(idx as usize)
+                .copied()
+                .ok_or_else(|| format!("basis operator referenced missing Arg{idx}")),
+            Self::Rat(value) => Ok(dag.rat(value as i64, 1)),
+            Self::NegInf => Ok(dag.neginf()),
+            Self::PosInf => Ok(dag.posinf()),
+            Self::Undef => Ok(dag.undef()),
+            Self::Exp(child) => {
+                let child = child.eval(dag, args)?;
+                Ok(dag.exp(child))
+            }
+            Self::Ln(child) => {
+                let child = child.eval(dag, args)?;
+                Ok(dag.ln(child))
+            }
+            Self::Recip(child) => {
+                let child = child.eval(dag, args)?;
+                Ok(target_catalog::kernel_recip(dag, child))
+            }
+            Self::Add(left, right) => {
+                let left = left.eval(dag, args)?;
+                let right = right.eval(dag, args)?;
+                Ok(target_catalog::kernel_add(dag, left, right))
+            }
+            Self::Sub(left, right) => {
+                let left = left.eval(dag, args)?;
+                let right = right.eval(dag, args)?;
+                Ok(dag.sub(left, right))
+            }
+            Self::Mul(left, right) => {
+                let left = left.eval(dag, args)?;
+                let right = right.eval(dag, args)?;
+                Ok(target_catalog::kernel_mul(dag, left, right))
+            }
+        }
+    }
+
+    pub fn to_kernel_sexp(self, args: &[Sexp]) -> Result<Sexp, String> {
+        match self {
+            Self::Arg(idx) => args
+                .get(idx as usize)
+                .cloned()
+                .ok_or_else(|| format!("basis operator referenced missing Arg{idx}")),
+            Self::Rat(value) => Ok(kernel_rat(value as i64, 1)),
+            Self::NegInf => Ok(list([atom("NegInf")])),
+            Self::PosInf => Ok(list([atom("PosInf")])),
+            Self::Undef => Ok(list([atom("Undef")])),
+            Self::Exp(child) => Ok(list([atom("Exp"), child.to_kernel_sexp(args)?])),
+            Self::Ln(child) => Ok(list([atom("Ln"), child.to_kernel_sexp(args)?])),
+            Self::Recip(child) => Ok(list([atom("Recip"), child.to_kernel_sexp(args)?])),
+            Self::Add(left, right) => Ok(list([
+                atom("Add"),
+                left.to_kernel_sexp(args)?,
+                right.to_kernel_sexp(args)?,
+            ])),
+            Self::Sub(left, right) => Ok(list([
+                atom("Sub"),
+                left.to_kernel_sexp(args)?,
+                right.to_kernel_sexp(args)?,
+            ])),
+            Self::Mul(left, right) => Ok(list([
+                atom("Mul"),
+                left.to_kernel_sexp(args)?,
+                right.to_kernel_sexp(args)?,
+            ])),
+        }
+    }
+
+    pub fn max_arg(self) -> Option<u8> {
+        match self {
+            Self::Arg(idx) => Some(idx),
+            Self::Rat(_) | Self::NegInf | Self::PosInf | Self::Undef => None,
+            Self::Exp(child) | Self::Ln(child) | Self::Recip(child) => child.max_arg(),
+            Self::Add(left, right) | Self::Sub(left, right) | Self::Mul(left, right) => {
+                left.max_arg().max(right.max_arg())
+            }
+        }
+    }
+}
+
+/// Declarative basis metadata used by Rust-side search, reduction, and CUDA
+/// build manifests. EML and TT are currently checked-in specs; this structure
+/// is intentionally shaped so later basis files can generate the same data.
+#[derive(Clone, Copy, Debug)]
+pub struct BasisSpec {
+    pub basis: KernelBasis,
+    pub name: &'static str,
+    pub sexp_tag: &'static str,
+    pub sexp_aliases: &'static [&'static str],
+    pub arity: u32,
+    pub max_vars: usize,
+    pub c_template: &'static str,
+    pub c_header: &'static str,
+    pub egglog_constructor_args: &'static str,
+    pub default_basis_ops: &'static [&'static str],
+    pub default_basis_leaves: &'static [&'static str],
+    pub search_kernel_target_vars: &'static [usize],
+    pub pilot_kernel_target_vars: &'static [usize],
+    pub kernel_rule_rel: &'static str,
+    pub operator: &'static BasisExpr,
+    pub undef_propagates_left: bool,
+}
+
+impl BasisSpec {
+    pub fn matches_sexp_tag(self, tag: &str) -> bool {
+        self.sexp_tag == tag || self.sexp_aliases.contains(&tag)
+    }
+}
+
+static ARG0: BasisExpr = BasisExpr::Arg(0);
+static ARG1: BasisExpr = BasisExpr::Arg(1);
+static ARG2: BasisExpr = BasisExpr::Arg(2);
+
+static EML_EXP_ARG0: BasisExpr = BasisExpr::Exp(&ARG0);
+static EML_LN_ARG1: BasisExpr = BasisExpr::Ln(&ARG1);
+static EML_OPERATOR: BasisExpr = BasisExpr::Sub(&EML_EXP_ARG0, &EML_LN_ARG1);
+
+static TT_EXP_ARG0: BasisExpr = BasisExpr::Exp(&ARG0);
+static TT_EXP_ARG1: BasisExpr = BasisExpr::Exp(&ARG1);
+static TT_LN_ARG0: BasisExpr = BasisExpr::Ln(&ARG0);
+static TT_LN_ARG2: BasisExpr = BasisExpr::Ln(&ARG2);
+static TT_RECIP_EXP_ARG1: BasisExpr = BasisExpr::Recip(&TT_EXP_ARG1);
+static TT_RECIP_LN_ARG0: BasisExpr = BasisExpr::Recip(&TT_LN_ARG0);
+static TT_EXP_RATIO: BasisExpr = BasisExpr::Mul(&TT_EXP_ARG0, &TT_RECIP_EXP_ARG1);
+static TT_LOG_RATIO: BasisExpr = BasisExpr::Mul(&TT_LN_ARG2, &TT_RECIP_LN_ARG0);
+static TT_OPERATOR: BasisExpr = BasisExpr::Mul(&TT_EXP_RATIO, &TT_LOG_RATIO);
+
+static EML_SPEC: BasisSpec = BasisSpec {
+    basis: KernelBasis::Eml,
+    name: "eml",
+    sexp_tag: "EML",
+    sexp_aliases: &[],
+    arity: 2,
+    max_vars: 2,
+    c_template: "eml({0}, {1})",
+    c_header: "#pragma once\n\
+               #include <math.h>\n\n\
+               static inline double eml(double a, double b) {\n\
+               \x20\x20return exp(a) - log(b);\n\
+               }\n",
+    egglog_constructor_args: " Expr Expr",
+    default_basis_ops: &["EML"],
+    default_basis_leaves: &["One", "NegInf"],
+    search_kernel_target_vars: &[1, 2],
+    pilot_kernel_target_vars: &[1, 2],
+    kernel_rule_rel: "bases/eml/kernel_rules.egg",
+    operator: &EML_OPERATOR,
+    undef_propagates_left: true,
+};
+
+static TT_SPEC: BasisSpec = BasisSpec {
+    basis: KernelBasis::Tt,
+    name: "tt",
+    sexp_tag: "T",
+    sexp_aliases: &["TT"],
+    arity: 3,
+    max_vars: 3,
+    c_template: "tt({0}, {1}, {2})",
+    c_header: "#pragma once\n\
+               #include <math.h>\n\n\
+               static inline double tt(double a, double b, double c) {\n\
+               \x20\x20return exp(a) * log(c) / (log(a) * exp(b));\n\
+               }\n",
+    egglog_constructor_args: " Expr Expr Expr",
+    default_basis_ops: &["T"],
+    default_basis_leaves: &["One", "NegInf"],
+    search_kernel_target_vars: &[1, 2],
+    pilot_kernel_target_vars: &[1, 2, 3],
+    kernel_rule_rel: "bases/tt/rules.egg",
+    operator: &TT_OPERATOR,
+    undef_propagates_left: true,
+};
+
 impl KernelBasis {
     pub const ALL: [Self; 2] = [Self::Eml, Self::Tt];
     pub const EXPECTED: &'static str = "eml | tt";
 
     pub fn parse_name(name: &str) -> Result<Self, String> {
-        match name {
-            "eml" => Ok(Self::Eml),
-            "tt" => Ok(Self::Tt),
-            other => Err(format!(
-                "unknown kernel basis '{other}'; expected {}",
-                Self::EXPECTED
-            )),
+        Self::ALL
+            .into_iter()
+            .find(|basis| basis.as_str() == name)
+            .ok_or_else(|| format!("unknown kernel basis '{name}'; expected {}", Self::EXPECTED))
+    }
+
+    pub fn from_sexp_tag(tag: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|basis| basis.matches_sexp_tag(tag))
+    }
+
+    pub fn spec(self) -> &'static BasisSpec {
+        match self {
+            Self::Eml => &EML_SPEC,
+            Self::Tt => &TT_SPEC,
         }
+    }
+
+    pub fn matches_sexp_tag(self, tag: &str) -> bool {
+        self.spec().matches_sexp_tag(tag)
+    }
+
+    pub fn eval_operator<D: DagOps + ?Sized>(self, dag: &mut D, children: &[NodeId]) -> NodeId {
+        assert_eq!(
+            children.len(),
+            self.arity() as usize,
+            "basis {} expects {} operands, got {}",
+            self.as_str(),
+            self.arity(),
+            children.len()
+        );
+        self.spec()
+            .operator
+            .eval(dag, children)
+            .unwrap_or_else(|e| panic!("invalid {} basis operator: {e}", self.as_str()))
+    }
+
+    pub fn checked_operator_sexp(self, children: &[Sexp]) -> Result<Sexp, String> {
+        if children.len() != self.arity() as usize {
+            return Err(format!(
+                "basis {} expects {} kernel operands, got {}",
+                self.as_str(),
+                self.arity(),
+                children.len()
+            ));
+        }
+        self.spec().operator.to_kernel_sexp(children)
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Eml => "eml",
-            Self::Tt => "tt",
-        }
+        self.spec().name
     }
 
     pub fn max_vars(self) -> usize {
-        match self {
-            Self::Eml => 2,
-            Self::Tt => 3,
-        }
+        self.spec().max_vars
     }
 
     pub fn arity(self) -> u32 {
-        match self {
-            Self::Eml => 2,
-            Self::Tt => 3,
-        }
+        self.spec().arity
     }
 
     pub fn sexp_tag(self) -> &'static str {
-        match self {
-            Self::Eml => "EML",
-            Self::Tt => "T",
-        }
+        self.spec().sexp_tag
     }
 
     pub fn c_template(self) -> &'static str {
-        match self {
-            Self::Eml => "eml({0}, {1})",
-            Self::Tt => "tt({0}, {1}, {2})",
-        }
+        self.spec().c_template
+    }
+
+    pub fn c_header(self) -> &'static str {
+        self.spec().c_header
     }
 
     pub fn egglog_constructor_args(self) -> &'static str {
-        match self {
-            Self::Eml => " Expr Expr",
-            Self::Tt => " Expr Expr Expr",
-        }
+        self.spec().egglog_constructor_args
     }
 
     pub fn default_basis_ops(self) -> &'static [&'static str] {
-        match self {
-            Self::Eml => &["EML"],
-            Self::Tt => &["T"],
-        }
+        self.spec().default_basis_ops
     }
 
     pub fn default_basis_leaves(self) -> &'static [&'static str] {
-        &["One", "NegInf"]
+        self.spec().default_basis_leaves
     }
 
     pub fn search_kernel_target_vars(self) -> &'static [usize] {
-        match self {
-            Self::Eml => &[1, 2],
-            Self::Tt => &[1, 2],
-        }
+        self.spec().search_kernel_target_vars
     }
 
     pub fn pilot_kernel_target_vars(self) -> &'static [usize] {
-        match self {
-            Self::Eml => &[1, 2],
-            Self::Tt => &[1, 2, 3],
-        }
+        self.spec().pilot_kernel_target_vars
     }
 
     pub fn kernel_rule_rel(self) -> &'static str {
-        match self {
-            Self::Eml => "bases/eml/kernel_rules.egg",
-            Self::Tt => "bases/tt/rules.egg",
-        }
+        self.spec().kernel_rule_rel
     }
 
     pub fn kernel_rule_path(self) -> Result<PathBuf, String> {
@@ -110,7 +323,7 @@ impl KernelBasis {
     pub fn conversion_cache_fingerprint(self) -> String {
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for bytes in [
-            b"kernel-syntax-conversion-v1".as_slice(),
+            b"kernel-syntax-conversion-v2".as_slice(),
             self.as_str().as_bytes(),
             KERNEL_SYNTAX_SOURCE.as_bytes(),
             SEXP_SOURCE.as_bytes(),
@@ -184,11 +397,16 @@ pub fn search_expr_to_kernel(expr: &Sexp, basis: KernelBasis) -> Result<Sexp, St
                 .iter()
                 .map(|child| search_expr_to_kernel(child, basis))
                 .collect::<Result<Vec<_>, _>>()?;
+            if basis.matches_sexp_tag(head) {
+                return expand_basis_op(basis, converted.as_slice());
+            }
+            if let Some(owner) = KernelBasis::from_sexp_tag(head) {
+                return Err(format!(
+                    "{head} nodes can only be converted for basis {}",
+                    owner.as_str()
+                ));
+            }
             match (head, converted.as_slice()) {
-                ("EML", children) if basis == KernelBasis::Eml => expand_basis_op(basis, children),
-                ("T" | "TT", children) if basis == KernelBasis::Tt => {
-                    expand_basis_op(basis, children)
-                }
                 ("Exp", [x]) => Ok(list([atom("Exp"), x.clone()])),
                 ("Ln" | "Log", [x]) => Ok(list([atom("Ln"), x.clone()])),
                 ("Recip", [x]) => Ok(list([atom("Recip"), x.clone()])),
@@ -201,8 +419,6 @@ pub fn search_expr_to_kernel(expr: &Sexp, basis: KernelBasis) -> Result<Sexp, St
                     left.clone(),
                     list([atom("Recip"), right.clone()]),
                 ])),
-                ("EML", _) => Err("EML nodes can only be converted for basis eml".to_string()),
-                ("T" | "TT", _) => Err("T/TT nodes can only be converted for basis tt".to_string()),
                 _ => Err(format!(
                     "unsupported expression in kernel conversion: {expr}"
                 )),
@@ -212,32 +428,7 @@ pub fn search_expr_to_kernel(expr: &Sexp, basis: KernelBasis) -> Result<Sexp, St
 }
 
 pub fn expand_basis_op(basis: KernelBasis, children: &[Sexp]) -> Result<Sexp, String> {
-    match (basis, children) {
-        (KernelBasis::Eml, [left, right]) => Ok(list([
-            atom("Sub"),
-            list([atom("Exp"), left.clone()]),
-            list([atom("Ln"), right.clone()]),
-        ])),
-        (KernelBasis::Tt, [a, b, c]) => Ok(list([
-            atom("Mul"),
-            list([
-                atom("Mul"),
-                list([atom("Exp"), a.clone()]),
-                list([atom("Recip"), list([atom("Exp"), b.clone()])]),
-            ]),
-            list([
-                atom("Mul"),
-                list([atom("Ln"), c.clone()]),
-                list([atom("Recip"), list([atom("Ln"), a.clone()])]),
-            ]),
-        ])),
-        (basis, children) => Err(format!(
-            "basis {} expects {} kernel operands, got {}",
-            basis.as_str(),
-            basis.arity(),
-            children.len()
-        )),
-    }
+    basis.checked_operator_sexp(children)
 }
 
 pub fn is_kernel_expr(expr: &Sexp) -> bool {

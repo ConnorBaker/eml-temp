@@ -1537,7 +1537,7 @@ Commutative sort simplifies for single-channel: u64 values are
 totally ordered, so the sort is a single compare-and-swap. No change
 in semantics, just tidier code.
 
-### Device-side changes — `kernel_frontier.cuh` / `kernel_frontier_ep.cu`
+### Device-side changes — `kernel_frontier.cuh` / generated frontier entrypoint
 
 Kernel signature:
 

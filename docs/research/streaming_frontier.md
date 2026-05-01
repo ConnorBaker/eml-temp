@@ -136,8 +136,9 @@ two separate reasons:
   not just on feasibility.
 
 Kernel output is 4 per-pair buffers emitted by the per-pair
-write in the frontier kernel (see `kernel_frontier_ep.cu`'s
-join emit path, wired through `launch_frontier_join`):
+write in the frontier kernel (see the generated frontier entrypoint
+and `kernel_frontier.cuh`'s join emit path, wired through
+`launch_frontier_join`):
 `fp_lo: u64` (8 B) + `fp_hi: u64` (8 B) + `valid: u8` (1 B)
 + `form_class: u8` (1 B) = **18 B/pair**.
 

@@ -9,6 +9,7 @@
 #include "action.cuh"
 #include "expr.cuh"
 #include "errors.cuh"
+#include "normalize.cuh"
 #include "program.cuh"
 
 namespace rewrite::shapes {
@@ -140,5 +141,63 @@ struct collect_shapes_in<Seq<Rs...>> {
 
 template <class Program>
 using CollectShapes_t = typename detail::collect_shapes_in<Program>::type;
+
+// Derive the backend shape registry for a theory directly from every
+// rule action in its normalized ProgramFor<Op> lists. Backends still
+// lower concrete shape tags, but they no longer maintain a parallel
+// hand-written list that can drift from the theory.
+namespace detail {
+
+template <class T, class Tuple> struct shape_tuple_contains;
+template <class T>
+struct shape_tuple_contains<T, std::tuple<>> : std::false_type {};
+template <class T, class Head, class... Tail>
+struct shape_tuple_contains<T, std::tuple<Head, Tail...>>
+    : std::conditional_t<
+        std::is_same_v<T, Head>,
+        std::true_type,
+        shape_tuple_contains<T, std::tuple<Tail...>>> {};
+
+template <class T, class Tuple>
+inline constexpr bool shape_tuple_contains_v =
+    shape_tuple_contains<T, Tuple>::value;
+
+template <class Seen, class Rest> struct dedupe_shape_tuple;
+template <class Seen>
+struct dedupe_shape_tuple<Seen, std::tuple<>> { using type = Seen; };
+template <class... Seen, class Head, class... Rest>
+struct dedupe_shape_tuple<std::tuple<Seen...>, std::tuple<Head, Rest...>>
+    : std::conditional_t<
+        shape_tuple_contains_v<Head, std::tuple<Seen...>>,
+        dedupe_shape_tuple<std::tuple<Seen...>, std::tuple<Rest...>>,
+        dedupe_shape_tuple<std::tuple<Seen..., Head>, std::tuple<Rest...>>> {};
+
+template <class Tuple>
+using dedupe_shape_tuple_t =
+    typename dedupe_shape_tuple<std::tuple<>, Tuple>::type;
+
+template <class Theory, class OpsTuple> struct collect_shapes_across_ops;
+
+template <class Theory>
+struct collect_shapes_across_ops<Theory, std::tuple<>> {
+    using type = std::tuple<>;
+};
+
+template <class Theory, class Op, class... Rest>
+struct collect_shapes_across_ops<Theory, std::tuple<Op, Rest...>> {
+    using head = CollectShapes_t<CanonicalProgramFor_t<Theory, Op>>;
+    using tail = typename collect_shapes_across_ops<
+        Theory, std::tuple<Rest...>>::type;
+    using type = decltype(std::tuple_cat(
+        std::declval<head>(), std::declval<tail>()));
+};
+
+}  // namespace detail
+
+template <class Theory, class Sig>
+using SupportedShapesFor_t =
+    detail::dedupe_shape_tuple_t<
+        typename detail::collect_shapes_across_ops<
+            Theory, typename Sig::ops>::type>;
 
 }  // namespace rewrite

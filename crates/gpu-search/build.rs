@@ -1,4 +1,4 @@
-use expr_dag::kernel_syntax::KernelBasis;
+use expr_dag::kernel_syntax::{BasisExpr, KernelBasis};
 use expr_dag::target_catalog::{
     self, KernelTargetBinaryOp, KernelTargetExpr, KernelTargetExprFolder, KernelTargetUnaryOp,
     TargetKind,
@@ -189,7 +189,7 @@ fn render_target_builder(target: TargetKind) -> String {
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum KernelWorkloadSpec {
     Search,
     Pilot,
@@ -204,19 +204,88 @@ impl KernelWorkloadSpec {
     }
 }
 
-fn kernel_const(basis: KernelBasis, workload: KernelWorkloadSpec, target_vars: usize) -> String {
+fn workload_name(workload: KernelWorkloadSpec) -> &'static str {
+    match workload {
+        KernelWorkloadSpec::Search => "search",
+        KernelWorkloadSpec::Pilot => "pilot",
+    }
+}
+
+fn pascal_ident(name: &str) -> String {
+    let mut out = String::new();
+    let mut capitalize_next = true;
+    for ch in name.chars() {
+        if ch == '_' || ch == '-' {
+            capitalize_next = true;
+        } else if capitalize_next {
+            out.extend(ch.to_uppercase());
+            capitalize_next = false;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn basis_pascal(basis: KernelBasis) -> String {
+    pascal_ident(basis.as_str())
+}
+
+fn basis_search_ty(basis: KernelBasis) -> String {
+    format!("{}SearchBasis", basis_pascal(basis))
+}
+
+fn basis_theory_ty(basis: KernelBasis) -> String {
+    format!("{}Theory", basis_pascal(basis))
+}
+
+fn basis_runtime_ty(basis: KernelBasis) -> String {
+    format!("{}Runtime", basis_pascal(basis))
+}
+
+fn kernel_entry_name(
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+    target_vars: usize,
+) -> String {
+    match (basis, workload) {
+        (KernelBasis::Eml, KernelWorkloadSpec::Search) => {
+            format!("search_kernel_rewrite_vars{target_vars}_batched")
+        }
+        (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => {
+            format!("pilot_fingerprint_kernel_vars{target_vars}_batched")
+        }
+        (_, KernelWorkloadSpec::Search) => {
+            format!("search_kernel_{}_vars{target_vars}_batched", basis.as_str())
+        }
+        (_, KernelWorkloadSpec::Pilot) => format!(
+            "pilot_fingerprint_kernel_{}_vars{target_vars}_batched",
+            basis.as_str()
+        ),
+    }
+}
+
+fn kernel_const_ident(
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+    target_vars: usize,
+) -> String {
     let workload_name = match workload {
         KernelWorkloadSpec::Search => "SEARCH",
         KernelWorkloadSpec::Pilot => "PILOT",
     };
-    match basis {
-        KernelBasis::Eml => format!("{workload_name}_VARS{target_vars}"),
-        KernelBasis::Tt => format!("TT_{workload_name}_VARS{target_vars}"),
+    if basis == KernelBasis::Eml {
+        format!("{workload_name}_VARS{target_vars}")
+    } else {
+        format!(
+            "{}_{workload_name}_VARS{target_vars}",
+            basis.as_str().to_ascii_uppercase()
+        )
     }
 }
 
-fn kernel_specializations()
--> impl Iterator<Item = (KernelWorkloadSpec, &'static str, usize, String)> {
+fn basis_kernel_specializations()
+-> impl Iterator<Item = (KernelWorkloadSpec, KernelBasis, usize, String, String)> {
     KernelBasis::ALL.into_iter().flat_map(|basis| {
         basis
             .search_kernel_target_vars()
@@ -231,11 +300,1608 @@ fn kernel_specializations()
             .map(|(workload, basis, target_vars)| {
                 (
                     workload,
-                    basis.as_str(),
+                    basis,
                     target_vars,
-                    kernel_const(basis, workload, target_vars),
+                    kernel_const_ident(basis, workload, target_vars),
+                    kernel_entry_name(basis, workload, target_vars),
                 )
             })
+    })
+}
+
+fn target_vars_variant(target_vars: usize) -> String {
+    assert!(
+        (1..=8).contains(&target_vars),
+        "generated CUDA TargetVars supports Vars1..Vars8, got {target_vars}"
+    );
+    format!("Vars{target_vars}")
+}
+
+fn generated_entrypoint_src_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+    format!(
+        "generated_kernel_{}_{}.cu",
+        basis.as_str(),
+        workload_name(workload)
+    )
+}
+
+fn generated_frontier_src_name(basis: KernelBasis) -> String {
+    format!("generated_kernel_{}_frontier.cu", basis.as_str())
+}
+
+fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+    if basis == KernelBasis::Eml && workload == KernelWorkloadSpec::Search {
+        return "kernel_search".to_string();
+    }
+    if basis == KernelBasis::Eml && workload == KernelWorkloadSpec::Pilot {
+        return "kernel_pilot".to_string();
+    }
+    if basis == KernelBasis::Tt && workload == KernelWorkloadSpec::Search {
+        return "kernel_tt".to_string();
+    }
+    if basis == KernelBasis::Tt && workload == KernelWorkloadSpec::Pilot {
+        return "kernel_tt_pilot".to_string();
+    }
+    format!("kernel_{}_{}", basis.as_str(), workload_name(workload))
+}
+
+fn kernel_module_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+    match (basis, workload) {
+        (KernelBasis::Eml, KernelWorkloadSpec::Search) => "search".to_string(),
+        (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => "pilot".to_string(),
+        _ => format!("{}-{}", basis.as_str(), workload_name(workload)),
+    }
+}
+
+fn frontier_entry_name(basis: KernelBasis) -> Option<String> {
+    match basis.arity() {
+        2 if basis == KernelBasis::Eml => Some("frontier_join_kernel_binary".to_string()),
+        2 => Some(format!("frontier_join_kernel_{}_binary", basis.as_str())),
+        3 if basis == KernelBasis::Tt => Some("frontier_join_kernel_tt_ternary".to_string()),
+        3 => Some(format!("frontier_join_kernel_{}_ternary", basis.as_str())),
+        _ => None,
+    }
+}
+
+fn frontier_kernel_const_ident(basis: KernelBasis) -> Option<String> {
+    match basis.arity() {
+        2 if basis == KernelBasis::Eml => Some("FRONTIER_BINARY".to_string()),
+        2 => Some(format!(
+            "{}_FRONTIER_BINARY",
+            basis.as_str().to_ascii_uppercase()
+        )),
+        3 if basis == KernelBasis::Tt => Some("TT_FRONTIER_TERNARY".to_string()),
+        3 => Some(format!(
+            "{}_FRONTIER_TERNARY",
+            basis.as_str().to_ascii_uppercase()
+        )),
+        _ => None,
+    }
+}
+
+fn frontier_define_macro(basis: KernelBasis) -> Option<&'static str> {
+    match basis.arity() {
+        2 => Some("GPU_SEARCH_DEFINE_BINARY_FRONTIER_KERNEL"),
+        3 => Some("GPU_SEARCH_DEFINE_TERNARY_FRONTIER_KERNEL"),
+        _ => None,
+    }
+}
+
+fn frontier_kernel_image_stem(basis: KernelBasis) -> Option<String> {
+    if basis == KernelBasis::Eml {
+        return Some("kernel_frontier".to_string());
+    }
+    if basis == KernelBasis::Tt {
+        return Some("kernel_tt_frontier".to_string());
+    }
+    frontier_entry_name(basis).map(|_| format!("kernel_{}_frontier", basis.as_str()))
+}
+
+fn frontier_module_ident_for(basis: KernelBasis) -> Option<String> {
+    if basis == KernelBasis::Eml {
+        return Some("FRONTIER".to_string());
+    }
+    if basis == KernelBasis::Tt {
+        return Some("TT_FRONTIER".to_string());
+    }
+    frontier_entry_name(basis).map(|_| format!("{}_FRONTIER", basis.as_str().to_ascii_uppercase()))
+}
+
+fn frontier_module_name(basis: KernelBasis) -> Option<String> {
+    if basis == KernelBasis::Eml {
+        return Some("frontier".to_string());
+    }
+    frontier_entry_name(basis).map(|_| format!("{}-frontier", basis.as_str()))
+}
+
+fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
+    KernelBasis::ALL
+        .into_iter()
+        .filter_map(|basis| {
+            let stem = frontier_kernel_image_stem(basis)?;
+            Some(KernelBuildSpec {
+                module_ident: frontier_module_ident_for(basis)?,
+                module_name: frontier_module_name(basis)?,
+                src: std::path::Path::new(out_dir)
+                    .join(generated_frontier_src_name(basis))
+                    .display()
+                    .to_string(),
+                ptx_name: format!("{stem}.ptx"),
+                cubin_name: format!("{stem}.cubin"),
+                env_suffix: frontier_module_ident_for(basis)?,
+                scheme_a: false,
+            })
+        })
+        .collect()
+}
+
+fn rewrite_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
+    KernelBasis::ALL
+        .into_iter()
+        .flat_map(|basis| {
+            [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot]
+                .into_iter()
+                .map(move |workload| {
+                    let stem = kernel_image_stem(basis, workload);
+                    KernelBuildSpec {
+                        module_ident: module_ident_for(basis, workload),
+                        module_name: kernel_module_name(basis, workload),
+                        src: std::path::Path::new(out_dir)
+                            .join(generated_entrypoint_src_name(basis, workload))
+                            .display()
+                            .to_string(),
+                        ptx_name: format!("{stem}.ptx"),
+                        cubin_name: format!("{stem}.cubin"),
+                        env_suffix: module_ident_for(basis, workload),
+                        scheme_a: false,
+                    }
+                })
+        })
+        .collect()
+}
+
+fn render_cuda_basis_expr(expr: &BasisExpr, basis_ty: &str) -> String {
+    match expr {
+        BasisExpr::Arg(idx) => format!("children[{idx}]"),
+        BasisExpr::Rat(0) => format!("search_basis::zero<{basis_ty}>()"),
+        BasisExpr::Rat(1) => format!("search_basis::one<{basis_ty}>()"),
+        BasisExpr::Rat(value) => {
+            format!("search_basis::rat<{basis_ty}>(s, static_cast<int8_t>({value}))")
+        }
+        BasisExpr::NegInf => format!("search_basis::neginf<{basis_ty}>()"),
+        BasisExpr::PosInf => format!("search_basis::posinf<{basis_ty}>()"),
+        BasisExpr::Undef => {
+            format!("backend::gpu::BasisTraits<typename {basis_ty}::tag>::undef_expr()")
+        }
+        BasisExpr::Exp(child) => {
+            format!(
+                "runtime::exp(s, {})",
+                render_cuda_basis_expr(child, basis_ty)
+            )
+        }
+        BasisExpr::Ln(child) => {
+            format!(
+                "runtime::ln(s, {})",
+                render_cuda_basis_expr(child, basis_ty)
+            )
+        }
+        BasisExpr::Recip(child) => {
+            format!(
+                "runtime::recip(s, {})",
+                render_cuda_basis_expr(child, basis_ty)
+            )
+        }
+        BasisExpr::Add(left, right) => format!(
+            "runtime::add(s, {}, {})",
+            render_cuda_basis_expr(left, basis_ty),
+            render_cuda_basis_expr(right, basis_ty)
+        ),
+        BasisExpr::Sub(left, right) => format!(
+            "runtime::sub(s, {}, {})",
+            render_cuda_basis_expr(left, basis_ty),
+            render_cuda_basis_expr(right, basis_ty)
+        ),
+        BasisExpr::Mul(left, right) => format!(
+            "runtime::mul(s, {}, {})",
+            render_cuda_basis_expr(left, basis_ty),
+            render_cuda_basis_expr(right, basis_ty)
+        ),
+    }
+}
+
+fn render_var_list(namespace: &str, max_vars: usize) -> String {
+    (0..max_vars)
+        .map(|idx| format!("syntax::{namespace}::Var{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn render_leaf_enum(max_vars: usize) -> String {
+    let mut leaves = vec!["ONE".to_string()];
+    leaves.extend((0..max_vars).map(|idx| format!("VAR{idx}")));
+    leaves.extend([
+        "NEGINF".to_string(),
+        "ZERO".to_string(),
+        "POSINF".to_string(),
+    ]);
+    leaves.push("NUM_LEAVES_".to_string());
+    leaves.join(", ")
+}
+
+fn generated_basis_kind_specs() -> Vec<(String, String, u8, u8)> {
+    let mut specs = Vec::new();
+    for basis in KernelBasis::ALL {
+        let base = basis.as_str().to_string();
+        let mut disc = 0u8;
+        for kind in ["Undef", "NegInf", "PosInf"] {
+            specs.push((base.clone(), kind.to_string(), disc, 0));
+            disc += 1;
+        }
+        for idx in 0..basis.max_vars() {
+            specs.push((base.clone(), format!("Var{idx}"), disc, 2));
+            disc += 1;
+        }
+        for (kind, priority) in [
+            ("Rat", 1u8),
+            ("Exp", 3),
+            ("Ln", 3),
+            ("Recip", 3),
+            ("Sub", 3),
+            ("Add", 3),
+            ("Mul", 3),
+        ] {
+            specs.push((base.clone(), kind.to_string(), disc, priority));
+            disc += 1;
+        }
+    }
+    specs
+}
+
+fn write_generated_basis_kind_tables(out_dir: &str) {
+    let path = std::path::Path::new(out_dir).join("basis_kind_tables.rs");
+    let pool_size = rewrite_kernel_config_const_u32("POOL_SIZE") as usize;
+    let intern_cap = rewrite_kernel_config_const_u32("INTERN_CAP") as usize;
+    let specs = generated_basis_kind_specs()
+        .into_iter()
+        .map(|(base_name, kind_name, disc, priority)| {
+            format!(
+                "BasisKindSpec {{ base_name: {base_name:?}, kind_name: {kind_name:?}, \
+                 disc: {disc}, priority: {priority} }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let contents = format!(
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
+         pub struct BasisKindSpec {{\n\
+             pub base_name: &'static str,\n\
+             pub kind_name: &'static str,\n\
+             pub disc: u8,\n\
+             pub priority: u8,\n\
+         }}\n\
+         pub const POOL_SIZE: usize = {pool_size};\n\
+         pub const INTERN_CAP: usize = {intern_cap};\n\
+         pub const BASIS_KIND_SPECS: &[BasisKindSpec] = &[{specs}];\n"
+    );
+    std::fs::write(&path, contents)
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+}
+
+fn write_generated_basis_headers(out_dir: &str) {
+    for basis in KernelBasis::ALL {
+        write_generated_search_basis(out_dir, basis);
+        write_generated_syntax_kinds(out_dir, basis);
+        write_generated_syntax_arity(out_dir, basis);
+        write_generated_syntax_expr(out_dir, basis);
+        write_generated_syntax_dispatch(out_dir, basis);
+        write_generated_theory_seeds(out_dir, basis);
+        write_generated_theory_domains(out_dir, basis);
+        write_generated_theory_compute_properties(out_dir, basis);
+        write_generated_theory_plan_properties(out_dir, basis);
+        write_generated_theory(out_dir, basis);
+        write_generated_theory_audits(out_dir, basis);
+        write_generated_backend_alg(out_dir, basis);
+        write_generated_backend_pool(out_dir, basis);
+        write_generated_backend_traits(out_dir, basis);
+        write_generated_backend_handlers(out_dir, basis);
+        write_generated_backend_rewrite_logic(out_dir, basis);
+        write_generated_backend_supported_shapes(out_dir, basis);
+    }
+}
+
+fn write_file(out_dir: &str, filename: String, contents: String) {
+    let path = std::path::Path::new(out_dir).join(filename);
+    std::fs::write(&path, contents)
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+}
+
+fn write_generated_search_basis(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let ty = basis_search_ty(basis);
+    let runtime_ty = basis_runtime_ty(basis);
+    let combine = render_cuda_basis_expr(basis.spec().operator, &ty);
+    let leaf_enum = render_leaf_enum(basis.max_vars());
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <cstdint>\n\
+         \n\
+         #include \"backend/gpu/{ns}/traits.cuh\"\n\
+         #include \"backend/gpu/{ns}/handlers.cuh\"\n\
+         #include \"theory/{ns}/theory.cuh\"\n\
+         #include \"theory/{ns}/audits.cuh\"\n\
+         #include \"rewrite_kernel_config.cuh\"\n\
+         #include \"search_basis_common.cuh\"\n\
+         \n\
+         struct {ty} : search_basis::StandardOps<{ty}> {{\n\
+             using runtime    = backend::gpu::{ns}::{runtime_ty};\n\
+             using state_type = typename runtime::state_type;\n\
+             using expr_type  = typename runtime::expr_type;\n\
+             using tag        = backend::gpu::{ns}::{ns}_tag;\n\
+         \n\
+             static constexpr int ARITY = {arity};\n\
+             static constexpr uint32_t MAX_TARGET_VARS = {max_vars};\n\
+         \n\
+             enum class Leaf : uint8_t {{ {leaf_enum} }};\n\
+         \n\
+             using Targets = search_basis::StandardTargets<{ty}>;\n\
+         \n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static expr_type combine(state_type* s, const expr_type* children) {{\n\
+                 return {combine};\n\
+             }}\n\
+         }};\n\
+         \n\
+         static_assert(search_basis::all_targets_valid<{ty}>({ty}::Targets{{}}),\n\
+                       \"every generated Target must implement build(State*) -> Expr\");\n",
+        arity = basis.arity(),
+        max_vars = basis.max_vars(),
+    );
+    write_file(
+        out_dir,
+        format!("generated_search_basis_{ns}.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_syntax_kinds(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let max_vars = basis.max_vars();
+    let var_structs = (0..max_vars)
+        .map(|idx| {
+            format!(
+                "struct Var{idx} : NullaryKind<finite_t> {{\n\
+                 \x20\x20\x20\x20static constexpr std::string_view egglog_name = \"Var{idx}\";\n\
+                 }};"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let vars = (0..max_vars)
+        .map(|idx| format!("Var{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let comma_vars = if vars.is_empty() {
+        String::new()
+    } else {
+        format!("{vars}, ")
+    };
+    let var_priorities = (0..max_vars)
+        .map(|idx| {
+            format!(
+                "template <> struct KindPriority<Var{idx}> : std::integral_constant<uint8_t, 2> {{}};"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let table_items = [
+        "kind_priority_v<Undef>".to_string(),
+        "kind_priority_v<NegInf>".to_string(),
+        "kind_priority_v<PosInf>".to_string(),
+    ]
+    .into_iter()
+    .chain((0..max_vars).map(|idx| format!("kind_priority_v<Var{idx}>")))
+    .chain([
+        "kind_priority_v<Rat>".to_string(),
+        "kind_priority_v<Exp>".to_string(),
+        "kind_priority_v<Ln>".to_string(),
+        "kind_priority_v<Recip>".to_string(),
+        "kind_priority_v<Sub>".to_string(),
+        "kind_priority_v<Add>".to_string(),
+        "kind_priority_v<Mul>".to_string(),
+    ])
+    .collect::<Vec<_>>()
+    .join(",\n        ");
+    let var_asserts = (0..max_vars)
+        .map(|idx| {
+            format!(
+                "static_assert(priority_of_disc(disc_v<Var{idx}>) == 2, \"Var{idx} priority\");"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let var_order_assert = if max_vars >= 2 {
+        "static_assert(!commutative_needs_swap(disc_v<Var0>, 5, disc_v<Var1>, 7),\n\
+                      \"Var0 idx 5 precedes Var1 idx 7 within variable priority band\");\n\
+         static_assert( commutative_needs_swap(disc_v<Var1>, 7, disc_v<Var0>, 5),\n\
+                      \"Var1 idx 7 must swap past Var0 idx 5\");"
+            .to_string()
+    } else {
+        String::new()
+    };
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <string_view>\n\
+         #include <tuple>\n\
+         #include <type_traits>\n\
+         \n\
+         #include \"syntax/core.cuh\"\n\
+         #include \"syntax/kind_traits.cuh\"\n\
+         \n\
+         namespace syntax::{ns} {{\n\
+         \n\
+         struct Undef  : NullaryKind<nonfinite_t> {{ static constexpr std::string_view egglog_name = \"Undef\"; }};\n\
+         struct NegInf : NullaryKind<nonfinite_t> {{ static constexpr std::string_view egglog_name = \"NegInf\"; }};\n\
+         struct PosInf : NullaryKind<nonfinite_t> {{ static constexpr std::string_view egglog_name = \"PosInf\"; }};\n\
+         {var_structs}\n\
+         struct Rat    : ValueKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Rat\"; }};\n\
+         struct Exp    : UnaryKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Exp\"; }};\n\
+         struct Ln     : UnaryKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Ln\"; }};\n\
+         struct Recip  : UnaryKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Recip\"; }};\n\
+         struct Sub    : BinaryKind<finite_t> {{ static constexpr std::string_view egglog_name = \"Sub\"; }};\n\
+         struct Add    : BinaryKind<finite_t, commutative_t> {{ static constexpr std::string_view egglog_name = \"Add\"; }};\n\
+         struct Mul    : BinaryKind<finite_t, commutative_t> {{ static constexpr std::string_view egglog_name = \"Mul\"; }};\n\
+         \n\
+         using Kinds = std::tuple<Undef, NegInf, PosInf, {comma_vars}Rat, Exp, Ln, Recip, Sub, Add, Mul>;\n\
+         \n\
+         template <class K>\n\
+         using KindTraits = syntax::KindTraitsFor<Kinds, K>;\n\
+         \n\
+         template <class K>\n\
+         concept Kind = syntax::KindOf<Kinds, K>;\n\
+         \n\
+         static_assert(syntax::all_kinds<Kinds>(Kinds{{}}),\n\
+                       \"every type in Kinds must satisfy KindOf<Kinds, K>\");\n\
+         \n\
+         template <Kind K> inline constexpr uint8_t disc_v           = KindTraits<K>::disc;\n\
+         template <Kind K> inline constexpr bool    is_unary_v       = KindTraits<K>::is_unary;\n\
+         template <Kind K> inline constexpr bool    is_binary_v      = KindTraits<K>::is_binary;\n\
+         template <Kind K> inline constexpr bool    is_commutative_v = KindTraits<K>::is_commutative;\n\
+         template <Kind K> inline constexpr bool    is_finite_v      = KindTraits<K>::is_finite;\n\
+         template <Kind K> inline constexpr bool    is_infinite_v    = !KindTraits<K>::is_finite && !std::is_same_v<K, Undef>;\n\
+         template <Kind K> inline constexpr bool    is_singleton_v   = KindTraits<K>::is_singleton;\n\
+         \n\
+         template <class K> struct KindPriority : std::integral_constant<uint8_t, 3> {{}};\n\
+         template <> struct KindPriority<Undef>  : std::integral_constant<uint8_t, 0> {{}};\n\
+         template <> struct KindPriority<NegInf> : std::integral_constant<uint8_t, 0> {{}};\n\
+         template <> struct KindPriority<PosInf> : std::integral_constant<uint8_t, 0> {{}};\n\
+         template <> struct KindPriority<Rat>    : std::integral_constant<uint8_t, 1> {{}};\n\
+         {var_priorities}\n\
+         \n\
+         template <Kind K> inline constexpr uint8_t kind_priority_v = KindPriority<K>::value;\n\
+         \n\
+         [[nodiscard]] __forceinline__ __host__ __device__\n\
+         constexpr uint8_t priority_of_disc(uint8_t disc) {{\n\
+             constexpr uint8_t table[{kind_count}] = {{\n\
+                 {table_items},\n\
+             }};\n\
+             return table[disc];\n\
+         }}\n\
+         \n\
+         [[nodiscard]] __forceinline__ __host__ __device__\n\
+         constexpr bool commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,\n\
+                                               uint8_t b_disc, uint8_t b_idx) {{\n\
+             const uint8_t a_pri = priority_of_disc(a_disc);\n\
+             const uint8_t b_pri = priority_of_disc(b_disc);\n\
+             return (a_pri > b_pri) || (a_pri == b_pri && a_idx > b_idx);\n\
+         }}\n\
+         \n\
+         static_assert(priority_of_disc(disc_v<Undef>)  == 0, \"Undef priority\");\n\
+         static_assert(priority_of_disc(disc_v<NegInf>) == 0, \"NegInf priority\");\n\
+         static_assert(priority_of_disc(disc_v<PosInf>) == 0, \"PosInf priority\");\n\
+         static_assert(priority_of_disc(disc_v<Rat>)    == 1, \"Rat priority\");\n\
+         {var_asserts}\n\
+         static_assert(priority_of_disc(disc_v<Mul>)    == 3, \"Mul priority\");\n\
+         static_assert(priority_of_disc(disc_v<Recip>)  == 3, \"Recip priority\");\n\
+         static_assert(!commutative_needs_swap(disc_v<Rat>, 9, disc_v<Mul>, 0),\n\
+                       \"Rat must precede compound kinds even with a higher pool idx\");\n\
+         static_assert( commutative_needs_swap(disc_v<Mul>, 0, disc_v<Rat>, 9),\n\
+                       \"Compound kinds must swap past Rat\");\n\
+         static_assert(!commutative_needs_swap(disc_v<Mul>, 3, disc_v<Recip>, 7),\n\
+                       \"Within a priority band, lower pool idx wins\");\n\
+         static_assert( commutative_needs_swap(disc_v<Recip>, 7, disc_v<Mul>, 3),\n\
+                       \"Within a priority band, higher pool idx swaps\");\n\
+         {var_order_assert}\n\
+         static_assert(!commutative_needs_swap(disc_v<Rat>, 7, disc_v<Rat>, 7),\n\
+                       \"identical (disc, idx) must not trigger swap\");\n\
+         \n\
+         }}  // namespace syntax::{ns}\n",
+        kind_count = max_vars + 10,
+    );
+    write_file(
+        out_dir,
+        format!("generated_syntax_{ns}_kinds.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_syntax_arity(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let pascal = basis_pascal(basis);
+    let vars = render_var_list(ns, basis.max_vars());
+    let comma_vars = if vars.is_empty() {
+        String::new()
+    } else {
+        format!("{vars},\n            ")
+    };
+    let kind_allowed_specializations = ["Mul", "Sub", "Add", "Ln", "Exp", "Recip"]
+        .into_iter()
+        .map(|op| {
+            format!(
+                "template <> struct KindsAllowed<syntax::{ns}::{op}> : KindsAllowed_{pascal}<syntax::{ns}::{op}> {{}};"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         #include \"rewrite/signature.cuh\"\n\
+         \n\
+         namespace rewrite {{\n\
+         \n\
+         template <> struct ArityOf<syntax::{ns}::Mul>   {{ using type = binary_t; }};\n\
+         template <> struct ArityOf<syntax::{ns}::Sub>   {{ using type = binary_t; }};\n\
+         template <> struct ArityOf<syntax::{ns}::Add>   {{ using type = binary_t; }};\n\
+         template <> struct ArityOf<syntax::{ns}::Ln>    {{ using type = unary_t;  }};\n\
+         template <> struct ArityOf<syntax::{ns}::Exp>   {{ using type = unary_t;  }};\n\
+         template <> struct ArityOf<syntax::{ns}::Recip> {{ using type = unary_t;  }};\n\
+         \n\
+         template <> struct IsCommutative<syntax::{ns}::Mul> : std::true_type {{}};\n\
+         template <> struct IsCommutative<syntax::{ns}::Add> : std::true_type {{}};\n\
+         \n\
+         template <class Op>\n\
+         struct KindsAllowed_{pascal} {{\n\
+             using type = std::tuple<\n\
+                 syntax::{ns}::Rat,\n\
+                 {comma_vars}syntax::{ns}::Undef, syntax::{ns}::NegInf, syntax::{ns}::PosInf,\n\
+                 syntax::{ns}::Mul, syntax::{ns}::Sub, syntax::{ns}::Add,\n\
+                 syntax::{ns}::Ln, syntax::{ns}::Exp, syntax::{ns}::Recip>;\n\
+         }};\n\
+         \n\
+         {kind_allowed_specializations}\n\
+         \n\
+         }}  // namespace rewrite\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_syntax_{ns}_arity.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_syntax_expr(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"syntax/expr.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         \n\
+         namespace syntax::{ns} {{\n\
+         \n\
+         using Expr = syntax::BasicExpr<Kinds>;\n\
+         \n\
+         template <Kind K>\n\
+         using Id = syntax::BasicId<Kinds, K>;\n\
+         \n\
+         using Node = syntax::Node<Kinds>;\n\
+         \n\
+         }}  // namespace syntax::{ns}\n"
+    );
+    write_file(out_dir, format!("generated_syntax_{ns}_expr.cuh"), contents);
+}
+
+fn write_generated_syntax_dispatch(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"syntax/dispatch.cuh\"\n\
+         #include \"syntax/{ns}/expr.cuh\"\n\
+         \n\
+         namespace syntax::{ns} {{\n\
+         \n\
+         using syntax::visit_expr;\n\
+         \n\
+         }}  // namespace syntax::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_syntax_{ns}_dispatch.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_theory_seeds(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let max_vars = basis.max_vars();
+    let var_aliases = (0..max_vars)
+        .map(|idx| {
+            let seed_idx = idx + 5;
+            format!("using CanonVar{idx} = CanonicalSeed<syntax::{ns}::Var{idx}, {seed_idx}>;")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let canonical_nodes = [
+        "CanonUndef::node()".to_string(),
+        "CanonRatZero::node()".to_string(),
+        "CanonRatOne::node()".to_string(),
+        "CanonNegInf::node()".to_string(),
+        "CanonPosInf::node()".to_string(),
+    ]
+    .into_iter()
+    .chain((0..max_vars).map(|idx| format!("CanonVar{idx}::node()")))
+    .collect::<Vec<_>>()
+    .join(",\n    ");
+    let var_idx_asserts = (0..max_vars)
+        .map(|idx| format!("static_assert(CanonVar{idx}::idx == {});", idx + 5))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let var_exprs = (0..max_vars)
+        .map(|idx| {
+            format!(
+                "static constexpr __device__ syntax::{ns}::Expr EXPR_VAR{idx} = CanonVar{idx}::expr();"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let self_asserts = [
+        "CanonUndef".to_string(),
+        "CanonRatZero".to_string(),
+        "CanonRatOne".to_string(),
+        "CanonNegInf".to_string(),
+        "CanonPosInf".to_string(),
+    ]
+    .into_iter()
+    .chain((0..max_vars).map(|idx| format!("CanonVar{idx}")))
+    .map(|name| {
+        format!(
+            "static_assert(theory::common::canonical_seed_self_consistent<syntax::{ns}::Kinds, {name}>());"
+        )
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    let array_asserts = [
+        "CanonUndef".to_string(),
+        "CanonRatZero".to_string(),
+        "CanonRatOne".to_string(),
+        "CanonNegInf".to_string(),
+        "CanonPosInf".to_string(),
+    ]
+    .into_iter()
+    .chain((0..max_vars).map(|idx| format!("CanonVar{idx}")))
+    .map(|name| format!("static_assert(CANONICAL_NODES[{name}::idx] == {name}::node());"))
+    .collect::<Vec<_>>()
+    .join("\n");
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"syntax/{ns}/expr.cuh\"\n\
+         #include \"theory/common/canonical_seed.cuh\"\n\
+         \n\
+         namespace theory::{ns} {{\n\
+         \n\
+         template <syntax::{ns}::Kind K, uint8_t Index, int8_t C1 = 0, uint8_t C2 = 0>\n\
+         using CanonicalSeed = theory::common::CanonicalSeed<syntax::{ns}::Kinds, K, Index, C1, C2>;\n\
+         \n\
+         using CanonUndef   = CanonicalSeed<syntax::{ns}::Undef,  0>;\n\
+         using CanonRatZero = CanonicalSeed<syntax::{ns}::Rat,    1, 0, 0>;\n\
+         using CanonRatOne  = CanonicalSeed<syntax::{ns}::Rat,    2, 1, 0>;\n\
+         using CanonNegInf  = CanonicalSeed<syntax::{ns}::NegInf, 3>;\n\
+         using CanonPosInf  = CanonicalSeed<syntax::{ns}::PosInf, 4>;\n\
+         {var_aliases}\n\
+         \n\
+         static constexpr __device__ syntax::{ns}::Node CANONICAL_NODES[] = {{\n\
+             {canonical_nodes},\n\
+         }};\n\
+         \n\
+         static constexpr uint8_t CANONICAL_COUNT =\n\
+             static_cast<uint8_t>(sizeof(CANONICAL_NODES) / sizeof(CANONICAL_NODES[0]));\n\
+         \n\
+         static_assert(CanonUndef::idx == 0);\n\
+         static_assert(CanonRatZero::idx == 1);\n\
+         static_assert(CanonRatOne::idx == 2);\n\
+         static_assert(CanonNegInf::idx == 3);\n\
+         static_assert(CanonPosInf::idx == 4);\n\
+         {var_idx_asserts}\n\
+         static_assert(CANONICAL_COUNT == {canonical_count});\n\
+         \n\
+         static constexpr __device__ syntax::{ns}::Expr EXPR_UNDEF    = CanonUndef::expr();\n\
+         static constexpr __device__ syntax::{ns}::Expr EXPR_RAT_ZERO = CanonRatZero::expr();\n\
+         static constexpr __device__ syntax::{ns}::Expr EXPR_RAT_ONE  = CanonRatOne::expr();\n\
+         static constexpr __device__ syntax::{ns}::Expr EXPR_NEGINF   = CanonNegInf::expr();\n\
+         static constexpr __device__ syntax::{ns}::Expr EXPR_POSINF   = CanonPosInf::expr();\n\
+         {var_exprs}\n\
+         \n\
+         {self_asserts}\n\
+         \n\
+         {array_asserts}\n\
+         \n\
+         }}  // namespace theory::{ns}\n",
+        canonical_count = max_vars + 5,
+    );
+    write_file(
+        out_dir,
+        format!("generated_theory_{ns}_seeds.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_theory_domains(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <string_view>\n\
+         #include <tuple>\n\
+         #include <type_traits>\n\
+         \n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         #include \"rewrite/domain.cuh\"\n\
+         \n\
+         namespace theory::{ns}::domain {{\n\
+         \n\
+         namespace detail {{\n\
+         template <class T, class Tuple> struct contains;\n\
+         template <class T> struct contains<T, std::tuple<>> : std::false_type {{}};\n\
+         template <class T, class H, class... Ts>\n\
+         struct contains<T, std::tuple<H, Ts...>>\n\
+             : std::conditional_t<std::is_same_v<T, H>, std::true_type, contains<T, std::tuple<Ts...>>> {{}};\n\
+         template <class T, class Tuple>\n\
+         inline constexpr bool contains_v = contains<T, Tuple>::value;\n\
+         }}  // namespace detail\n\
+         \n\
+         struct HasUndef {{\n\
+             using tag = HasUndef;\n\
+             template <class Arity, class Kinds>\n\
+             static constexpr bool covers = detail::contains_v<syntax::{ns}::Undef, Kinds>;\n\
+             static constexpr bool egglog_decidable_from_kinds = true;\n\
+             static constexpr std::string_view egglog_predicate = \"has-undef\";\n\
+             static constexpr bool egglog_is_conjunction = false;\n\
+         }};\n\
+         \n\
+         struct FiniteDomain {{\n\
+             using tag = FiniteDomain;\n\
+             template <class Arity, class Kinds>\n\
+             static constexpr bool covers =\n\
+                 !detail::contains_v<syntax::{ns}::NegInf, Kinds> &&\n\
+                 !detail::contains_v<syntax::{ns}::PosInf, Kinds> &&\n\
+                 !detail::contains_v<syntax::{ns}::Undef,  Kinds>;\n\
+             static constexpr bool egglog_decidable_from_kinds = true;\n\
+             static constexpr std::string_view egglog_predicate = \"finite-kind\";\n\
+             static constexpr bool egglog_is_conjunction = true;\n\
+         }};\n\
+         \n\
+         struct HasOneInfinite {{\n\
+             using tag = HasOneInfinite;\n\
+             template <class Arity, class Kinds>\n\
+             static constexpr bool covers =\n\
+                 detail::contains_v<syntax::{ns}::NegInf, Kinds> ||\n\
+                 detail::contains_v<syntax::{ns}::PosInf, Kinds>;\n\
+             static constexpr bool egglog_decidable_from_kinds = true;\n\
+             static constexpr std::string_view egglog_predicate = \"has-one-infinite\";\n\
+             static constexpr bool egglog_is_conjunction = false;\n\
+         }};\n\
+         \n\
+         }}  // namespace theory::{ns}::domain\n\
+         \n\
+         namespace rewrite::domain {{\n\
+         \n\
+         template <> struct Intersect<theory::{ns}::domain::FiniteDomain,\n\
+                                      theory::{ns}::domain::HasOneInfinite>\n\
+             {{ using type = NeverDomain; }};\n\
+         template <> struct Intersect<theory::{ns}::domain::HasOneInfinite,\n\
+                                      theory::{ns}::domain::FiniteDomain>\n\
+             {{ using type = NeverDomain; }};\n\
+         template <> struct Intersect<theory::{ns}::domain::FiniteDomain,\n\
+                                      theory::{ns}::domain::HasUndef>\n\
+             {{ using type = NeverDomain; }};\n\
+         template <> struct Intersect<theory::{ns}::domain::HasUndef,\n\
+                                      theory::{ns}::domain::FiniteDomain>\n\
+             {{ using type = NeverDomain; }};\n\
+         \n\
+         }}  // namespace rewrite::domain\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_theory_{ns}_domains.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_theory_compute_properties(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let theory_ty = basis_theory_ty(basis);
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <tuple>\n\
+         \n\
+         #include \"rewrite/computes.cuh\"\n\
+         #include \"rewrite/plan.cuh\"\n\
+         #include \"backend/gpu/{ns}/pool.cuh\"\n\
+         #include \"syntax/{ns}/expr.cuh\"\n\
+         #include \"theory/{ns}/seeds.cuh\"\n\
+         \n\
+         namespace theory::{ns} {{\n\
+         struct {theory_ty};\n\
+         }}\n\
+         \n\
+         namespace rewrite::plan {{\n\
+         \n\
+         template <>\n\
+         struct BackendInternFor<backend::gpu::{ns}::State> {{\n\
+             template <class Op, class... Args>\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static syntax::{ns}::Expr for_op(backend::gpu::{ns}::State* s, Args... args) {{\n\
+                 return backend::gpu::{ns}::intern_for<Op>(s, args...);\n\
+             }}\n\
+         }};\n\
+         \n\
+         }}  // namespace rewrite::plan\n\
+         \n\
+         namespace rewrite::computes {{\n\
+         \n\
+         template <>\n\
+         struct OverflowPolicy<backend::gpu::{ns}::State> {{\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static syntax::{ns}::Expr undef_expr() {{\n\
+                 return theory::{ns}::CanonUndef::expr();\n\
+             }}\n\
+         }};\n\
+         \n\
+         template <>\n\
+         struct BackendRatIntern<backend::gpu::{ns}::State> {{\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static syntax::{ns}::Expr intern_rat(backend::gpu::{ns}::State* s, int8_t v) {{\n\
+                 return backend::gpu::{ns}::intern(s, syntax::{ns}::disc_v<syntax::{ns}::Rat>, v, 0);\n\
+             }}\n\
+         }};\n\
+         \n\
+         template <>\n\
+         struct theory_properties_of<RatAdd_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}> {{\n\
+             using type = std::tuple<\n\
+                 properties::IdentityOn<theory::{ns}::CanonRatZero>>;\n\
+         }};\n\
+         \n\
+         template <>\n\
+         struct theory_properties_of<RatSub_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}> {{\n\
+             using type = std::tuple<\n\
+                 properties::RightIdentityOn<theory::{ns}::CanonRatZero>>;\n\
+         }};\n\
+         \n\
+         template <>\n\
+         struct theory_properties_of<RatMul_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}> {{\n\
+             using type = std::tuple<\n\
+                 properties::IdentityOn<theory::{ns}::CanonRatOne>,\n\
+                 properties::AbsorberOn<theory::{ns}::CanonRatZero>>;\n\
+         }};\n\
+         \n\
+         static_assert(ComputePrimitiveConsistent_v<RatAdd_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}>,\n\
+                       \"RatAdd full property set must be well-formed\");\n\
+         static_assert(ComputePrimitiveConsistent_v<RatSub_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}>,\n\
+                       \"RatSub full property set must be well-formed\");\n\
+         static_assert(ComputePrimitiveConsistent_v<RatMul_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}>,\n\
+                       \"RatMul full property set must be well-formed\");\n\
+         static_assert(ComputePrimitiveConsistent_v<RatNeg_<syntax::{ns}::Rat>, theory::{ns}::{theory_ty}>,\n\
+                       \"RatNeg full property set must be well-formed\");\n\
+         \n\
+         }}  // namespace rewrite::computes\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_theory_{ns}_compute_properties.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_theory_plan_properties(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"rewrite/plan.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         \n\
+         namespace rewrite::plan {{\n\
+         \n\
+         template <>\n\
+         struct has_unwrap_rule<syntax::{ns}::Recip> : std::true_type {{}};\n\
+         \n\
+         }}  // namespace rewrite::plan\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_theory_{ns}_plan_properties.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_theory(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let theory_ty = basis_theory_ty(basis);
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"rewrite/encoding.cuh\"\n\
+         #include \"rewrite/match.cuh\"\n\
+         #include \"rewrite/signature.cuh\"\n\
+         #include \"syntax/{ns}/arity.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         #include \"theory/common/standard_rules.cuh\"\n\
+         #include \"theory/{ns}/compute_properties.cuh\"\n\
+         #include \"theory/{ns}/domains.cuh\"\n\
+         #include \"theory/{ns}/plan_properties.cuh\"\n\
+         #include \"theory/{ns}/seeds.cuh\"\n\
+         \n\
+         namespace theory::{ns} {{\n\
+         \n\
+         using syntax::{ns}::Add;\n\
+         using syntax::{ns}::Exp;\n\
+         using syntax::{ns}::Ln;\n\
+         using syntax::{ns}::Mul;\n\
+         using syntax::{ns}::Rat;\n\
+         using syntax::{ns}::Recip;\n\
+         using syntax::{ns}::Sub;\n\
+         \n\
+         struct {theory_ty} {{\n\
+             using Sig = rewrite::Signature<Mul, Sub, Add, Ln, Exp, Recip>;\n\
+         \n\
+             using NegationEncoding = rewrite::encoding::Negation<\n\
+                 rewrite::match::Shape<Sub,\n\
+                                       rewrite::match::Exactly<CanonRatZero>,\n\
+                                       rewrite::match::Var<0>>,\n\
+                 Add>;\n\
+         \n\
+             using Mul   = syntax::{ns}::Mul;\n\
+             using Sub   = syntax::{ns}::Sub;\n\
+             using Add   = syntax::{ns}::Add;\n\
+             using Ln    = syntax::{ns}::Ln;\n\
+             using Exp   = syntax::{ns}::Exp;\n\
+             using Recip = syntax::{ns}::Recip;\n\
+             using Rat   = syntax::{ns}::Rat;\n\
+         \n\
+             using CanonUndef   = theory::{ns}::CanonUndef;\n\
+             using CanonRatZero = theory::{ns}::CanonRatZero;\n\
+             using CanonRatOne  = theory::{ns}::CanonRatOne;\n\
+             using CanonNegInf  = theory::{ns}::CanonNegInf;\n\
+             using CanonPosInf  = theory::{ns}::CanonPosInf;\n\
+         \n\
+             using HasUndef     = theory::{ns}::domain::HasUndef;\n\
+             using FiniteDomain = theory::{ns}::domain::FiniteDomain;\n\
+         \n\
+             template <class Op>\n\
+             struct ProgramFor : theory::common::StandardProgramFor<{theory_ty}, Op> {{}};\n\
+         }};\n\
+         \n\
+         static_assert(theory::common::TheoryTraitsC<{theory_ty}>,\n\
+                       \"{theory_ty} must satisfy theory::common::TheoryTraitsC.\");\n\
+         \n\
+         }}  // namespace theory::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_theory_{ns}_theory.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_theory_audits(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let pascal = basis_pascal(basis);
+    let theory_ty = basis_theory_ty(basis);
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"backend/gpu/{ns}/handlers.cuh\"\n\
+         #include \"backend/gpu/{ns}/rewrite_logic.cuh\"\n\
+         #include \"backend/gpu/{ns}/traits.cuh\"\n\
+         #include \"theory/{ns}/theory.cuh\"\n\
+         #include \"theory/common/standard_audits.cuh\"\n\
+         \n\
+         namespace theory::{ns} {{\n\
+         \n\
+         static_assert(theory::common::audits::StandardAudit<\n\
+                           theory::{ns}::{theory_ty},\n\
+                           backend::gpu::{ns}::{pascal}Backend,\n\
+                           backend::gpu::{ns}::{ns}_tag,\n\
+                           backend::gpu::{ns}::kMaxSavedSlots>::value,\n\
+                       \"{theory_ty} standard audit failed\");\n\
+         \n\
+         }}  // namespace theory::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_theory_{ns}_audits.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_backend_alg(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <cstdint>\n\
+         #include <tuple>\n\
+         \n\
+         #include \"rewrite/signature.cuh\"\n\
+         #include \"syntax/core.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         using Algs = std::tuple<syntax::{ns}::Mul, syntax::{ns}::Sub, syntax::{ns}::Add,\n\
+                                 syntax::{ns}::Ln,  syntax::{ns}::Exp, syntax::{ns}::Recip>;\n\
+         \n\
+         template <class Op>\n\
+         inline constexpr uint8_t alg_index_v = index_of_v<Op, Algs>;\n\
+         \n\
+         template <class Op>\n\
+         using alg_tag_for = Op;\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n"
+    );
+    write_file(out_dir, format!("generated_backend_{ns}_alg.cuh"), contents);
+}
+
+fn write_generated_backend_pool(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let pascal = basis_pascal(basis);
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <cstdint>\n\
+         \n\
+         #include \"rewrite_kernel_config.cuh\"\n\
+         #include \"syntax/{ns}/expr.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         #include \"theory/{ns}/seeds.cuh\"\n\
+         #include \"backend/gpu/overflow.cuh\"\n\
+         #include \"backend/gpu/pool_machine.cuh\"\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         struct PoolPolicy {{\n\
+             using Kinds = syntax::{ns}::Kinds;\n\
+         \n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static syntax::{ns}::Expr undef_expr() {{ return theory::{ns}::EXPR_UNDEF; }}\n\
+         \n\
+             [[nodiscard]] __forceinline__ __host__ __device__\n\
+             static constexpr bool commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,\n\
+                                                          uint8_t b_disc, uint8_t b_idx) {{\n\
+                 return syntax::{ns}::commutative_needs_swap(a_disc, a_idx, b_disc, b_idx);\n\
+             }}\n\
+         }};\n\
+         \n\
+         using State = backend::gpu::FlatPool<PoolPolicy>;\n\
+         \n\
+         static_assert(sizeof(State) <= POOL_SIZE * sizeof(syntax::{ns}::Node) + 16,\n\
+                       \"{pascal} State has grown beyond its soft cap; re-profile register pressure and occupancy\");\n\
+         \n\
+         __forceinline__ __device__ void init_state(State* s) {{\n\
+             #pragma unroll\n\
+             for (uint8_t i = 0; i < theory::{ns}::CANONICAL_COUNT; i++)\n\
+                 s->pool[i] = theory::{ns}::CANONICAL_NODES[i];\n\
+             s->pool_size       = theory::{ns}::CANONICAL_COUNT;\n\
+             s->overflow        = false;\n\
+             s->overflow_reason = backend::gpu::OverflowReason::None;\n\
+         }}\n\
+         \n\
+         using backend::gpu::set_overflow;\n\
+         using backend::gpu::unary_child;\n\
+         using backend::gpu::binary_children;\n\
+         using backend::gpu::pool_to_expr;\n\
+         using backend::gpu::intern;\n\
+         using backend::gpu::intern_unary;\n\
+         using backend::gpu::intern_binary;\n\
+         using backend::gpu::intern_for;\n\
+         using ChildPair = backend::gpu::ChildPair;\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_backend_{ns}_pool.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_backend_traits(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let pascal = basis_pascal(basis);
+    let var_chain = (0..basis.max_vars())
+        .map(|idx| {
+            let prefix = if idx == 0 { "if" } else { "else if" };
+            format!(
+                "{prefix} constexpr (I == {idx}) {{\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20\x20return theory::{ns}::EXPR_VAR{idx};\n\
+                 \x20\x20\x20\x20\x20\x20\x20\x20}}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <cstdint>\n\
+         #include <tuple>\n\
+         #include <utility>\n\
+         \n\
+         #include \"backend/gpu/{ns}/pool.cuh\"\n\
+         #include \"syntax/{ns}/dispatch.cuh\"\n\
+         #include \"syntax/{ns}/expr.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         #include \"theory/{ns}/seeds.cuh\"\n\
+         #include \"backend/gpu/basis_traits.cuh\"\n\
+         #include \"backend/gpu/{ns}/alg.cuh\"\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         struct {ns}_tag {{}};\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n\
+         \n\
+         namespace backend::gpu {{\n\
+         \n\
+         template <>\n\
+         struct BasisTraits<backend::gpu::{ns}::{ns}_tag> {{\n\
+             using expr  = syntax::{ns}::Expr;\n\
+             using node  = syntax::{ns}::Node;\n\
+             using state = backend::gpu::{ns}::State;\n\
+             using kinds = syntax::{ns}::Kinds;\n\
+             using algs  = backend::gpu::{ns}::Algs;\n\
+         \n\
+             using rat_kind     = syntax::{ns}::Rat;\n\
+             using undef_kind   = syntax::{ns}::Undef;\n\
+             using neg_inf_kind = syntax::{ns}::NegInf;\n\
+             using pos_inf_kind = syntax::{ns}::PosInf;\n\
+         \n\
+             static constexpr bool hash_kinds_contiguous = true;\n\
+             static constexpr uint8_t hash_value_disc = syntax::{ns}::disc_v<syntax::{ns}::Rat>;\n\
+             static constexpr uint8_t hash_first_unary_disc = syntax::{ns}::disc_v<syntax::{ns}::Exp>;\n\
+             static constexpr uint8_t hash_last_unary_disc = syntax::{ns}::disc_v<syntax::{ns}::Recip>;\n\
+             static constexpr uint8_t hash_first_commutative_disc = syntax::{ns}::disc_v<syntax::{ns}::Add>;\n\
+             static_assert(hash_value_disc + 1 == hash_first_unary_disc,\n\
+                           \"{pascal} hash fast path assumes Rat precedes unary kinds\");\n\
+             static_assert(hash_last_unary_disc + 2 == hash_first_commutative_disc,\n\
+                           \"{pascal} hash fast path assumes Sub lies between unary and commutative kinds\");\n\
+         \n\
+             static constexpr bool sort_commutative_before_hylo = true;\n\
+             static constexpr uint8_t witness_leaf_vars = {max_vars};\n\
+         \n\
+             struct binary_child_pair {{ expr lhs; expr rhs; }};\n\
+         \n\
+             [[nodiscard]] __forceinline__ __device__ static expr undef_expr() {{ return theory::{ns}::EXPR_UNDEF; }}\n\
+             [[nodiscard]] __forceinline__ __device__ static expr rat_zero_expr() {{ return theory::{ns}::EXPR_RAT_ZERO; }}\n\
+             [[nodiscard]] __forceinline__ __device__ static expr rat_one_expr() {{ return theory::{ns}::EXPR_RAT_ONE; }}\n\
+             [[nodiscard]] __forceinline__ __device__ static expr neg_inf_expr() {{ return theory::{ns}::EXPR_NEGINF; }}\n\
+             [[nodiscard]] __forceinline__ __device__ static expr pos_inf_expr() {{ return theory::{ns}::EXPR_POSINF; }}\n\
+         \n\
+             template <uint8_t I>\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static expr var_expr() {{\n\
+                 {var_chain} else {{\n\
+                     static_assert(I < {max_vars}, \"{pascal} exposes fewer variables than requested\");\n\
+                     return theory::{ns}::EXPR_UNDEF;\n\
+                 }}\n\
+             }}\n\
+         \n\
+             __forceinline__ __device__ static void init_state(state* s) {{ backend::gpu::{ns}::init_state(s); }}\n\
+         \n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static expr witness_leaf_expr(uint8_t kind) {{\n\
+                 return standard_witness_leaf_expr<backend::gpu::{ns}::{ns}_tag, witness_leaf_vars>(kind);\n\
+             }}\n\
+         \n\
+             [[nodiscard]] __forceinline__ __host__ __device__\n\
+             static constexpr bool commutative_needs_swap(uint8_t a_disc, uint8_t a_idx,\n\
+                                                          uint8_t b_disc, uint8_t b_idx) {{\n\
+                 return syntax::{ns}::commutative_needs_swap(a_disc, a_idx, b_disc, b_idx);\n\
+             }}\n\
+         \n\
+             template <class Op, class... Args>\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static expr intern_for(state* s, Args... args) {{\n\
+                 return backend::gpu::{ns}::intern_for<Op>(s, args...);\n\
+             }}\n\
+         \n\
+             template <class Op>\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static expr unary_child_for(const state& s, expr a) {{\n\
+                 return backend::gpu::{ns}::unary_child(s, a.template as<Op>());\n\
+             }}\n\
+         \n\
+             template <class Op>\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static binary_child_pair binary_children_for(const state& s, expr parent) {{\n\
+                 auto cp = backend::gpu::{ns}::binary_children(s, parent.template as<Op>());\n\
+                 return {{ backend::gpu::{ns}::pool_to_expr(s, cp.lhs),\n\
+                           backend::gpu::{ns}::pool_to_expr(s, cp.rhs) }};\n\
+             }}\n\
+         \n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static int rat_value(state* s, expr e) {{ return s->pool[e.idx()].rat(); }}\n\
+         \n\
+             template <class K>\n\
+             using id_of = syntax::{ns}::Id<K>;\n\
+         \n\
+             template <class Visitor>\n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static decltype(auto) visit_expr(expr e, Visitor&& v) {{\n\
+                 return syntax::{ns}::visit_expr(e, std::forward<Visitor>(v));\n\
+             }}\n\
+         \n\
+             [[nodiscard]] __forceinline__ __device__\n\
+             static binary_child_pair decode_prebuilt_children(const state& s, expr parent) {{\n\
+                 syntax::{ns}::Node n = s.pool[parent.idx()];\n\
+                 return {{ backend::gpu::{ns}::pool_to_expr(s, n.c1()),\n\
+                           backend::gpu::{ns}::pool_to_expr(s, n.c2()) }};\n\
+             }}\n\
+         \n\
+             template <class Alg>\n\
+             static constexpr uint8_t alg_index_v = backend::gpu::{ns}::alg_index_v<Alg>;\n\
+         }};\n\
+         \n\
+         }}  // namespace backend::gpu\n",
+        max_vars = basis.max_vars(),
+    );
+    write_file(
+        out_dir,
+        format!("generated_backend_{ns}_traits.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_backend_handlers(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let pascal = basis_pascal(basis);
+    let theory_ty = basis_theory_ty(basis);
+    let runtime_ty = basis_runtime_ty(basis);
+    let op_args = ["Mul", "Sub", "Add", "Ln", "Exp", "Recip"]
+        .into_iter()
+        .map(|op| format!("syntax::{ns}::{op}"))
+        .collect::<Vec<_>>()
+        .join(",\n          ");
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"theory/{ns}/seeds.cuh\"\n\
+         #include \"theory/{ns}/theory.cuh\"\n\
+         #include \"backend/gpu/backend_bundle.cuh\"\n\
+         #include \"backend/gpu/{ns}/alg.cuh\"\n\
+         #include \"backend/gpu/{ns}/supported_shapes.cuh\"\n\
+         #include \"backend/gpu/{ns}/rewrite_logic.cuh\"\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         struct {pascal}Backend\n\
+             : backend::gpu::BackendBundle<\n\
+                   {pascal}Backend,\n\
+                   theory::{ns}::{theory_ty},\n\
+                   {ns}_tag,\n\
+                   backend::gpu::{ns}::State,\n\
+                   Decision,\n\
+                   SavedFrame,\n\
+                   Frame,\n\
+                   backend::gpu::{ns}::Algs,\n\
+                   backend::gpu::{ns}::SupportedShapes,\n\
+                   backend::gpu::{ns}::AllKonts,\n\
+                   {op_args}> {{}};\n\
+         \n\
+         using KontDispatch     = backend::gpu::KontDispatch<{pascal}Backend>;\n\
+         using AlgDispatchEntry = backend::gpu::AlgDispatch<{pascal}Backend>;\n\
+         using {runtime_ty}     = backend::gpu::Runtime<{pascal}Backend, theory::{ns}::{theory_ty}>;\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_backend_{ns}_handlers.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_backend_rewrite_logic(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"rewrite/plan.cuh\"\n\
+         #include \"backend/gpu/decision.cuh\"\n\
+         #include \"backend/gpu/{ns}/supported_shapes.cuh\"\n\
+         #include \"backend/gpu/{ns}/traits.cuh\"\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         inline constexpr size_t kMaxSavedSlots =\n\
+             rewrite::max_saved_slots_v<SupportedShapes>;\n\
+         \n\
+         using SavedFrame = backend::gpu::SavedFrameN<{ns}_tag, kMaxSavedSlots>;\n\
+         using Decision   = backend::gpu::DecisionT<{ns}_tag, SavedFrame>;\n\
+         \n\
+         struct Frame {{\n\
+             uint8_t kont_index;\n\
+             SavedFrame saved;\n\
+         }};\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_backend_{ns}_rewrite_logic.cuh"),
+        contents,
+    );
+}
+
+fn write_generated_backend_supported_shapes(out_dir: &str, basis: KernelBasis) {
+    let ns = basis.as_str();
+    let theory_ty = basis_theory_ty(basis);
+    let contents = format!(
+        "#pragma once\n\
+         \n\
+         // Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include <tuple>\n\
+         #include <type_traits>\n\
+         \n\
+         #include \"rewrite/action.cuh\"\n\
+         #include \"rewrite/computes.cuh\"\n\
+         #include \"rewrite/errors.cuh\"\n\
+         #include \"rewrite/expr.cuh\"\n\
+         #include \"rewrite/plan.cuh\"\n\
+         #include \"rewrite/plan_derive.cuh\"\n\
+         #include \"rewrite/shape.cuh\"\n\
+         #include \"syntax/{ns}/kinds.cuh\"\n\
+         #include \"theory/{ns}/seeds.cuh\"\n\
+         #include \"theory/{ns}/theory.cuh\"\n\
+         #include \"backend/gpu/konts.cuh\"\n\
+         #include \"backend/gpu/{ns}/alg.cuh\"\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         namespace pl  = rewrite::plan;\n\
+         namespace exp = rewrite::expr;\n\
+         \n\
+         using RawAddLnLn =\n\
+             exp::Build<syntax::{ns}::Ln,\n\
+                 exp::Build<syntax::{ns}::Mul, exp::Ref<0>, exp::Ref<1>>>;\n\
+         \n\
+         using RawSubLnLn =\n\
+             exp::Build<syntax::{ns}::Ln,\n\
+                 exp::Build<syntax::{ns}::Mul,\n\
+                     exp::Ref<0>,\n\
+                     exp::Build<syntax::{ns}::Recip, exp::Ref<1>>>>;\n\
+         \n\
+         using RawRecipMul =\n\
+             exp::Build<syntax::{ns}::Mul,\n\
+                 exp::Build<syntax::{ns}::Recip, exp::Ref<0>>,\n\
+                 exp::Build<syntax::{ns}::Recip, exp::Ref<1>>>;\n\
+         \n\
+         using RawSubZeroLn =\n\
+             exp::Build<syntax::{ns}::Ln,\n\
+                 exp::Build<syntax::{ns}::Recip, exp::Ref<0>>>;\n\
+         \n\
+         using RawSubSubZeroYC =\n\
+             exp::Build<syntax::{ns}::Sub,\n\
+                 exp::Canonical<theory::{ns}::CanonRatZero>,\n\
+                 exp::Build<syntax::{ns}::Add, exp::Ref<0>, exp::Ref<1>>>;\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<RawAddLnLn>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Mul,\n\
+                           exp::Build<syntax::{ns}::Mul, pl::Slot<0>, pl::Slot<1>>,\n\
+                           std::tuple<>,\n\
+                           syntax::{ns}::Ln,\n\
+                           pl::BuildArgs<pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Ln, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<RawAddLnLn> regressed\");\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<RawSubLnLn>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Recip,\n\
+                           pl::Slot<1>,\n\
+                           std::tuple<pl::Slot<0>>,\n\
+                           syntax::{ns}::Mul,\n\
+                           pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,\n\
+                 pl::Stage<syntax::{ns}::Mul,\n\
+                           pl::Result,\n\
+                           std::tuple<>,\n\
+                           syntax::{ns}::Ln,\n\
+                           pl::BuildArgs<pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Ln, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<RawSubLnLn> regressed\");\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<RawRecipMul>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Recip,\n\
+                           pl::Slot<0>,\n\
+                           std::tuple<pl::Slot<1>>,\n\
+                           pl::Identity,\n\
+                           pl::BuildArgs<pl::SavedRef<0>>,\n\
+                           std::tuple<pl::Result>>,\n\
+                 pl::Stage<syntax::{ns}::Recip,\n\
+                           pl::Result,\n\
+                           std::tuple<>,\n\
+                           syntax::{ns}::Mul,\n\
+                           pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Mul, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<RawRecipMul> regressed\");\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<RawSubZeroLn>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Recip,\n\
+                           pl::Slot<0>,\n\
+                           std::tuple<>,\n\
+                           syntax::{ns}::Ln,\n\
+                           pl::BuildArgs<pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Ln, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<RawSubZeroLn> regressed\");\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<RawSubSubZeroYC>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Add,\n\
+                           exp::Build<syntax::{ns}::Add, pl::Slot<0>, pl::Slot<1>>,\n\
+                           std::tuple<>,\n\
+                           syntax::{ns}::Sub,\n\
+                           pl::BuildArgs<exp::Canonical<theory::{ns}::CanonRatZero>,\n\
+                                         pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Sub, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<RawSubSubZeroYC> regressed\");\n\
+         \n\
+         using SyntheticRightDeep =\n\
+             exp::Build<syntax::{ns}::Mul,\n\
+                 exp::Build<syntax::{ns}::Recip, exp::Ref<0>>,\n\
+                 exp::Build<syntax::{ns}::Ln, exp::Build<syntax::{ns}::Exp, exp::Ref<1>>>>;\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<SyntheticRightDeep>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Recip, pl::Slot<0>, std::tuple<pl::Slot<1>>,\n\
+                           pl::Identity,\n\
+                           pl::BuildArgs<pl::SavedRef<0>>,\n\
+                           std::tuple<pl::Result>>,\n\
+                 pl::Stage<syntax::{ns}::Exp, pl::Result, std::tuple<>,\n\
+                           syntax::{ns}::Ln,\n\
+                           pl::BuildArgs<pl::Result>,\n\
+                           std::tuple<pl::SavedRef<0>>>,\n\
+                 pl::Stage<syntax::{ns}::Ln, pl::Result, std::tuple<>,\n\
+                           syntax::{ns}::Mul,\n\
+                           pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Mul, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<SyntheticRightDeep> regressed\");\n\
+         \n\
+         using SyntheticLeftDeep =\n\
+             exp::Build<syntax::{ns}::Mul,\n\
+                 exp::Build<syntax::{ns}::Ln, exp::Build<syntax::{ns}::Exp, exp::Ref<0>>>,\n\
+                 exp::Build<syntax::{ns}::Recip, exp::Ref<1>>>;\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<SyntheticLeftDeep>::type,\n\
+             pl::Seq<\n\
+                 pl::Stage<syntax::{ns}::Exp, pl::Slot<0>, std::tuple<pl::Slot<1>>,\n\
+                           syntax::{ns}::Ln,\n\
+                           pl::BuildArgs<pl::Result>,\n\
+                           std::tuple<pl::SavedRef<0>>>,\n\
+                 pl::Stage<syntax::{ns}::Ln, pl::Result, std::tuple<>,\n\
+                           pl::Identity,\n\
+                           pl::BuildArgs<pl::SavedRef<0>>,\n\
+                           std::tuple<pl::Result>>,\n\
+                 pl::Stage<syntax::{ns}::Recip, pl::Result, std::tuple<>,\n\
+                           syntax::{ns}::Mul,\n\
+                           pl::BuildArgs<pl::SavedRef<0>, pl::Result>>,\n\
+                 pl::Tail<syntax::{ns}::Mul, pl::Result, std::tuple<>>>>,\n\
+             \"rewrite::plan::derive::build_to_plan<SyntheticLeftDeep> regressed\");\n\
+         \n\
+         using SyntheticBothDeep =\n\
+             exp::Build<syntax::{ns}::Mul,\n\
+                 exp::Build<syntax::{ns}::Ln, exp::Build<syntax::{ns}::Exp, exp::Ref<0>>>,\n\
+                 exp::Build<syntax::{ns}::Ln, exp::Build<syntax::{ns}::Exp, exp::Ref<1>>>>;\n\
+         \n\
+         static_assert(std::is_same_v<\n\
+             typename rewrite::plan::derive::build_to_plan<SyntheticBothDeep>::type,\n\
+             rewrite::errors::UnsupportedPlanShape<SyntheticBothDeep>>,\n\
+             \"both-sides-deep plan derivation should remain explicitly unsupported\");\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n\
+         \n\
+         namespace rewrite {{\n\
+         \n\
+         template <> struct canonical_plan<backend::gpu::{ns}::RawAddLnLn> {{\n\
+             using type = typename rewrite::plan::derive::build_to_plan<backend::gpu::{ns}::RawAddLnLn>::type;\n\
+         }};\n\
+         template <> struct canonical_plan<backend::gpu::{ns}::RawSubLnLn> {{\n\
+             using type = typename rewrite::plan::derive::build_to_plan<backend::gpu::{ns}::RawSubLnLn>::type;\n\
+         }};\n\
+         template <> struct canonical_plan<backend::gpu::{ns}::RawRecipMul> {{\n\
+             using type = typename rewrite::plan::derive::build_to_plan<backend::gpu::{ns}::RawRecipMul>::type;\n\
+         }};\n\
+         template <> struct canonical_plan<backend::gpu::{ns}::RawSubZeroLn> {{\n\
+             using type = typename rewrite::plan::derive::build_to_plan<backend::gpu::{ns}::RawSubZeroLn>::type;\n\
+         }};\n\
+         template <> struct canonical_plan<backend::gpu::{ns}::RawSubSubZeroYC> {{\n\
+             using type = typename rewrite::plan::derive::build_to_plan<backend::gpu::{ns}::RawSubSubZeroYC>::type;\n\
+         }};\n\
+         \n\
+         }}  // namespace rewrite\n\
+         \n\
+         namespace backend::gpu::{ns} {{\n\
+         \n\
+         using SupportedShapes = rewrite::SupportedShapesFor_t<\n\
+             theory::{ns}::{theory_ty}, theory::{ns}::{theory_ty}::Sig>;\n\
+         \n\
+         using AllKonts = typename backend::gpu::CollectKontsFromShapes<SupportedShapes>::type;\n\
+         \n\
+         template <class K>\n\
+         inline constexpr uint8_t all_kont_index_v = backend::gpu::index_of_v<K, AllKonts>;\n\
+         \n\
+         static_assert(std::tuple_size_v<AllKonts> <= 256,\n\
+                       \"AllKonts registry exceeds uint8_t index range; widen Decision::cont\");\n\
+         \n\
+         }}  // namespace backend::gpu::{ns}\n"
+    );
+    write_file(
+        out_dir,
+        format!("generated_backend_{ns}_supported_shapes.cuh"),
+        contents,
+    );
+}
+
+fn kernel_specializations()
+-> impl Iterator<Item = (KernelWorkloadSpec, &'static str, usize, String)> {
+    basis_kernel_specializations().map(|(workload, basis, target_vars, kernel_const, _)| {
+        (workload, basis.as_str(), target_vars, kernel_const)
     })
 }
 
@@ -248,7 +1914,9 @@ fn check_search_basis_targets(path: &str, basis_ty: &str) {
         "{path} must define Targets through search_basis::StandardTargets<{basis_ty}>; \
          expr_dag::target_catalog is the source for host target names/vars and device target order"
     );
-    println!("cargo:rerun-if-changed={path}");
+    if path.starts_with("src/") {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
 
 fn parse_static_const_u32(src: &str, path: &str, name: &str) -> u32 {
@@ -284,7 +1952,9 @@ fn check_search_basis_metadata(path: &str, basis: KernelBasis) {
         basis.max_vars() as u32,
         "{path} MAX_TARGET_VARS={max_target_vars} drifted from KernelBasis::{basis:?}"
     );
-    println!("cargo:rerun-if-changed={path}");
+    if path.starts_with("src/") {
+        println!("cargo:rerun-if-changed={path}");
+    }
 }
 
 fn split_top_level_comma_list(body: &str) -> Vec<&str> {
@@ -312,22 +1982,31 @@ fn split_top_level_comma_list(body: &str) -> Vec<&str> {
     parts
 }
 
-fn rewrite_kernel_max_leaves() -> u32 {
+fn rewrite_kernel_config_const_u32(name: &str) -> u32 {
     let src = std::fs::read_to_string("src/rewrite_kernel_config.cuh")
         .expect("src/rewrite_kernel_config.cuh not found");
-    let needle = "inline constexpr uint32_t MAX_LEAVES =";
-    let start = src
-        .find(needle)
-        .expect("MAX_LEAVES declaration not found in rewrite_kernel_config.cuh")
-        + needle.len();
-    let after = &src[start..];
-    let end = after
-        .find(';')
-        .expect("MAX_LEAVES declaration missing trailing semicolon");
-    after[..end]
-        .trim()
-        .parse()
-        .expect("MAX_LEAVES is not a u32 literal")
+    for line in src.lines() {
+        if !line.contains("constexpr") || !line.contains(name) {
+            continue;
+        }
+        let Some((_, rhs)) = line.split_once('=') else {
+            panic!("constexpr {name} declaration is missing '='");
+        };
+        let value = rhs
+            .split(';')
+            .next()
+            .unwrap_or(rhs)
+            .trim()
+            .trim_end_matches('u');
+        return value
+            .parse()
+            .unwrap_or_else(|e| panic!("{name} is not a u32 literal: {e}"));
+    }
+    panic!("missing constexpr {name} in rewrite_kernel_config.cuh");
+}
+
+fn rewrite_kernel_max_leaves() -> u32 {
+    rewrite_kernel_config_const_u32("MAX_LEAVES")
 }
 
 fn write_generated_kernel_config(
@@ -391,6 +2070,37 @@ fn write_generated_kernel_config(
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
+fn write_generated_kernel_names(out_dir: &str) {
+    let path = std::path::Path::new(out_dir).join("kernel_names.rs");
+    let mut lines = vec![
+        "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit."
+            .to_string(),
+    ];
+    for (_, _, _, const_ident, entry_name) in basis_kernel_specializations() {
+        lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
+    }
+    for basis in KernelBasis::ALL {
+        if let (Some(const_ident), Some(entry_name)) = (
+            frontier_kernel_const_ident(basis),
+            frontier_entry_name(basis),
+        ) {
+            lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
+        }
+    }
+    lines.extend([
+        "pub const SCATTER_NAIVE: &str = \"scatter_kernel_naive\";".to_string(),
+        "pub const SCATTER_WARP_AGGREGATED: &str = \"scatter_kernel_warp_aggregated\";".to_string(),
+        "pub const SCATTER_COUNT_ONLY: &str = \"scatter_kernel_count_only\";".to_string(),
+        "pub const SCATTER_SCATTER_OFFSETS: &str = \"scatter_kernel_scatter_offsets\";".to_string(),
+        "/// Scheme A 64-bit-fingerprint frontier kernel entry point.".to_string(),
+        "#[cfg(feature = \"scheme-a\")]".to_string(),
+        "pub const FRONTIER_BINARY_SCHEME_A: &str = \"frontier_join_kernel_binary_scheme_a\";"
+            .to_string(),
+    ]);
+    std::fs::write(&path, format!("{}\n", lines.join("\n")))
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+}
+
 fn write_generated_search_targets(out_dir: &str, search_targets: &[SearchTargetBuildSpec]) {
     let path = std::path::Path::new(out_dir).join("generated_search_targets.cuh");
     let target_builders = search_targets
@@ -413,6 +2123,93 @@ using StandardTargets = std::tuple<\n{target_types}>;\n"
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
+fn write_generated_kernel_entrypoint_sources(out_dir: &str) {
+    for basis in KernelBasis::ALL {
+        for workload in [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot] {
+            write_generated_kernel_entrypoint_source(out_dir, basis, workload);
+        }
+        write_generated_frontier_entrypoint_source(out_dir, basis);
+    }
+}
+
+fn write_generated_kernel_entrypoint_source(
+    out_dir: &str,
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+) {
+    let ns = basis.as_str();
+    let basis_ty = basis_search_ty(basis);
+    let source_name = generated_entrypoint_src_name(basis, workload);
+    let body = match workload {
+        KernelWorkloadSpec::Search => basis
+            .search_kernel_target_vars()
+            .iter()
+            .map(|&target_vars| {
+                format!(
+                    "GPU_SEARCH_DEFINE_SEARCH_KERNEL(\n\
+                     \x20\x20\x20\x20{}, {}, {})",
+                    kernel_entry_name(basis, workload, target_vars),
+                    basis_ty,
+                    target_vars_variant(target_vars)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        KernelWorkloadSpec::Pilot => basis
+            .pilot_kernel_target_vars()
+            .iter()
+            .map(|&target_vars| {
+                format!(
+                    "GPU_SEARCH_DEFINE_PILOT_KERNEL(\n\
+                     \x20\x20\x20\x20{}, {}, {})",
+                    kernel_entry_name(basis, workload, target_vars),
+                    basis_ty,
+                    target_vars_variant(target_vars)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    };
+    let impl_header = match workload {
+        KernelWorkloadSpec::Search => "rewrite_search_kernel.cuh",
+        KernelWorkloadSpec::Pilot => "kernel_pilot_fingerprint.cuh",
+    };
+    let contents = format!(
+        "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"{ns}_search_basis.cuh\"\n\
+         #include \"kernel_entrypoint_macros.cuh\"\n\
+         #include \"{impl_header}\"\n\
+         \n\
+         {body}\n"
+    );
+    write_file(out_dir, source_name, contents);
+}
+
+fn write_generated_frontier_entrypoint_source(out_dir: &str, basis: KernelBasis) {
+    let Some(entry_name) = frontier_entry_name(basis) else {
+        return;
+    };
+    let Some(define_macro) = frontier_define_macro(basis) else {
+        return;
+    };
+    let ns = basis.as_str();
+    let basis_ty = basis_search_ty(basis);
+    let source_name = generated_frontier_src_name(basis);
+    let contents = format!(
+        "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"{ns}_search_basis.cuh\"\n\
+         #include \"kernel_entrypoint_macros.cuh\"\n\
+         #include \"kernel_pilot_fingerprint.cuh\"\n\
+         #include \"kernel_frontier.cuh\"\n\
+         \n\
+         {define_macro}(\n\
+         \x20\x20\x20\x20{entry_name}, {basis_ty})\n"
+    );
+    write_file(out_dir, source_name, contents);
+}
+
 fn emit_expr_dag_rerun_inputs() {
     // These shared Rust modules drive generated CUDA target builders,
     // host target manifests, and AOT kernel specializations. Make the
@@ -422,23 +2219,23 @@ fn emit_expr_dag_rerun_inputs() {
     println!("cargo:rerun-if-changed=../dag/src/kernel_syntax.rs");
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct KernelBuildSpec {
-    module_ident: &'static str,
-    module_name: &'static str,
-    src: &'static str,
-    ptx_name: &'static str,
-    cubin_name: &'static str,
-    env_suffix: &'static str,
+    module_ident: String,
+    module_name: String,
+    src: String,
+    ptx_name: String,
+    cubin_name: String,
+    env_suffix: String,
     scheme_a: bool,
 }
 
 impl KernelBuildSpec {
-    fn ptx_env_var(self) -> String {
+    fn ptx_env_var(&self) -> String {
         format!("GPU_SEARCH_KERNEL_{}_PTX", self.env_suffix)
     }
 
-    fn cubin_env_var(self) -> String {
+    fn cubin_env_var(&self) -> String {
         format!("GPU_SEARCH_KERNEL_{}_CUBIN", self.env_suffix)
     }
 }
@@ -455,15 +2252,65 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
                     ptx_env: \"KERNEL_PTX_{suffix}\",\n\
                     embedded_cubin: include_bytes!(env!(\"GPU_SEARCH_KERNEL_{suffix}_CUBIN\")),\n\
                 }};\n",
-                ident = kernel.module_ident,
-                name = kernel.module_name,
-                suffix = kernel.env_suffix,
+                ident = kernel.module_ident.as_str(),
+                name = kernel.module_name.as_str(),
+                suffix = kernel.env_suffix.as_str(),
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    std::fs::write(&path, modules)
+    let rewrite_routes = KernelBasis::ALL
+        .into_iter()
+        .flat_map(|basis| {
+            [
+                (
+                    KernelWorkloadSpec::Search,
+                    basis,
+                    module_ident_for(basis, KernelWorkloadSpec::Search),
+                ),
+                (
+                    KernelWorkloadSpec::Pilot,
+                    basis,
+                    module_ident_for(basis, KernelWorkloadSpec::Pilot),
+                ),
+            ]
+        })
+        .map(|(workload, basis, module_ident)| {
+            format!(
+                "        (crate::launch_common::KernelWorkload::{}, {:?}) => Some(&{}),",
+                workload.variant(),
+                basis.as_str(),
+                module_ident.as_str()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let contents = format!(
+        "{modules}\n\
+         pub(crate) fn rewrite_module_for_base(\n\
+             workload: crate::launch_common::KernelWorkload,\n\
+             base_name: &str,\n\
+         ) -> Option<&'static KernelModuleSpec> {{\n\
+             match (workload, base_name) {{\n\
+{rewrite_routes}\n\
+                 _ => None,\n\
+             }}\n\
+         }}\n"
+    );
+    std::fs::write(&path, contents)
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+}
+
+fn module_ident_for(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+    match (basis, workload) {
+        (KernelBasis::Eml, KernelWorkloadSpec::Search) => "SEARCH".to_string(),
+        (KernelBasis::Eml, KernelWorkloadSpec::Pilot) => "PILOT".to_string(),
+        _ => format!(
+            "{}_{}",
+            basis.as_str().to_ascii_uppercase(),
+            workload_name(workload).to_ascii_uppercase()
+        ),
+    }
 }
 
 fn main() {
@@ -480,11 +2327,13 @@ fn main() {
     // Cross-check form-class constants between kernel_frontier.cuh and
     // launch_frontier.rs. Fails the build if they drift.
     emit_expr_dag_rerun_inputs();
+    write_generated_basis_headers(&out_dir);
     check_form_class_constants();
-    check_search_basis_targets("src/eml_search_basis.cuh", "EmlSearchBasis");
-    check_search_basis_targets("src/tt_search_basis.cuh", "TtSearchBasis");
-    check_search_basis_metadata("src/eml_search_basis.cuh", KernelBasis::Eml);
-    check_search_basis_metadata("src/tt_search_basis.cuh", KernelBasis::Tt);
+    for basis in KernelBasis::ALL {
+        let generated_basis = format!("{out_dir}/generated_search_basis_{}.cuh", basis.as_str());
+        check_search_basis_targets(&generated_basis, &basis_search_ty(basis));
+        check_search_basis_metadata(&generated_basis, basis);
+    }
 
     // Opt-in device-side rule tracing. Each fired declarative rule
     // printf's its Meta::name. Slow; for debugging only.
@@ -505,15 +2354,20 @@ fn main() {
 
     let max_leaves = rewrite_kernel_max_leaves();
     let search_targets = search_target_specs();
+    write_generated_kernel_names(&out_dir);
     write_generated_kernel_config(&out_dir, max_hits_value, max_leaves, &search_targets);
+    write_generated_basis_kind_tables(&out_dir);
     write_generated_search_targets(&out_dir, &search_targets);
+    write_generated_kernel_entrypoint_sources(&out_dir);
     println!("cargo:rustc-env=GPU_SEARCH_GENERATED_INCLUDE_DIR={out_dir}");
     println!("cargo:rerun-if-changed=src/rewrite_kernel_config.cuh");
 
-    // Separate kernel source files → separate PTX artifacts
+    // Separate generated/handwritten kernel sources → separate PTX artifacts
     // plus exact-arch CUBIN images. PTX stays available for text
     // invariants and source inspection; runtime launchers load CUBIN
-    // by default to avoid first-use driver JIT.
+    // by default to avoid first-use driver JIT. Rewrite search/pilot/frontier
+    // entrypoint TUs are generated from `KernelBasis::ALL` so a new basis
+    // does not need a copied `kernel_*.cu` file.
     //
     // `kernel_scatter_ep.cu` (radix_partitioning.md §4) is a standalone
     // file for the three scatter strategies compared by experiment E2.
@@ -525,79 +2379,25 @@ fn main() {
     // `docs/research/smaller_fingerprints.md` §2A). Compiled with
     // `-DSCHEME_A` so `kernel_pilot_fingerprint.cuh` exposes its
     // `pool_subtree_hash_fp64` helper.
-    let mut kernel_sources = vec![
-        KernelBuildSpec {
-            module_ident: "SEARCH",
-            module_name: "search",
-            src: "src/kernel_search.cu",
-            ptx_name: "kernel_search.ptx",
-            cubin_name: "kernel_search.cubin",
-            env_suffix: "SEARCH",
-            scheme_a: false,
-        },
-        KernelBuildSpec {
-            module_ident: "TT_SEARCH",
-            module_name: "tt-search",
-            src: "src/kernel_tt.cu",
-            ptx_name: "kernel_tt.ptx",
-            cubin_name: "kernel_tt.cubin",
-            env_suffix: "TT_SEARCH",
-            scheme_a: false,
-        },
-        KernelBuildSpec {
-            module_ident: "PILOT",
-            module_name: "pilot",
-            src: "src/kernel_pilot.cu",
-            ptx_name: "kernel_pilot.ptx",
-            cubin_name: "kernel_pilot.cubin",
-            env_suffix: "PILOT",
-            scheme_a: false,
-        },
-        KernelBuildSpec {
-            module_ident: "TT_PILOT",
-            module_name: "tt-pilot",
-            src: "src/kernel_tt_pilot.cu",
-            ptx_name: "kernel_tt_pilot.ptx",
-            cubin_name: "kernel_tt_pilot.cubin",
-            env_suffix: "TT_PILOT",
-            scheme_a: false,
-        },
-        KernelBuildSpec {
-            module_ident: "FRONTIER",
-            module_name: "frontier",
-            src: "src/kernel_frontier_ep.cu",
-            ptx_name: "kernel_frontier.ptx",
-            cubin_name: "kernel_frontier.cubin",
-            env_suffix: "FRONTIER",
-            scheme_a: false,
-        },
-        KernelBuildSpec {
-            module_ident: "TT_FRONTIER",
-            module_name: "tt-frontier",
-            src: "src/kernel_tt_frontier_ep.cu",
-            ptx_name: "kernel_tt_frontier.ptx",
-            cubin_name: "kernel_tt_frontier.cubin",
-            env_suffix: "TT_FRONTIER",
-            scheme_a: false,
-        },
-        KernelBuildSpec {
-            module_ident: "SCATTER",
-            module_name: "scatter",
-            src: "src/kernel_scatter_ep.cu",
-            ptx_name: "kernel_scatter.ptx",
-            cubin_name: "kernel_scatter.cubin",
-            env_suffix: "SCATTER",
-            scheme_a: false,
-        },
-    ];
+    let mut kernel_sources = rewrite_kernel_build_specs(&out_dir);
+    kernel_sources.extend(frontier_kernel_build_specs(&out_dir));
+    kernel_sources.extend([KernelBuildSpec {
+        module_ident: "SCATTER".to_string(),
+        module_name: "scatter".to_string(),
+        src: "src/kernel_scatter_ep.cu".to_string(),
+        ptx_name: "kernel_scatter.ptx".to_string(),
+        cubin_name: "kernel_scatter.cubin".to_string(),
+        env_suffix: "SCATTER".to_string(),
+        scheme_a: false,
+    }]);
     if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
         kernel_sources.push(KernelBuildSpec {
-            module_ident: "SCHEME_A",
-            module_name: "scheme-a",
-            src: "src/kernel_scheme_a.cu",
-            ptx_name: "kernel_scheme_a.ptx",
-            cubin_name: "kernel_scheme_a.cubin",
-            env_suffix: "SCHEME_A",
+            module_ident: "SCHEME_A".to_string(),
+            module_name: "scheme-a".to_string(),
+            src: "src/kernel_scheme_a.cu".to_string(),
+            ptx_name: "kernel_scheme_a.ptx".to_string(),
+            cubin_name: "kernel_scheme_a.cubin".to_string(),
+            env_suffix: "SCHEME_A".to_string(),
             scheme_a: true,
         });
     }
@@ -627,7 +2427,7 @@ fn main() {
             let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
             let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
             compile_kernel(
-                kernel.src,
+                kernel.src.as_str(),
                 &ptx_path,
                 &cubin_path,
                 &out_dir,
@@ -642,7 +2442,7 @@ fn main() {
     } else {
         std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(kernel_sources.len());
-            for kernel in &kernel_sources {
+            for kernel in kernel_sources.iter().cloned() {
                 let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
                 let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
                 let arch_ref = &arch;
@@ -650,10 +2450,9 @@ fn main() {
                 let ptxas_ref = &ptxas;
                 let generated_include_dir_ref = out_dir.as_str();
                 let max_hits_flag_ref = &max_hits_flag;
-                let kernel = *kernel;
                 handles.push(scope.spawn(move || {
                     compile_kernel(
-                        kernel.src,
+                        kernel.src.as_str(),
                         &ptx_path,
                         &cubin_path,
                         generated_include_dir_ref,
@@ -748,6 +2547,7 @@ fn compile_kernel(
             cmd.arg("-DSCHEME_A");
         }
         cmd.arg(&max_hits_flag);
+        cmd.arg("-I").arg("src");
         cmd.arg("-I").arg(generated_include_dir);
         cmd.args([
             &format!("--cuda-gpu-arch={arch}"),
@@ -851,6 +2651,7 @@ fn compile_kernel(
             cmd.arg("-DSCHEME_A");
         }
         cmd.arg(&max_hits_flag);
+        cmd.arg("-I").arg("src");
         cmd.arg("-I").arg(generated_include_dir);
         cmd.args([
             "-ptx",

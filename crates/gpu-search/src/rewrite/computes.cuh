@@ -462,7 +462,7 @@ inline constexpr bool ComputePrimitiveConsistent_v =
     ComputePrimitiveConsistent<Prim, Theory>::value;
 
 // Library-owned primitives: audit their *library-declared* properties.
-// Theory-specific properties are audited in theory/eml/audits.cuh
+// Theory-specific properties are audited in theory/common/standard_audits.cuh
 // after the theory's `theory_properties_of` specializations land.
 //
 // The fold iterates `library_primitives` so adding a primitive to
