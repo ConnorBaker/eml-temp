@@ -1,6 +1,6 @@
 #pragma once
 
-// Pilot kernel: same bytecode-driven rewrite as search_kernel_rewrite_*,
+// Pilot kernel: same bytecode-driven rewrite as generated search kernels,
 // but instead of matching against a single target, emits a 128-bit
 // structural hash of the thread's final canonical form (packed as
 // two u64 buffers — lo and hi — plus a validity byte). Host-side

@@ -4,7 +4,7 @@
 //! the DAG using a configurable base operation, and formats as S-expressions.
 
 use crate::basis::search_basis_items;
-use expr_dag::{Base, Leaf, LeafPolicy, NodeId, SearchDag, shape};
+use expr_dag::{Base, Leaf, LeafPolicy, NodeId, SearchDag, StaticBasisOps, shape};
 
 pub use expr_dag::shape::fuss_catalan_table;
 
@@ -140,7 +140,7 @@ macro_rules! impl_fixed_search_base_for_arity {
                 dag: &mut SearchDag,
                 children: &[NodeId; { $arity }],
             ) -> NodeId {
-                <$base_ty>::BASIS.eval_operator(dag, children)
+                <Self as StaticBasisOps<{ $arity }>>::apply_static(self, dag, children)
             }
         }
     };

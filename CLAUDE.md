@@ -11,9 +11,9 @@ Nix provides the development environment.
 ## Build and test
 
 ```
-cargo build --release        # Build all crates
-cargo test                   # Run all tests (~30 tests, ~15s)
-cargo test -- --ignored      # Include egglog-based audit oracle tests (~30s)
+nix develop .#cuda --command cargo build --release
+nix develop .#cuda --command cargo test
+nix develop .#cuda --command cargo test -- --ignored
 ```
 
 ### Rule-tracing builds are isolated
@@ -28,9 +28,9 @@ manually into the default `target/`, expect the resulting
 binary to run 3-4 orders of magnitude slower (each rule firing
 stalls the kernel while the host drains stdout); force a rebuild
 by touching one of the kernel sources
-(`crates/gpu-search/src/kernel_search.cu`,
-`kernel_tt.cu`, `kernel_pilot.cu`, `kernel_tt_pilot.cu`, or
-`kernel_frontier_ep.cu`, `kernel_tt_frontier_ep.cu`) and rebuilding
+(`crates/gpu-search/src/rewrite_search_kernel.cuh`,
+`kernel_pilot_fingerprint.cuh`, `kernel_frontier.cuh`, or
+`kernel_scatter_ep.cu`) and rebuilding
 without the feature.
 
 ## Tools
@@ -65,10 +65,10 @@ differ only in what they emit.
 
 | Subcommand    | Question answered                                          | Kernel image                         | Notes |
 |---------------|------------------------------------------------------------|--------------------------------------|-------|
-| `search`      | For each K, list trees evaluating to target                | `kernel_search.cubin`                | Catalan×assignments grid, baseline |
-| `pilot`       | Cardinality `|R(K)|` of distinct canonical forms           | `kernel_pilot.cubin` / `kernel_tt_pilot.cubin` | Per-thread 128-bit FNV-1a, host dedup |
-| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | `kernel_frontier.cubin` / `kernel_tt_frontier.cubin` | Layer-by-layer arity-specific join DP |
-| `equiv-audit` | Which frontier forms would egglog merge?                   | `kernel_frontier.cubin` then host egglog | Lower-bounds the kernel's theory incompleteness |
+| `search`      | For each K, list trees evaluating to target                | generated `<basis>-search` CUBIN     | Catalan×assignments grid, baseline |
+| `pilot`       | Cardinality `|R(K)|` of distinct canonical forms           | generated `<basis>-pilot` CUBIN      | Per-thread 128-bit FNV-1a, host dedup |
+| `frontier`    | Build `R_k` for `k ∈ [1, max_k]` and find first-K for target | generated `<basis>-frontier` CUBIN   | Layer-by-layer arity-specific join DP |
+| `equiv-audit` | Which frontier forms would egglog merge?                   | generated frontier CUBIN then host egglog | Lower-bounds the kernel's theory incompleteness |
 
 Kernel source files live in `crates/gpu-search/src/`; launchers are
 `launch_{rewrite,pilot,frontier}.rs` + the host-side `equiv_audit.rs`.
@@ -111,26 +111,22 @@ launcher-specific `KERNEL_CUBIN_*` env var for testing an assembled
 image, and a `KERNEL_PTX_*` env var for rapid source-level debugging:
 
 ```bash
-export KERNEL_CUBIN_SEARCH=/tmp/my_search.cubin
-# or KERNEL_CUBIN_TT_SEARCH, KERNEL_CUBIN_PILOT, KERNEL_CUBIN_TT_PILOT,
-# KERNEL_CUBIN_FRONTIER, KERNEL_CUBIN_TT_FRONTIER, KERNEL_CUBIN_SCATTER
+export KERNEL_CUBIN_EML_SEARCH=/tmp/my_search.cubin
+# Examples: KERNEL_CUBIN_EML_SEARCH, KERNEL_CUBIN_TT_SEARCH,
+# KERNEL_CUBIN_EML_PILOT, KERNEL_CUBIN_TT_FRONTIER, KERNEL_CUBIN_SCATTER
 
-export KERNEL_PTX_SEARCH=/tmp/my_search.ptx  # debug-only: driver JITs PTX
+export KERNEL_PTX_EML_SEARCH=/tmp/my_search.ptx  # debug-only: driver JITs PTX
 ```
 
-Compile a single kernel manually:
+Compile generated kernels:
 
 ```bash
-cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
-    --expt-relaxed-constexpr --extra-device-vectorization \
-    -Xptxas --allow-expensive-optimizations=true \
-    -o /tmp/my_search.ptx src/kernel_search.cu
-ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
-    -o /tmp/my_search.cubin /tmp/my_search.ptx
+nix develop .#cuda --command cargo check -p gpu-search --lib --features scheme-a --no-default-features
 ```
 
 Integration tests read PTX/CUBIN paths via build-script env vars
-(`GPU_SEARCH_KERNEL_{SEARCH,TT_SEARCH,PILOT,TT_PILOT,FRONTIER,TT_FRONTIER,SCATTER}_{PTX,CUBIN}`);
+(`GPU_SEARCH_KERNEL_<BASIS>_{SEARCH,PILOT,FRONTIER,FRONTIER_FP64}_{PTX,CUBIN}`
+and `GPU_SEARCH_KERNEL_SCATTER_{PTX,CUBIN}`);
 those point at the compiled artifacts for this build's feature set.
 
 ## Survey regeneration
@@ -204,7 +200,7 @@ Requires: `nix develop .#cuda` (provides `nsight_compute` / `ncu`)
 
 ```bash
 # Build first
-CUDA_ARCH=sm_89 cargo build --release -p tree-search --features gpu
+nix develop .#cuda --command cargo build --release -p tree-search --features gpu
 
 # Full benchmark: 3 wall-clock runs + ncu profile + formatted metrics table
 target/release/tree-search bench mul --max-k 17 --runs 3
@@ -221,16 +217,8 @@ target/release/tree-search bench mul --max-k 17 --runs 3 --baseline /tmp/baselin
 # Wall-clock only (skip ncu profiling)
 target/release/tree-search bench mul --max-k 17 --runs 5 --no-profile
 
-# Quick CUDA-only compile + assemble check (no cargo rebuild, ~11s)
-# Kernels are split across source files — check each one as needed:
-cd crates/gpu-search && nvcc -ptx -arch=sm_89 -O3 -lineinfo -std=c++20 \
-    --expt-relaxed-constexpr --extra-device-vectorization \
-    -Xptxas --allow-expensive-optimizations=true \
-    -o /tmp/test_kernel_search.ptx src/kernel_search.cu
-ptxas -arch=sm_89 -lineinfo --allow-expensive-optimizations=true \
-    -o /tmp/test_kernel_search.cubin /tmp/test_kernel_search.ptx
-# likewise src/kernel_tt.cu, src/kernel_pilot.cu, src/kernel_tt_pilot.cu,
-# src/kernel_frontier_ep.cu, src/kernel_tt_frontier_ep.cu, and src/kernel_scatter_ep.cu
+# Quick CUDA AOT compile + assemble check
+nix develop .#cuda --command cargo check -p gpu-search --lib --features scheme-a --no-default-features
 ```
 
 The bench subcommand outputs a formatted table of key ncu metrics:
@@ -290,7 +278,7 @@ differs — names drift between CUDA releases.
 # Batched kernel: one launch per K, K=1,3,5,...,17 → skip 8.
 ncu --target-processes application-only \
     --kernel-name-base function \
-    --kernel-name search_kernel_rewrite_vars2_batched \
+    --kernel-name search_kernel_eml_vars2_batched \
     --launch-skip 8 --launch-count 1 \
     --set full \
     -f -o /tmp/eml_mul_k17 \
@@ -312,7 +300,7 @@ ncu --import /tmp/eml_mul_k17.ncu-rep --details-all
 ncu --import /tmp/eml_mul_k17.ncu-rep --csv --page details > details.csv
 ```
 
-Known profile (K=17 mul, sm_89, `search_kernel_rewrite_vars2_batched`):
+Known profile (K=17 mul, sm_89, `search_kernel_eml_vars2_batched`):
 - 2026-04-30 spot-check: Duration: 80.20ms, IPC: 2.75,
   Registers: 40, Occupancy: 82.06%
 - Historical profile: Duration: ~77ms, IPC: 2.77, Registers: 38,
@@ -356,8 +344,8 @@ echo '(EML (Var 0) (One))' | EGRAPH_STATS=1 cargo run --release -p tree-search -
 ```
 
 The reducer always expands search-basis syntax into the kernel vocabulary and
-runs generated `kernel-faithful` plus `kernel-approximate` rules. There is no
-custom rule-file reduction path.
+runs generated `kernel-faithful` plus `kernel-approximate` rules. External
+rule-file reduction is not supported.
 
 ## Egglog reference
 

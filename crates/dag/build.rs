@@ -78,12 +78,12 @@ fn write_basis_registry(manifest_dir: &std::path::Path) {
         return;
     }
 
-    let default_registry = manifest_dir.join("src/default_basis_registry.rs");
-    println!("cargo:rerun-if-changed={}", default_registry.display());
-    let registry = fs::read_to_string(&default_registry).unwrap_or_else(|err| {
+    let registry_path = manifest_dir.join("src/basis_registry.rs");
+    println!("cargo:rerun-if-changed={}", registry_path.display());
+    let registry = fs::read_to_string(&registry_path).unwrap_or_else(|err| {
         panic!(
-            "failed to read default basis registry {}: {err}",
-            default_registry.display()
+            "failed to read checked-in basis registry {}: {err}",
+            registry_path.display()
         );
     });
     fs::write(&out_path, registry)

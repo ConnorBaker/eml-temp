@@ -51,7 +51,7 @@ fn sexp_ast_to_c(expr: &Sexp, base: &dyn Base) -> Option<String> {
             .iter()
             .map(|arg| sexp_ast_to_c(arg, base))
             .collect::<Option<_>>()?;
-        let mut tpl = base.c_template().to_string();
+        let mut tpl = base.c_template();
         for (idx, child) in children.iter().enumerate() {
             tpl = tpl.replace(&format!("{{{idx}}}"), child);
         }

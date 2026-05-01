@@ -40,9 +40,9 @@ pub trait Base: Send + Sync {
     /// S-expression tag for this base's node (e.g., "EML")
     fn sexp_tag(&self) -> &str;
 
-    /// C expression template for calls. `{0}`, `{1}`, … `{N-1}` are
+    /// C expression template for calls. `{0}`, `{1}`, ... `{N-1}` are
     /// replaced with the corresponding child expression strings.
-    fn c_template(&self) -> &str;
+    fn c_template(&self) -> String;
 
     /// C header file content defining the base function as a static inline.
     fn c_header(&self) -> String;
@@ -254,12 +254,12 @@ impl Base for KernelBase {
     }
 
     #[inline]
-    fn c_template(&self) -> &str {
+    fn c_template(&self) -> String {
         self.basis.c_template()
     }
 
     fn c_header(&self) -> String {
-        self.basis.c_header().to_string()
+        self.basis.c_header()
     }
 
     fn undef_propagates_left(&self) -> bool {
@@ -273,6 +273,15 @@ impl Base for KernelBase {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StaticKernelBase<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>;
 
+/// Generated, monomorphized operator application for a concrete basis.
+///
+/// Runtime-selected [`KernelBase`] keeps a metadata AST path for non-hot
+/// plumbing. Concrete generated bases use this trait so their operator expands
+/// into normal Rust calls at compile time.
+pub trait StaticBasisOps<const ARITY: usize> {
+    fn apply_static<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId; ARITY]) -> NodeId;
+}
+
 impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>
     StaticKernelBase<BASIS_INDEX, BASE_ARITY, UNDEF_LEFT>
 {
@@ -285,7 +294,10 @@ impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>
     }
 
     #[inline(always)]
-    pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId {
+    pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId
+    where
+        Self: StaticBasisOps<BASE_ARITY>,
+    {
         debug_assert_eq!(
             children.len(),
             BASE_ARITY,
@@ -293,12 +305,21 @@ impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>
             Self::BASIS.as_str(),
             BASE_ARITY
         );
-        Self::BASIS.eval_operator(dag, children)
+        let children: &[NodeId; BASE_ARITY] = children.try_into().unwrap_or_else(|_| {
+            panic!(
+                "{} base expects {BASE_ARITY} operands, got {}",
+                Self::BASIS.as_str(),
+                children.len()
+            )
+        });
+        <Self as StaticBasisOps<BASE_ARITY>>::apply_static(self, dag, children)
     }
 }
 
 impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool> Base
     for StaticKernelBase<BASIS_INDEX, BASE_ARITY, UNDEF_LEFT>
+where
+    Self: StaticBasisOps<BASE_ARITY>,
 {
     #[inline]
     fn arity(&self) -> usize {
@@ -322,17 +343,62 @@ impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool> Bas
     }
 
     #[inline]
-    fn c_template(&self) -> &str {
+    fn c_template(&self) -> String {
         Self::BASIS.c_template()
     }
 
     fn c_header(&self) -> String {
-        Self::BASIS.c_header().to_string()
+        Self::BASIS.c_header()
     }
 
     fn undef_propagates_left(&self) -> bool {
         UNDEF_LEFT
     }
+}
+
+macro_rules! basis_expr_eval {
+    ($dag:ident, $children:ident, (Arg $idx:literal)) => {
+        $children[$idx]
+    };
+    ($dag:ident, $children:ident, (Rat $value:literal)) => {
+        $dag.rat($value as i64, 1)
+    };
+    ($dag:ident, $children:ident, (NegInf)) => {
+        $dag.neginf()
+    };
+    ($dag:ident, $children:ident, (PosInf)) => {
+        $dag.posinf()
+    };
+    ($dag:ident, $children:ident, (Undef)) => {
+        $dag.undef()
+    };
+    ($dag:ident, $children:ident, (Exp $child:tt)) => {{
+        let child = basis_expr_eval!($dag, $children, $child);
+        $dag.exp(child)
+    }};
+    ($dag:ident, $children:ident, (Ln $child:tt)) => {{
+        let child = basis_expr_eval!($dag, $children, $child);
+        $dag.ln(child)
+    }};
+    ($dag:ident, $children:ident, (Recip $child:tt)) => {{
+        let child = basis_expr_eval!($dag, $children, $child);
+        crate::target_catalog::kernel_recip($dag, child)
+    }};
+    ($dag:ident, $children:ident, (Add $left:tt $right:tt)) => {{
+        let left = basis_expr_eval!($dag, $children, $left);
+        let right = basis_expr_eval!($dag, $children, $right);
+        crate::target_catalog::kernel_add($dag, left, right)
+    }};
+    ($dag:ident, $children:ident, (Sub $left:tt $right:tt)) => {{
+        let left = basis_expr_eval!($dag, $children, $left);
+        let right = basis_expr_eval!($dag, $children, $right);
+        $dag.sub(left, right)
+    }};
+    ($dag:ident, $children:ident, (Mul $left:tt $right:tt)) => {{
+        let left = basis_expr_eval!($dag, $children, $left);
+        let right = basis_expr_eval!($dag, $children, $right);
+        crate::target_catalog::kernel_mul($dag, left, right)
+    }};
 }
 
 macro_rules! basis_registry {
@@ -347,11 +413,9 @@ macro_rules! basis_registry {
                     sexp_tag: $sexp_tag:literal,
                     arity: $arity:literal,
                     max_vars: $max_vars:literal,
-                    c_template: $c_template:literal,
-                    c_header: $c_header:literal,
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
                     pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
-                    operator: $operator:expr,
+                    operator: $operator:tt,
                     undef_propagates_left: $undef_propagates_left:literal,
                     profile_k: $profile_k:literal $(,)?
                 )
@@ -363,6 +427,17 @@ macro_rules! basis_registry {
             #[allow(non_upper_case_globals)]
             pub const $ident: $ident =
                 StaticKernelBase::<$idx, $arity, $undef_propagates_left>::new();
+
+            impl StaticBasisOps<$arity> for StaticKernelBase<$idx, $arity, $undef_propagates_left> {
+                #[inline(always)]
+                fn apply_static<D: DagOps + ?Sized>(
+                    &self,
+                    dag: &mut D,
+                    children: &[NodeId; $arity],
+                ) -> NodeId {
+                    basis_expr_eval!(dag, children, $operator)
+                }
+            }
         )+
     };
 }
@@ -1194,6 +1269,29 @@ mod tests {
 
         assert_eq!(result, expected, "TT should reduce to exp(exp(1))");
         assert_eq!(d.format(result), "exp(exp(1))");
+    }
+
+    #[test]
+    fn generated_static_basis_ops_match_registry_operator() {
+        let mut dynamic = ExprDag::new();
+        let dynamic_args = [dynamic.rat(2, 1), dynamic.rat(3, 1), dynamic.rat(5, 1)];
+        let dynamic_eml = KernelBasis::Eml.eval_operator(&mut dynamic, &dynamic_args[..2]);
+        let dynamic_tt = KernelBasis::Tt.eval_operator(&mut dynamic, &dynamic_args);
+
+        let mut generated = ExprDag::new();
+        let generated_args = [
+            generated.rat(2, 1),
+            generated.rat(3, 1),
+            generated.rat(5, 1),
+        ];
+        let generated_eml_args = [generated_args[0], generated_args[1]];
+        let generated_eml =
+            <Eml as StaticBasisOps<2>>::apply_static(&Eml, &mut generated, &generated_eml_args);
+        let generated_tt =
+            <Tt as StaticBasisOps<3>>::apply_static(&Tt, &mut generated, &generated_args);
+
+        assert_eq!(generated.format(generated_eml), dynamic.format(dynamic_eml));
+        assert_eq!(generated.format(generated_tt), dynamic.format(dynamic_tt));
     }
 
     #[test]

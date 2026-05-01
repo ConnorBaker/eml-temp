@@ -198,6 +198,37 @@ impl BasisExpr {
         }
     }
 
+    pub fn to_c_expr(self, args: &[String]) -> Result<String, String> {
+        match self {
+            Self::Arg(idx) => args
+                .get(idx as usize)
+                .cloned()
+                .ok_or_else(|| format!("basis operator referenced missing Arg{idx}")),
+            Self::Rat(value) => Ok(format!("{value}.0")),
+            Self::NegInf => Ok("(-INFINITY)".to_string()),
+            Self::PosInf => Ok("INFINITY".to_string()),
+            Self::Undef => Ok("NAN".to_string()),
+            Self::Exp(child) => Ok(format!("exp({})", child.to_c_expr(args)?)),
+            Self::Ln(child) => Ok(format!("log({})", child.to_c_expr(args)?)),
+            Self::Recip(child) => Ok(format!("(1.0 / ({}))", child.to_c_expr(args)?)),
+            Self::Add(left, right) => Ok(format!(
+                "({} + {})",
+                left.to_c_expr(args)?,
+                right.to_c_expr(args)?
+            )),
+            Self::Sub(left, right) => Ok(format!(
+                "({} - {})",
+                left.to_c_expr(args)?,
+                right.to_c_expr(args)?
+            )),
+            Self::Mul(left, right) => Ok(format!(
+                "({} * {})",
+                left.to_c_expr(args)?,
+                right.to_c_expr(args)?
+            )),
+        }
+    }
+
     pub const fn max_arg(self) -> Option<u8> {
         match self {
             Self::Arg(idx) => Some(idx),
@@ -209,31 +240,37 @@ impl BasisExpr {
         }
     }
 
-    pub fn to_registry_rust(self) -> String {
+    pub fn to_registry_dsl(self) -> String {
         match self {
-            Self::Arg(idx) => format!("BasisExpr::Arg({idx})"),
-            Self::Rat(value) => format!("BasisExpr::Rat({value})"),
-            Self::NegInf => "BasisExpr::NegInf".to_string(),
-            Self::PosInf => "BasisExpr::PosInf".to_string(),
-            Self::Undef => "BasisExpr::Undef".to_string(),
-            Self::Exp(child) => format!("BasisExpr::Exp(&{})", child.to_registry_rust()),
-            Self::Ln(child) => format!("BasisExpr::Ln(&{})", child.to_registry_rust()),
-            Self::Recip(child) => format!("BasisExpr::Recip(&{})", child.to_registry_rust()),
-            Self::Add(left, right) => format!(
-                "BasisExpr::Add(&{}, &{})",
-                left.to_registry_rust(),
-                right.to_registry_rust()
-            ),
-            Self::Sub(left, right) => format!(
-                "BasisExpr::Sub(&{}, &{})",
-                left.to_registry_rust(),
-                right.to_registry_rust()
-            ),
-            Self::Mul(left, right) => format!(
-                "BasisExpr::Mul(&{}, &{})",
-                left.to_registry_rust(),
-                right.to_registry_rust()
-            ),
+            Self::Arg(idx) => format!("(Arg {idx})"),
+            Self::Rat(value) => format!("(Rat {value})"),
+            Self::NegInf => "(NegInf)".to_string(),
+            Self::PosInf => "(PosInf)".to_string(),
+            Self::Undef => "(Undef)".to_string(),
+            Self::Exp(child) => format!("(Exp {})", child.to_registry_dsl()),
+            Self::Ln(child) => format!("(Ln {})", child.to_registry_dsl()),
+            Self::Recip(child) => format!("(Recip {})", child.to_registry_dsl()),
+            Self::Add(left, right) => {
+                format!(
+                    "(Add {} {})",
+                    left.to_registry_dsl(),
+                    right.to_registry_dsl()
+                )
+            }
+            Self::Sub(left, right) => {
+                format!(
+                    "(Sub {} {})",
+                    left.to_registry_dsl(),
+                    right.to_registry_dsl()
+                )
+            }
+            Self::Mul(left, right) => {
+                format!(
+                    "(Mul {} {})",
+                    left.to_registry_dsl(),
+                    right.to_registry_dsl()
+                )
+            }
         }
     }
 }
@@ -264,8 +301,6 @@ pub struct BasisSpec {
     pub sexp_tag: &'static str,
     pub arity: u32,
     pub max_vars: usize,
-    pub c_template: &'static str,
-    pub c_header: &'static str,
     pub search_kernel_target_vars: &'static [usize],
     pub pilot_kernel_target_vars: &'static [usize],
     pub operator: &'static BasisExpr,
@@ -293,8 +328,6 @@ pub struct BasisSpecDraft<'a> {
     pub sexp_tag: &'a str,
     pub arity: u32,
     pub max_vars: usize,
-    pub c_template: &'a str,
-    pub c_header: &'a str,
     pub search_kernel_target_vars: &'a [usize],
     pub pilot_kernel_target_vars: &'a [usize],
     pub operator: &'a BasisExpr,
@@ -325,11 +358,6 @@ pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, S
         out.push_str(&format!("            arity: {},\n", entry.arity));
         out.push_str(&format!("            max_vars: {},\n", entry.max_vars));
         out.push_str(&format!(
-            "            c_template: {:?},\n",
-            entry.c_template
-        ));
-        out.push_str(&format!("            c_header: {:?},\n", entry.c_header));
-        out.push_str(&format!(
             "            search_kernel_target_vars: {},\n",
             render_usize_array(entry.search_kernel_target_vars)
         ));
@@ -339,7 +367,7 @@ pub fn render_basis_registry(entries: &[BasisSpecDraft<'_>]) -> Result<String, S
         ));
         out.push_str(&format!(
             "            operator: {},\n",
-            entry.operator.to_registry_rust()
+            entry.operator.to_registry_dsl()
         ));
         out.push_str(&format!(
             "            undef_propagates_left: {},\n",
@@ -382,19 +410,22 @@ fn validate_basis_draft(entry: &BasisSpecDraft<'_>) -> Result<(), String> {
     if entry.arity < 2 {
         return Err(format!("basis '{}' has arity < 2", entry.name));
     }
-    if !entry
-        .rust_ident
-        .chars()
-        .next()
-        .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
-        || !entry
-            .rust_ident
-            .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-    {
+    if !is_ascii_identifier(entry.rust_ident) {
         return Err(format!(
             "basis '{}' has invalid Rust identifier {:?}",
             entry.name, entry.rust_ident
+        ));
+    }
+    if !is_ascii_identifier(entry.name) {
+        return Err(format!(
+            "basis '{}' has invalid C/kernel identifier {:?}",
+            entry.name, entry.name
+        ));
+    }
+    if !is_sexp_atom(entry.sexp_tag) {
+        return Err(format!(
+            "basis '{}' has invalid S-expression tag {:?}",
+            entry.name, entry.sexp_tag
         ));
     }
     if let Some(max_arg) = entry.operator.max_arg() {
@@ -417,25 +448,61 @@ fn validate_basis_draft(entry: &BasisSpecDraft<'_>) -> Result<(), String> {
             entry.name, entry.max_vars, WITNESS_MAX_VAR_COUNT
         ));
     }
-    for target_vars in entry
-        .search_kernel_target_vars
-        .iter()
-        .chain(entry.pilot_kernel_target_vars.iter())
-    {
+    validate_target_var_list(entry, "search", entry.search_kernel_target_vars)?;
+    validate_target_var_list(entry, "pilot", entry.pilot_kernel_target_vars)?;
+    if entry.profile_k < 1 || (entry.profile_k - 1) % entry.arity != 0 {
+        return Err(format!(
+            "basis '{}' profile_k={} is not valid for arity {}; valid K satisfy K = {}*n + 1",
+            entry.name, entry.profile_k, entry.arity, entry.arity
+        ));
+    }
+    Ok(())
+}
+
+fn validate_target_var_list(
+    entry: &BasisSpecDraft<'_>,
+    label: &str,
+    target_vars_list: &[usize],
+) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for target_vars in target_vars_list {
         if *target_vars == 0 {
             return Err(format!(
-                "basis '{}' has a zero target-var count in kernel specialization list",
-                entry.name
+                "basis '{}' has a zero target-var count in {label} kernel specialization list",
+                entry.name,
             ));
         }
         if *target_vars > entry.max_vars {
             return Err(format!(
-                "basis '{}' target_vars={} exceeds max_vars={}",
-                entry.name, target_vars, entry.max_vars
+                "basis '{}' {label} target_vars={} exceeds max_vars={}",
+                entry.name, target_vars, entry.max_vars,
+            ));
+        }
+        if !seen.insert(*target_vars) {
+            return Err(format!(
+                "basis '{}' repeats {label} target_vars={}",
+                entry.name, target_vars
             ));
         }
     }
     Ok(())
+}
+
+fn is_ascii_identifier(value: &str) -> bool {
+    value
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+        && value
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+}
+
+fn is_sexp_atom(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| !ch.is_ascii_whitespace() && !matches!(ch, '(' | ')' | '"'))
 }
 
 fn render_usize_array(values: &[usize]) -> String {
@@ -447,6 +514,42 @@ fn render_usize_array(values: &[usize]) -> String {
             .collect::<Vec<_>>()
             .join(", ")
     )
+}
+
+macro_rules! basis_expr_ast {
+    ((Arg $idx:literal)) => {
+        BasisExpr::Arg($idx)
+    };
+    ((Rat $value:literal)) => {
+        BasisExpr::Rat($value)
+    };
+    ((NegInf)) => {
+        BasisExpr::NegInf
+    };
+    ((PosInf)) => {
+        BasisExpr::PosInf
+    };
+    ((Undef)) => {
+        BasisExpr::Undef
+    };
+    ((Exp $child:tt)) => {
+        BasisExpr::Exp(&basis_expr_ast!($child))
+    };
+    ((Ln $child:tt)) => {
+        BasisExpr::Ln(&basis_expr_ast!($child))
+    };
+    ((Recip $child:tt)) => {
+        BasisExpr::Recip(&basis_expr_ast!($child))
+    };
+    ((Add $left:tt $right:tt)) => {
+        BasisExpr::Add(&basis_expr_ast!($left), &basis_expr_ast!($right))
+    };
+    ((Sub $left:tt $right:tt)) => {
+        BasisExpr::Sub(&basis_expr_ast!($left), &basis_expr_ast!($right))
+    };
+    ((Mul $left:tt $right:tt)) => {
+        BasisExpr::Mul(&basis_expr_ast!($left), &basis_expr_ast!($right))
+    };
 }
 
 macro_rules! basis_registry {
@@ -461,11 +564,9 @@ macro_rules! basis_registry {
                     sexp_tag: $sexp_tag:literal,
                     arity: $arity:literal,
                     max_vars: $max_vars:literal,
-                    c_template: $c_template:literal,
-                    c_header: $c_header:literal,
                     search_kernel_target_vars: [$($search_kernel_target_var:literal),* $(,)?],
                     pilot_kernel_target_vars: [$($pilot_kernel_target_var:literal),* $(,)?],
-                    operator: $operator:expr,
+                    operator: $operator:tt,
                     undef_propagates_left: $undef_propagates_left:literal,
                     profile_k: $profile_k:literal $(,)?
                 )
@@ -480,7 +581,7 @@ macro_rules! basis_registry {
                     $max_vars <= WITNESS_MAX_VAR_COUNT,
                     "basis max_vars exceeds concrete witness alphabet limit"
                 );
-                match $operator.max_arg() {
+                match basis_expr_ast!($operator).max_arg() {
                     Some(max_arg) => assert!(
                         max_arg < $arity,
                         "basis operator references an argument beyond arity"
@@ -529,11 +630,9 @@ macro_rules! basis_registry {
                     sexp_tag: $sexp_tag,
                     arity: $arity,
                     max_vars: $max_vars,
-                    c_template: $c_template,
-                    c_header: $c_header,
                     search_kernel_target_vars: &[$($search_kernel_target_var),*],
                     pilot_kernel_target_vars: &[$($pilot_kernel_target_var),*],
-                    operator: &$operator,
+                    operator: &basis_expr_ast!($operator),
                     undef_propagates_left: $undef_propagates_left,
                     profile_k: $profile_k,
                 }
@@ -623,12 +722,40 @@ impl KernelBasis {
         self.spec().sexp_tag
     }
 
-    pub fn c_template(self) -> &'static str {
-        self.spec().c_template
+    pub fn c_template(self) -> String {
+        let mut out = String::new();
+        out.push_str(self.as_str());
+        out.push('(');
+        for idx in 0..self.arity() {
+            if idx > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(&format!("{{{idx}}}"));
+        }
+        out.push(')');
+        out
     }
 
-    pub fn c_header(self) -> &'static str {
-        self.spec().c_header
+    pub fn c_header(self) -> String {
+        let args = (0..self.arity())
+            .map(|idx| format!("a{idx}"))
+            .collect::<Vec<_>>();
+        let params = args
+            .iter()
+            .map(|arg| format!("double {arg}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = self
+            .spec()
+            .operator
+            .to_c_expr(&args)
+            .unwrap_or_else(|err| panic!("invalid {} C operator: {err}", self.as_str()));
+        format!(
+            "#pragma once\n#include <math.h>\n\nstatic inline double {}({}) {{\n  return {};\n}}\n",
+            self.as_str(),
+            params,
+            body
+        )
     }
 
     pub fn search_kernel_target_vars(self) -> &'static [usize] {
@@ -1094,7 +1221,7 @@ mod tests {
     }
 
     #[test]
-    fn default_basis_metadata_is_specific() {
+    fn checked_in_basis_metadata_is_specific() {
         assert_eq!(KernelBasis::ALL, &[KernelBasis::Eml, KernelBasis::Tt]);
         assert_eq!(KernelBasis::Eml.arity(), 2);
         assert_eq!(KernelBasis::Tt.arity(), 3);
@@ -1104,6 +1231,16 @@ mod tests {
         assert_eq!(KernelBasis::Tt.rust_ident(), "Tt");
         assert_eq!(KernelBasis::Eml.c_template(), "eml({0}, {1})");
         assert_eq!(KernelBasis::Tt.c_template(), "tt({0}, {1}, {2})");
+        assert!(
+            KernelBasis::Eml
+                .c_header()
+                .contains("return (exp(a0) - log(a1));")
+        );
+        assert!(
+            KernelBasis::Tt
+                .c_header()
+                .contains("static inline double tt(")
+        );
         assert_eq!(KernelBasis::Eml.search_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Tt.search_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Eml.pilot_kernel_target_vars(), [1, 2]);
@@ -1134,8 +1271,6 @@ mod tests {
             sexp_tag: "Trial",
             arity: 2,
             max_vars: 2,
-            c_template: "trial({0}, {1})",
-            c_header: "#pragma once\n",
             search_kernel_target_vars: &[1, 2],
             pilot_kernel_target_vars: &[1, 2],
             operator: &op,
@@ -1145,7 +1280,7 @@ mod tests {
         .unwrap();
         assert!(registry.contains("expected: \"trial\";"));
         assert!(registry.contains("Trial,"));
-        assert!(registry.contains("operator: BasisExpr::Sub(&BasisExpr::Exp(&BasisExpr::Arg(0))"));
+        assert!(registry.contains("operator: (Sub (Exp (Arg 0)) (Ln (Arg 1)))"));
         assert!(registry.contains("profile_k: 9"));
     }
 
@@ -1158,8 +1293,6 @@ mod tests {
             sexp_tag: "Bad",
             arity: 2,
             max_vars: 2,
-            c_template: "bad({0}, {1})",
-            c_header: "",
             search_kernel_target_vars: &[1],
             pilot_kernel_target_vars: &[1],
             operator: &op,
@@ -1179,8 +1312,6 @@ mod tests {
             sexp_tag: "Trial",
             arity: 2,
             max_vars: 2,
-            c_template: "trial({0}, {1})",
-            c_header: "#pragma once\n",
             search_kernel_target_vars: &[3],
             pilot_kernel_target_vars: &[1],
             operator: &op,
@@ -1197,6 +1328,29 @@ mod tests {
         };
         let err = render_basis_registry(&[too_many_witness_vars]).unwrap_err();
         assert!(err.contains("witness alphabet limit"));
+
+        let invalid_name = BasisSpecDraft {
+            name: "trial-bad",
+            search_kernel_target_vars: &[1],
+            ..draft
+        };
+        let err = render_basis_registry(&[invalid_name]).unwrap_err();
+        assert!(err.contains("invalid C/kernel identifier"));
+
+        let duplicate_target_vars = BasisSpecDraft {
+            search_kernel_target_vars: &[1, 1],
+            ..draft
+        };
+        let err = render_basis_registry(&[duplicate_target_vars]).unwrap_err();
+        assert!(err.contains("repeats search target_vars=1"));
+
+        let invalid_profile_k = BasisSpecDraft {
+            search_kernel_target_vars: &[1],
+            profile_k: 8,
+            ..draft
+        };
+        let err = render_basis_registry(&[invalid_profile_k]).unwrap_err();
+        assert!(err.contains("profile_k=8"));
 
         let duplicate = BasisSpecDraft {
             search_kernel_target_vars: &[1],

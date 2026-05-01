@@ -1,6 +1,6 @@
 # Programmatic Basis Exploration Plan
 
-Updated: 2026-04-30.
+Updated: 2026-05-01.
 
 ## Goal
 
@@ -38,10 +38,10 @@ module routing, and benchmark command surfaces.
 
 The remaining duplication is mostly test/example naming and benchmark labels:
 
-- tests still name EML/TT explicitly when asserting the default checked-in
+- tests still name EML/TT explicitly when asserting the checked-in
   registry behavior;
 - `search/src/bench.rs` prints stable EML/TT kernel names for the current
-  default profiles;
+  checked-in profiles;
 - documentation uses EML and TT as concrete examples of the generated path.
 
 These are not extra implementation paths for new bases. Candidate bases are
@@ -61,8 +61,6 @@ name
 sexp_tag
 arity
 max_vars
-c_template
-c_header
 search_kernel_target_vars
 pilot_kernel_target_vars
 operator
@@ -70,18 +68,19 @@ undef_propagates_left
 profile_k
 ```
 
-The operator AST uses `Arg(i)`, constants, and canonical kernel ops. The same
-AST renders CPU DAG evaluation, CUDA `combine`, and kernel-vocabulary
-S-expressions. The C header/template remain explicit text because the
-benchmark harness compiles standalone C baselines and should not infer numeric
-code from symbolic syntax without an audited renderer.
+Exploration code constructs the operator as `BasisExpr` values. The emitted
+AOT registry source uses the compact operator DSL, for example
+`operator: (Sub (Exp (Arg 0)) (Ln (Arg 1)))`. The same AST renders generated
+CPU DAG evaluation, CUDA `combine`, C headers/templates for the standalone
+benchmark harness, and kernel-vocabulary S-expressions.
 
 Short-circuit properties are opt-in theorems. In particular,
 `undef_propagates_left` must default to false unless a generated/audited proof
 or explicit checked declaration enables it.
 
-Leaf schemas are first-class. Leaf order is witness encoding and must generate
-consistently into CPU search, GPU search, witness rendering, and tests.
+Leaf policies are first-class at the search boundary. Leaf order is witness
+encoding and must generate consistently into CPU search, GPU search, witness
+rendering, and tests.
 
 ## Implementation Plan
 
@@ -94,8 +93,9 @@ consistently into CPU search, GPU search, witness rendering, and tests.
 2. **Generated Rust CPU evaluators**
 
    Emit monomorphized `DagOps` code from the operator AST. Do not introduce a
-   hot-loop expression interpreter. Generated evaluators replace hand-written
-   EML/TT `Base` and `FixedSearchBase` application bodies.
+   hot-loop expression interpreter. Generated `StaticBasisOps`
+   implementations replace hand-written EML/TT `Base` and `FixedSearchBase`
+   application bodies.
 
 3. **Generated CUDA search-basis headers**
 
@@ -170,8 +170,9 @@ bases:
 
 - Rust basis metadata and operator expansion are centralized in
   `expr_dag::kernel_syntax::BasisSpec`.
-- CPU `Base` and `FixedSearchBase` application paths evaluate the declared
-  basis operator instead of maintaining dedicated evaluator bodies.
+- CPU `Base` and `FixedSearchBase` application paths call generated
+  `StaticBasisOps` implementations, so concrete generated bases do not walk
+  `BasisExpr` in the hot path.
 - CUDA basis-facing headers for syntax kinds, arity, expression handles,
   dispatch, seeds, domains, theory traits, compute properties, plan properties,
   audits, pool policies, backend traits, alg registries, handlers, rewrite
@@ -204,7 +205,7 @@ dispatch into hot search paths.
 
 Current generalization status:
 
-- `expr-dag`'s build script emits the default registry and can instead
+- `expr-dag`'s build script emits the checked-in registry and can instead
   consume a generated Rust registry file through `KERNEL_BASIS_REGISTRY_RS`.
 - `expr_dag::kernel_syntax::render_basis_registry` is the supported
   programmatic emission API for exploration code. Candidate generators construct

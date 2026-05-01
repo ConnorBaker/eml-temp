@@ -104,7 +104,7 @@ fn print_basis_registry(bases: &[KernelBasis]) {
             csv_cell(basis.sexp_tag()),
             "One|NegInf",
             "generated",
-            csv_cell(basis.c_template()),
+            csv_cell(&basis.c_template()),
         );
     }
 }

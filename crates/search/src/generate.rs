@@ -668,7 +668,6 @@ fn write_cache_entry(
     out: &mut csv::Writer<fs::File>,
     name: &str,
     entry: &CachedEntry,
-    _default_basis: &str,
 ) -> csv::Result<()> {
     let mode = entry.meta.mode.as_str();
     let basis = entry.meta.basis.as_str();
@@ -879,13 +878,13 @@ pub fn cmd_generate(
     let mut written: std::collections::HashSet<String> = std::collections::HashSet::new();
     for name in &target_names {
         if let Some(entry) = cache.get(*name) {
-            write_cache_entry(&mut reductions_file, name, entry, base.name()).unwrap();
+            write_cache_entry(&mut reductions_file, name, entry).unwrap();
             written.insert(name.to_string());
         }
     }
     for (name, entry) in &cache {
         if !written.contains(name) {
-            write_cache_entry(&mut reductions_file, name, entry, base.name()).unwrap();
+            write_cache_entry(&mut reductions_file, name, entry).unwrap();
         }
     }
     reductions_file.flush().unwrap();
@@ -1019,7 +1018,6 @@ mod tests {
                         rule_hash: "abc123".to_string(),
                     },
                 },
-                "eml",
             )
             .unwrap();
             writer.flush().unwrap();
