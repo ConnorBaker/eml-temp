@@ -181,6 +181,10 @@ bases:
 - AOT kernel names, target manifests, search/pilot/frontier entrypoint TUs, and
   module routing are generated from the same registry; runtime still loads
   exact-arch CUBINs.
+- Search and pilot kernels are AOT-specialized by leaf policy as well as
+  basis/workload/target-variable count. Minimal and FullExtendedReal launch
+  separate CUBINs, so full-leaf searches do not add runtime policy dispatch to
+  minimal-leaf kernels.
 - EML and TT share the standard elementary `ProgramFor` rule sequences through
   `theory/common/standard_rules.cuh`.
 - EML and TT share the standard compile-time audit contract through

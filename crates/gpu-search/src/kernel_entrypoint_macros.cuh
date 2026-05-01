@@ -4,7 +4,7 @@
 // units. The implementations remain fully template-specialized; these macros
 // only keep the public kernel signatures from drifting across EML/TT wrappers.
 
-#define GPU_SEARCH_DEFINE_SEARCH_KERNEL(NAME, BASIS, TARGET_VARS)                \
+#define GPU_SEARCH_DEFINE_SEARCH_KERNEL(NAME, BASIS, TARGET_VARS, LEAF_POLICY)  \
 extern "C" __global__ void NAME(                                                \
     const uint8_t* __restrict__ all_bytecodes,                                   \
     uint32_t       num_instrs,                                                   \
@@ -16,13 +16,13 @@ extern "C" __global__ void NAME(                                                
     uint32_t*      hit_count,                                                    \
     uint32_t*      overflow_count                                                \
 ) {                                                                             \
-    search_kernel_batched_impl<BASIS, TARGET_VARS>(                             \
+    search_kernel_batched_impl<BASIS, TARGET_VARS, LEAF_POLICY>(                \
         all_bytecodes, num_instrs, num_leaves, num_shapes,                       \
         assignments_per_shape, target_id,                                        \
         hit_global_ids, hit_count, overflow_count);                              \
 }
 
-#define GPU_SEARCH_DEFINE_PILOT_KERNEL(NAME, BASIS, TARGET_VARS)                 \
+#define GPU_SEARCH_DEFINE_PILOT_KERNEL(NAME, BASIS, TARGET_VARS, LEAF_POLICY)   \
 extern "C" __global__ void NAME(                                                \
     const uint8_t* __restrict__ all_bytecodes,                                   \
     uint32_t       num_instrs,                                                   \
@@ -34,7 +34,7 @@ extern "C" __global__ void NAME(                                                
     uint8_t*       valid_out,                                                    \
     uint32_t*      overflow_count                                                \
 ) {                                                                             \
-    pilot_fingerprint_kernel_impl<BASIS, TARGET_VARS>(                          \
+    pilot_fingerprint_kernel_impl<BASIS, TARGET_VARS, LEAF_POLICY>(             \
         all_bytecodes, num_instrs, num_leaves, num_shapes,                       \
         assignments_per_shape,                                                   \
         fingerprints_lo_out, fingerprints_hi_out, valid_out, overflow_count);    \

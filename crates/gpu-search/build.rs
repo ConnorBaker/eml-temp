@@ -1,3 +1,4 @@
+use expr_dag::LeafPolicy;
 use expr_dag::kernel_syntax::{BasisExpr, KernelBasis};
 use expr_dag::target_catalog::{
     self, KernelTargetBinaryOp, KernelTargetExpr, KernelTargetExprFolder, KernelTargetUnaryOp,
@@ -235,21 +236,53 @@ fn basis_runtime_ty(basis: KernelBasis) -> String {
     format!("{}Runtime", basis_pascal(basis))
 }
 
+const AOT_LEAF_POLICIES: &[LeafPolicy] = &[LeafPolicy::Minimal, LeafPolicy::FullExtendedReal];
+
+fn leaf_policy_code_ident(policy: LeafPolicy) -> &'static str {
+    match policy {
+        LeafPolicy::Minimal => "minimal",
+        LeafPolicy::FullExtendedReal => "full",
+    }
+}
+
+fn leaf_policy_const_part(policy: LeafPolicy) -> &'static str {
+    match policy {
+        LeafPolicy::Minimal => "MINIMAL",
+        LeafPolicy::FullExtendedReal => "FULL",
+    }
+}
+
+fn leaf_policy_rust_expr(policy: LeafPolicy) -> &'static str {
+    match policy {
+        LeafPolicy::Minimal => "expr_dag::LeafPolicy::Minimal",
+        LeafPolicy::FullExtendedReal => "expr_dag::LeafPolicy::FullExtendedReal",
+    }
+}
+
+fn leaf_policy_cuda_expr(policy: LeafPolicy) -> &'static str {
+    match policy {
+        LeafPolicy::Minimal => "LeafPolicy::Minimal",
+        LeafPolicy::FullExtendedReal => "LeafPolicy::FullExtendedReal",
+    }
+}
+
 fn kernel_entry_name(
     basis: KernelBasis,
     workload: KernelWorkloadSpec,
     target_vars: usize,
+    leaf_policy: LeafPolicy,
 ) -> String {
+    let policy = leaf_policy_code_ident(leaf_policy);
     match workload {
         KernelWorkloadSpec::Search => {
             format!(
-                "search_kernel_{}_vars{target_vars}_batched",
-                basis_code_ident(basis)
+                "search_kernel_{}_{policy}_vars{target_vars}_batched",
+                basis_code_ident(basis),
             )
         }
         KernelWorkloadSpec::Pilot => format!(
-            "pilot_fingerprint_kernel_{}_vars{target_vars}_batched",
-            basis_code_ident(basis)
+            "pilot_fingerprint_kernel_{}_{policy}_vars{target_vars}_batched",
+            basis_code_ident(basis),
         ),
     }
 }
@@ -258,19 +291,29 @@ fn kernel_const_ident(
     basis: KernelBasis,
     workload: KernelWorkloadSpec,
     target_vars: usize,
+    leaf_policy: LeafPolicy,
 ) -> String {
     let workload_name = match workload {
         KernelWorkloadSpec::Search => "SEARCH",
         KernelWorkloadSpec::Pilot => "PILOT",
     };
+    let policy = leaf_policy_const_part(leaf_policy);
     format!(
-        "{}_{workload_name}_VARS{target_vars}",
+        "{}_{workload_name}_{policy}_VARS{target_vars}",
         basis_const_prefix(basis)
     )
 }
 
-fn basis_kernel_specializations()
--> impl Iterator<Item = (KernelWorkloadSpec, KernelBasis, usize, String, String)> {
+fn basis_kernel_specializations() -> impl Iterator<
+    Item = (
+        KernelWorkloadSpec,
+        KernelBasis,
+        usize,
+        LeafPolicy,
+        String,
+        String,
+    ),
+> {
     KernelBasis::ALL.iter().copied().flat_map(|basis| {
         basis
             .search_kernel_target_vars()
@@ -282,23 +325,35 @@ fn basis_kernel_specializations()
                     .iter()
                     .map(move |&target_vars| (KernelWorkloadSpec::Pilot, basis, target_vars)),
             )
-            .map(|(workload, basis, target_vars)| {
+            .flat_map(|(workload, basis, target_vars)| {
+                AOT_LEAF_POLICIES
+                    .iter()
+                    .copied()
+                    .map(move |leaf_policy| (workload, basis, target_vars, leaf_policy))
+            })
+            .map(|(workload, basis, target_vars, leaf_policy)| {
                 (
                     workload,
                     basis,
                     target_vars,
-                    kernel_const_ident(basis, workload, target_vars),
-                    kernel_entry_name(basis, workload, target_vars),
+                    leaf_policy,
+                    kernel_const_ident(basis, workload, target_vars, leaf_policy),
+                    kernel_entry_name(basis, workload, target_vars, leaf_policy),
                 )
             })
     })
 }
 
-fn generated_entrypoint_src_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+fn generated_entrypoint_src_name(
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+    leaf_policy: LeafPolicy,
+) -> String {
     format!(
-        "generated_kernel_{}_{}.cu",
+        "generated_kernel_{}_{}_{}.cu",
         basis_code_ident(basis),
-        workload_name(workload)
+        workload_name(workload),
+        leaf_policy_code_ident(leaf_policy),
     )
 }
 
@@ -313,16 +368,30 @@ fn generated_frontier_fp64_src_name(basis: KernelBasis) -> String {
     )
 }
 
-fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+fn kernel_image_stem(
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+    leaf_policy: LeafPolicy,
+) -> String {
     format!(
-        "kernel_{}_{}",
+        "kernel_{}_{}_{}",
         basis_code_ident(basis),
-        workload_name(workload)
+        workload_name(workload),
+        leaf_policy_code_ident(leaf_policy),
     )
 }
 
-fn kernel_module_name(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
-    format!("{}-{}", basis.as_str(), workload_name(workload))
+fn kernel_module_name(
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+    leaf_policy: LeafPolicy,
+) -> String {
+    format!(
+        "{}-{}-{}",
+        basis.as_str(),
+        workload_name(workload),
+        leaf_policy_code_ident(leaf_policy),
+    )
 }
 
 fn frontier_entry_name(basis: KernelBasis) -> Option<String> {
@@ -443,18 +512,25 @@ fn rewrite_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
         .flat_map(|basis| {
             [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot]
                 .into_iter()
-                .map(move |workload| {
-                    let stem = kernel_image_stem(basis, workload);
+                .flat_map(move |workload| {
+                    AOT_LEAF_POLICIES
+                        .iter()
+                        .copied()
+                        .map(move |leaf_policy| (workload, leaf_policy))
+                })
+                .map(move |(workload, leaf_policy)| {
+                    let stem = kernel_image_stem(basis, workload, leaf_policy);
+                    let module_ident = module_ident_for(basis, workload, leaf_policy);
                     KernelBuildSpec {
-                        module_ident: module_ident_for(basis, workload),
-                        module_name: kernel_module_name(basis, workload),
+                        module_ident: module_ident.clone(),
+                        module_name: kernel_module_name(basis, workload, leaf_policy),
                         src: std::path::Path::new(out_dir)
-                            .join(generated_entrypoint_src_name(basis, workload))
+                            .join(generated_entrypoint_src_name(basis, workload, leaf_policy))
                             .display()
                             .to_string(),
                         ptx_name: format!("{stem}.ptx"),
                         cubin_name: format!("{stem}.cubin"),
-                        env_suffix: module_ident_for(basis, workload),
+                        env_suffix: module_ident,
                     }
                 })
         })
@@ -1946,10 +2022,18 @@ fn write_generated_backend_supported_shapes(out_dir: &str, basis: KernelBasis) {
 }
 
 fn kernel_specializations()
--> impl Iterator<Item = (KernelWorkloadSpec, &'static str, usize, String)> {
-    basis_kernel_specializations().map(|(workload, basis, target_vars, kernel_const, _)| {
-        (workload, basis.as_str(), target_vars, kernel_const)
-    })
+-> impl Iterator<Item = (KernelWorkloadSpec, &'static str, usize, LeafPolicy, String)> {
+    basis_kernel_specializations().map(
+        |(workload, basis, target_vars, leaf_policy, kernel_const, _)| {
+            (
+                workload,
+                basis.as_str(),
+                target_vars,
+                leaf_policy,
+                kernel_const,
+            )
+        },
+    )
 }
 
 fn check_search_basis_targets(path: &str, basis_ty: &str) {
@@ -2079,16 +2163,19 @@ fn write_generated_kernel_config(
         .collect::<Vec<_>>()
         .join(", ");
     let kernel_specializations = kernel_specializations()
-        .map(|(workload, base_name, target_vars, kernel_const)| {
-            format!(
-                "KernelSpecialization {{ workload: KernelWorkload::{}, base_name: {:?}, \
-                 target_vars: {}, kernel_name: crate::kernels::{} }}",
-                workload.variant(),
-                base_name,
-                target_vars,
-                kernel_const
-            )
-        })
+        .map(
+            |(workload, base_name, target_vars, leaf_policy, kernel_const)| {
+                format!(
+                    "KernelSpecialization {{ workload: KernelWorkload::{}, base_name: {:?}, \
+                 target_vars: {}, leaf_policy: {}, kernel_name: crate::kernels::{} }}",
+                    workload.variant(),
+                    base_name,
+                    target_vars,
+                    leaf_policy_rust_expr(leaf_policy),
+                    kernel_const
+                )
+            },
+        )
         .collect::<Vec<_>>()
         .join(", ");
     let contents = format!(
@@ -2109,6 +2196,7 @@ fn write_generated_kernel_config(
              pub(crate) workload: KernelWorkload,\n\
              pub(crate) base_name: &'static str,\n\
              pub(crate) target_vars: usize,\n\
+             pub(crate) leaf_policy: expr_dag::LeafPolicy,\n\
              pub(crate) kernel_name: &'static str,\n\
          }}\n\
          pub(crate) const KERNEL_SPECIALIZATIONS: &[KernelSpecialization] = &[{kernel_specializations}];\n"
@@ -2123,7 +2211,7 @@ fn write_generated_kernel_names(out_dir: &str) {
         "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit."
             .to_string(),
     ];
-    for (_, _, _, const_ident, entry_name) in basis_kernel_specializations() {
+    for (_, _, _, _, const_ident, entry_name) in basis_kernel_specializations() {
         lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
     }
     for &basis in KernelBasis::ALL {
@@ -2176,7 +2264,9 @@ using StandardTargets = std::tuple<\n{target_types}>;\n"
 fn write_generated_kernel_entrypoint_sources(out_dir: &str) {
     for &basis in KernelBasis::ALL {
         for workload in [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot] {
-            write_generated_kernel_entrypoint_source(out_dir, basis, workload);
+            for &leaf_policy in AOT_LEAF_POLICIES {
+                write_generated_kernel_entrypoint_source(out_dir, basis, workload, leaf_policy);
+            }
         }
         write_generated_frontier_entrypoint_source(out_dir, basis);
         write_generated_frontier_fp64_entrypoint_source(out_dir, basis);
@@ -2187,10 +2277,12 @@ fn write_generated_kernel_entrypoint_source(
     out_dir: &str,
     basis: KernelBasis,
     workload: KernelWorkloadSpec,
+    leaf_policy: LeafPolicy,
 ) {
     let ns = basis_code_ident(basis);
     let basis_ty = basis_search_ty(basis);
-    let source_name = generated_entrypoint_src_name(basis, workload);
+    let source_name = generated_entrypoint_src_name(basis, workload, leaf_policy);
+    let policy = leaf_policy_cuda_expr(leaf_policy);
     let body = match workload {
         KernelWorkloadSpec::Search => basis
             .search_kernel_target_vars()
@@ -2198,10 +2290,11 @@ fn write_generated_kernel_entrypoint_source(
             .map(|&target_vars| {
                 format!(
                     "GPU_SEARCH_DEFINE_SEARCH_KERNEL(\n\
-                     \x20\x20\x20\x20{}, {}, {})",
-                    kernel_entry_name(basis, workload, target_vars),
+                     \x20\x20\x20\x20{}, {}, {}, {})",
+                    kernel_entry_name(basis, workload, target_vars, leaf_policy),
                     basis_ty,
-                    target_vars
+                    target_vars,
+                    policy,
                 )
             })
             .collect::<Vec<_>>()
@@ -2212,10 +2305,11 @@ fn write_generated_kernel_entrypoint_source(
             .map(|&target_vars| {
                 format!(
                     "GPU_SEARCH_DEFINE_PILOT_KERNEL(\n\
-                     \x20\x20\x20\x20{}, {}, {})",
-                    kernel_entry_name(basis, workload, target_vars),
+                     \x20\x20\x20\x20{}, {}, {}, {})",
+                    kernel_entry_name(basis, workload, target_vars, leaf_policy),
                     basis_ty,
-                    target_vars
+                    target_vars,
+                    policy,
                 )
             })
             .collect::<Vec<_>>()
@@ -2488,24 +2582,25 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         .iter()
         .copied()
         .flat_map(|basis| {
-            [
-                (
-                    KernelWorkloadSpec::Search,
-                    basis,
-                    module_ident_for(basis, KernelWorkloadSpec::Search),
-                ),
-                (
-                    KernelWorkloadSpec::Pilot,
-                    basis,
-                    module_ident_for(basis, KernelWorkloadSpec::Pilot),
-                ),
-            ]
+            [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot]
+                .into_iter()
+                .flat_map(move |workload| {
+                    AOT_LEAF_POLICIES.iter().copied().map(move |leaf_policy| {
+                        (
+                            workload,
+                            basis,
+                            leaf_policy,
+                            module_ident_for(basis, workload, leaf_policy),
+                        )
+                    })
+                })
         })
-        .map(|(workload, basis, module_ident)| {
+        .map(|(workload, basis, leaf_policy, module_ident)| {
             format!(
-                "        (crate::launch_common::KernelWorkload::{}, {:?}) => Some(&{}),",
+                "        (crate::launch_common::KernelWorkload::{}, {:?}, {}) => Some(&{}),",
                 workload.variant(),
                 basis.as_str(),
+                leaf_policy_rust_expr(leaf_policy),
                 module_ident.as_str()
             )
         })
@@ -2546,8 +2641,9 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
          pub(crate) fn rewrite_module_for_base(\n\
              workload: crate::launch_common::KernelWorkload,\n\
              base_name: &str,\n\
+             leaf_policy: expr_dag::LeafPolicy,\n\
          ) -> Option<&'static KernelModuleSpec> {{\n\
-             match (workload, base_name) {{\n\
+             match (workload, base_name, leaf_policy) {{\n\
 {rewrite_routes}\n\
                  _ => None,\n\
              }}\n\
@@ -2574,11 +2670,16 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
-fn module_ident_for(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
+fn module_ident_for(
+    basis: KernelBasis,
+    workload: KernelWorkloadSpec,
+    leaf_policy: LeafPolicy,
+) -> String {
     format!(
-        "{}_{}",
+        "{}_{}_{}",
         basis_const_prefix(basis),
-        workload_name(workload).to_ascii_uppercase()
+        workload_name(workload).to_ascii_uppercase(),
+        leaf_policy_const_part(leaf_policy),
     )
 }
 

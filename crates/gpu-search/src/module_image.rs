@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn generated_rewrite_manifest_bases_have_module_images() {
         for spec in KERNEL_SPECIALIZATIONS {
-            let module = rewrite_module_for_base(spec.workload, spec.base_name)
+            let module = rewrite_module_for_base(spec.workload, spec.base_name, spec.leaf_policy)
                 .unwrap_or_else(|| panic!("missing module for {spec:?}"));
             match spec.workload {
                 KernelWorkload::Search => assert!(

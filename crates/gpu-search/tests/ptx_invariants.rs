@@ -14,29 +14,53 @@ use std::process::Command;
 /// Using env! (vs. re-deriving OUT_DIR) picks up THIS build's
 /// feature set — a rule-tracing-enabled sibling build in a different
 /// target hash can't leak in.
-fn eml_search_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_EML_SEARCH_PTX").to_string()
+fn eml_search_minimal_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_SEARCH_MINIMAL_PTX").to_string()
 }
-fn eml_search_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_EML_SEARCH_CUBIN").to_string()
+fn eml_search_minimal_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_SEARCH_MINIMAL_CUBIN").to_string()
 }
-fn tt_search_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_TT_SEARCH_PTX").to_string()
+fn eml_search_full_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_SEARCH_FULL_PTX").to_string()
 }
-fn tt_search_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN").to_string()
+fn eml_search_full_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_SEARCH_FULL_CUBIN").to_string()
 }
-fn eml_pilot_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_EML_PILOT_PTX").to_string()
+fn tt_search_minimal_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_SEARCH_MINIMAL_PTX").to_string()
 }
-fn eml_pilot_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_EML_PILOT_CUBIN").to_string()
+fn tt_search_minimal_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_SEARCH_MINIMAL_CUBIN").to_string()
 }
-fn tt_pilot_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_TT_PILOT_PTX").to_string()
+fn tt_search_full_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_SEARCH_FULL_PTX").to_string()
 }
-fn tt_pilot_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_TT_PILOT_CUBIN").to_string()
+fn tt_search_full_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_SEARCH_FULL_CUBIN").to_string()
+}
+fn eml_pilot_minimal_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_PILOT_MINIMAL_PTX").to_string()
+}
+fn eml_pilot_minimal_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_PILOT_MINIMAL_CUBIN").to_string()
+}
+fn eml_pilot_full_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_PILOT_FULL_PTX").to_string()
+}
+fn eml_pilot_full_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_PILOT_FULL_CUBIN").to_string()
+}
+fn tt_pilot_minimal_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_PILOT_MINIMAL_PTX").to_string()
+}
+fn tt_pilot_minimal_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_PILOT_MINIMAL_CUBIN").to_string()
+}
+fn tt_pilot_full_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_PILOT_FULL_PTX").to_string()
+}
+fn tt_pilot_full_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_PILOT_FULL_CUBIN").to_string()
 }
 fn eml_frontier_ptx_path() -> String {
     env!("GPU_SEARCH_KERNEL_EML_FRONTIER_PTX").to_string()
@@ -82,30 +106,60 @@ fn ptx_text_at(path: &str) -> String {
 fn generated_kernel_ptx_path(
     workload: gpu_search::kernel_manifest::AotKernelWorkload,
     base_name: &str,
+    leaf_policy: expr_dag::LeafPolicy,
 ) -> String {
+    use expr_dag::LeafPolicy;
     use gpu_search::kernel_manifest::AotKernelWorkload;
 
-    match (workload, base_name) {
-        (AotKernelWorkload::Search, "eml") => eml_search_ptx_path(),
-        (AotKernelWorkload::Search, "tt") => tt_search_ptx_path(),
-        (AotKernelWorkload::Pilot, "eml") => eml_pilot_ptx_path(),
-        (AotKernelWorkload::Pilot, "tt") => tt_pilot_ptx_path(),
-        _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
+    match (workload, base_name, leaf_policy) {
+        (AotKernelWorkload::Search, "eml", LeafPolicy::Minimal) => eml_search_minimal_ptx_path(),
+        (AotKernelWorkload::Search, "eml", LeafPolicy::FullExtendedReal) => {
+            eml_search_full_ptx_path()
+        }
+        (AotKernelWorkload::Search, "tt", LeafPolicy::Minimal) => tt_search_minimal_ptx_path(),
+        (AotKernelWorkload::Search, "tt", LeafPolicy::FullExtendedReal) => {
+            tt_search_full_ptx_path()
+        }
+        (AotKernelWorkload::Pilot, "eml", LeafPolicy::Minimal) => eml_pilot_minimal_ptx_path(),
+        (AotKernelWorkload::Pilot, "eml", LeafPolicy::FullExtendedReal) => {
+            eml_pilot_full_ptx_path()
+        }
+        (AotKernelWorkload::Pilot, "tt", LeafPolicy::Minimal) => tt_pilot_minimal_ptx_path(),
+        (AotKernelWorkload::Pilot, "tt", LeafPolicy::FullExtendedReal) => tt_pilot_full_ptx_path(),
+        _ => panic!(
+            "unexpected generated kernel specialization {workload:?}/{base_name}/{leaf_policy:?}"
+        ),
     }
 }
 
 fn generated_kernel_cubin_path(
     workload: gpu_search::kernel_manifest::AotKernelWorkload,
     base_name: &str,
+    leaf_policy: expr_dag::LeafPolicy,
 ) -> String {
+    use expr_dag::LeafPolicy;
     use gpu_search::kernel_manifest::AotKernelWorkload;
 
-    match (workload, base_name) {
-        (AotKernelWorkload::Search, "eml") => eml_search_cubin_path(),
-        (AotKernelWorkload::Search, "tt") => tt_search_cubin_path(),
-        (AotKernelWorkload::Pilot, "eml") => eml_pilot_cubin_path(),
-        (AotKernelWorkload::Pilot, "tt") => tt_pilot_cubin_path(),
-        _ => panic!("unexpected generated kernel specialization {workload:?}/{base_name}"),
+    match (workload, base_name, leaf_policy) {
+        (AotKernelWorkload::Search, "eml", LeafPolicy::Minimal) => eml_search_minimal_cubin_path(),
+        (AotKernelWorkload::Search, "eml", LeafPolicy::FullExtendedReal) => {
+            eml_search_full_cubin_path()
+        }
+        (AotKernelWorkload::Search, "tt", LeafPolicy::Minimal) => tt_search_minimal_cubin_path(),
+        (AotKernelWorkload::Search, "tt", LeafPolicy::FullExtendedReal) => {
+            tt_search_full_cubin_path()
+        }
+        (AotKernelWorkload::Pilot, "eml", LeafPolicy::Minimal) => eml_pilot_minimal_cubin_path(),
+        (AotKernelWorkload::Pilot, "eml", LeafPolicy::FullExtendedReal) => {
+            eml_pilot_full_cubin_path()
+        }
+        (AotKernelWorkload::Pilot, "tt", LeafPolicy::Minimal) => tt_pilot_minimal_cubin_path(),
+        (AotKernelWorkload::Pilot, "tt", LeafPolicy::FullExtendedReal) => {
+            tt_pilot_full_cubin_path()
+        }
+        _ => panic!(
+            "unexpected generated kernel specialization {workload:?}/{base_name}/{leaf_policy:?}"
+        ),
     }
 }
 
@@ -128,7 +182,7 @@ fn cubin_symbols_at(path: &str) -> String {
 /// sibling paths so that a build.rs rename surfaces here and not in
 /// a cryptic file-not-found.
 fn ptx_text() -> String {
-    ptx_text_at(&eml_search_ptx_path())
+    ptx_text_at(&eml_search_minimal_ptx_path())
 }
 
 /// The default (no `rule-tracing` feature) build must NOT contain any
@@ -154,12 +208,16 @@ fn default_build_has_no_vprintf() {
 #[test]
 fn kernel_ptx_body_line_count_within_budget() {
     for (name, path, max_body_lines) in [
-        ("eml-search", eml_search_ptx_path(), 650_000),
+        ("eml-search-minimal", eml_search_minimal_ptx_path(), 650_000),
+        ("eml-search-full", eml_search_full_ptx_path(), 650_000),
         // TT TUs include the larger ternary basis and target-var leaf maps,
         // so keep TT-specific body budgets instead of weakening EML/scatter.
-        ("tt-search", tt_search_ptx_path(), 690_000),
-        ("eml-pilot", eml_pilot_ptx_path(), 650_000),
-        ("tt-pilot", tt_pilot_ptx_path(), 690_000),
+        ("tt-search-minimal", tt_search_minimal_ptx_path(), 690_000),
+        ("tt-search-full", tt_search_full_ptx_path(), 690_000),
+        ("eml-pilot-minimal", eml_pilot_minimal_ptx_path(), 650_000),
+        ("eml-pilot-full", eml_pilot_full_ptx_path(), 650_000),
+        ("tt-pilot-minimal", tt_pilot_minimal_ptx_path(), 690_000),
+        ("tt-pilot-full", tt_pilot_full_ptx_path(), 690_000),
         ("eml-frontier", eml_frontier_ptx_path(), 650_000),
         ("tt-frontier", tt_frontier_ptx_path(), 690_000),
         ("scatter", scatter_ptx_path(), 650_000),
@@ -195,13 +253,14 @@ fn both_batched_kernels_present() {
         "generated manifest should contain search kernels"
     );
     for spec in search_specs {
-        let path = generated_kernel_ptx_path(spec.workload, spec.base_name);
+        let path = generated_kernel_ptx_path(spec.workload, spec.base_name, spec.leaf_policy);
         let ptx = ptx_text_at(&path);
         assert!(
             ptx.contains(spec.kernel_name),
-            "generated search kernel {:?}/{} vars{} ({}) missing from PTX",
+            "generated search kernel {:?}/{} {:?} vars{} ({}) missing from PTX",
             spec.workload,
             spec.base_name,
+            spec.leaf_policy,
             spec.target_vars,
             spec.kernel_name
         );
@@ -216,9 +275,12 @@ fn both_batched_kernels_present() {
 #[test]
 fn non_search_ptx_have_no_vprintf() {
     for (name, path) in [
-        ("tt-search", tt_search_ptx_path()),
-        ("eml-pilot", eml_pilot_ptx_path()),
-        ("tt-pilot", tt_pilot_ptx_path()),
+        ("tt-search-minimal", tt_search_minimal_ptx_path()),
+        ("tt-search-full", tt_search_full_ptx_path()),
+        ("eml-pilot-minimal", eml_pilot_minimal_ptx_path()),
+        ("eml-pilot-full", eml_pilot_full_ptx_path()),
+        ("tt-pilot-minimal", tt_pilot_minimal_ptx_path()),
+        ("tt-pilot-full", tt_pilot_full_ptx_path()),
         ("eml-frontier", eml_frontier_ptx_path()),
         ("tt-frontier", tt_frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
@@ -234,17 +296,19 @@ fn non_search_ptx_have_no_vprintf() {
     }
 }
 
-/// Full leaf policies are supported by the basis templates, but the
-/// production kernels instantiate only the minimal policy. The leaf
-/// alphabet must stay inline/switch-based rather than leaking unused
+/// Leaf alphabets must stay inline/switch-based rather than leaking
 /// policy arrays into every PTX image.
 #[test]
-fn production_ptx_has_no_extended_leaf_globals() {
+fn production_ptx_has_no_leaf_policy_globals() {
     for (name, path) in [
-        ("eml-search", eml_search_ptx_path()),
-        ("tt-search", tt_search_ptx_path()),
-        ("eml-pilot", eml_pilot_ptx_path()),
-        ("tt-pilot", tt_pilot_ptx_path()),
+        ("eml-search-minimal", eml_search_minimal_ptx_path()),
+        ("eml-search-full", eml_search_full_ptx_path()),
+        ("tt-search-minimal", tt_search_minimal_ptx_path()),
+        ("tt-search-full", tt_search_full_ptx_path()),
+        ("eml-pilot-minimal", eml_pilot_minimal_ptx_path()),
+        ("eml-pilot-full", eml_pilot_full_ptx_path()),
+        ("tt-pilot-minimal", tt_pilot_minimal_ptx_path()),
+        ("tt-pilot-full", tt_pilot_full_ptx_path()),
         ("eml-frontier", eml_frontier_ptx_path()),
         ("tt-frontier", tt_frontier_ptx_path()),
         ("scatter", scatter_ptx_path()),
@@ -264,13 +328,14 @@ fn per_kernel_entry_points_present() {
     use gpu_search::kernels;
 
     for spec in kernel_manifest::all_kernel_specializations() {
-        let path = generated_kernel_ptx_path(spec.workload, spec.base_name);
+        let path = generated_kernel_ptx_path(spec.workload, spec.base_name, spec.leaf_policy);
         let ptx = ptx_text_at(&path);
         assert!(
             ptx.contains(spec.kernel_name),
-            "generated {:?}/{} vars{} kernel ({}) missing from PTX",
+            "generated {:?}/{} {:?} vars{} kernel ({}) missing from PTX",
             spec.workload,
             spec.base_name,
+            spec.leaf_policy,
             spec.target_vars,
             spec.kernel_name
         );
@@ -295,13 +360,14 @@ fn per_kernel_entry_points_present_in_cubins() {
     use gpu_search::kernels;
 
     for spec in kernel_manifest::all_kernel_specializations() {
-        let path = generated_kernel_cubin_path(spec.workload, spec.base_name);
+        let path = generated_kernel_cubin_path(spec.workload, spec.base_name, spec.leaf_policy);
         let symbols = cubin_symbols_at(&path);
         assert!(
             symbols.contains(spec.kernel_name),
-            "generated {:?}/{} vars{} kernel ({}) missing from CUBIN symbols",
+            "generated {:?}/{} {:?} vars{} kernel ({}) missing from CUBIN symbols",
             spec.workload,
             spec.base_name,
+            spec.leaf_policy,
             spec.target_vars,
             spec.kernel_name
         );

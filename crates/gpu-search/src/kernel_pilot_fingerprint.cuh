@@ -273,7 +273,7 @@ __device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
 // must stay in sync with the Rust launcher in launch_pilot.rs — in
 // particular, MAX_LEAVES leaves per bytecode and MAX_LEAVES
 // per-thread stack.
-template <class Basis, uint32_t TARGET_VARS>
+template <class Basis, uint32_t TARGET_VARS, LeafPolicy POLICY>
 __device__ void pilot_fingerprint_kernel_impl(
     const uint8_t* __restrict__ all_bytecodes,
     uint32_t       num_instrs,
@@ -288,7 +288,7 @@ __device__ void pilot_fingerprint_kernel_impl(
     using Runtime = typename Basis::runtime;
     using State = typename Runtime::state_type;
     using Expr  = typename Runtime::expr_type;
-    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<TARGET_VARS>();
+    constexpr uint32_t NUM_TYPES = Basis::template num_leaf_types<TARGET_VARS, POLICY>();
 
     uint64_t global_id = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
 
@@ -319,7 +319,8 @@ __device__ void pilot_fingerprint_kernel_impl(
 
     Expr type_nodes[NUM_TYPES];
     for (uint32_t t = 0; t < NUM_TYPES; t++)
-        type_nodes[t] = Basis::leaf_expr(&state, Basis::template leaf_at<TARGET_VARS>(t));
+        type_nodes[t] =
+            Basis::template leaf_expr<POLICY>(&state, Basis::template leaf_at<TARGET_VARS, POLICY>(t));
 
     Expr stack[MAX_LEAVES];
     int sp = 0;

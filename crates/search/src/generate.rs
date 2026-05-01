@@ -499,13 +499,6 @@ pub fn cmd_search(
     use_gpu: bool,
     leaf_policy: LeafPolicy,
 ) {
-    if use_gpu && leaf_policy != LeafPolicy::Minimal {
-        eprintln!(
-            "GPU search currently ships only the minimal leaf alphabet. \
-             Re-run without --gpu or use --leaf-policy minimal."
-        );
-        std::process::exit(1);
-    }
     let max_internal = max_k.saturating_sub(1) as usize / base.arity();
     let shape_counts = fuss_catalan_table(base.arity(), max_internal);
     #[cfg(feature = "gpu")]
@@ -540,6 +533,7 @@ pub fn cmd_search(
                     gpu_shape_counts
                         .as_ref()
                         .expect("gpu shape counts initialized"),
+                    leaf_policy,
                 )
                 .unwrap_or_else(|e| {
                     eprintln!("GPU search failed: {e}");
@@ -695,13 +689,6 @@ pub fn cmd_generate(
     use_gpu: bool,
     leaf_policy: LeafPolicy,
 ) {
-    if use_gpu && leaf_policy != LeafPolicy::Minimal {
-        eprintln!(
-            "GPU generation search currently ships only the minimal leaf alphabet. \
-             Re-run without --gpu or use --leaf-policy minimal."
-        );
-        std::process::exit(1);
-    }
     let (preamble, reduction_mode) = build_reduction_preamble(base).unwrap_or_else(|e| {
         eprintln!("reduction preamble: {e}");
         std::process::exit(1);
@@ -770,7 +757,13 @@ pub fn cmd_generate(
         };
 
         #[cfg(feature = "gpu")]
-        if use_gpu && !gpu_search::gpu_search_rewrite_supports_target_for_base(base.name(), name) {
+        if use_gpu
+            && !gpu_search::gpu_search_rewrite_supports_target_for_base(
+                base.name(),
+                name,
+                leaf_policy,
+            )
+        {
             eprintln!(
                 "  {name}: GPU rewrite kernel does not support target_vars={} for base '{}'; \
                  supported target names are {}; skipping",
@@ -796,6 +789,7 @@ pub fn cmd_generate(
                         gpu_shape_counts
                             .as_ref()
                             .expect("gpu shape counts initialized"),
+                        leaf_policy,
                     )
                     .unwrap_or_else(|e| {
                         eprintln!("GPU search failed: {e}");

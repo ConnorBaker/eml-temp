@@ -113,7 +113,10 @@ fn print_basis_benchmark_commands(bases: &[KernelBasis]) {
     println!("# Build exact-arch AOT CUDA images and the benchmark CLI");
     println!("nix develop .#cuda --command cargo build --release -p tree-search --features gpu");
     println!();
-    println!("# Then run wall-clock + NCU profiles. Add --baseline <old.ncu-rep> to compare.");
+    println!(
+        "# Then run wall-clock + NCU profiles. Search/pilot accept --leaf-policy minimal|full."
+    );
+    println!("# Add --baseline <old.ncu-rep> to compare.");
     for &basis in bases {
         let k = recommended_profile_k(basis);
         println!();
@@ -213,8 +216,7 @@ enum Commands {
         #[arg(long)]
         gpu: bool,
         /// Leaf alphabet: minimal (`One, Vars..., NegInf`) or full
-        /// (`NegInf, Zero, One, PosInf, Vars...`). GPU search currently
-        /// supports only `minimal`.
+        /// (`NegInf, Zero, One, PosInf, Vars...`).
         #[arg(long, default_value = "minimal")]
         leaf_policy: String,
         /// Print per-rule firing counts from device stderr. Requires
@@ -246,6 +248,11 @@ enum Commands {
         /// Pilot defaults to 2; pass 1 or 3 to profile those AOT kernels.
         #[arg(long)]
         target_vars: Option<usize>,
+        /// Leaf alphabet for search and pilot kernels: minimal
+        /// (`One, Vars..., NegInf`) or full
+        /// (`NegInf, Zero, One, PosInf, Vars...`).
+        #[arg(long, default_value = "minimal")]
+        leaf_policy: String,
         /// Maximum K value. For pilot, this is the single K to profile.
         #[arg(long, default_value = "17")]
         max_k: u32,
@@ -365,6 +372,10 @@ enum Commands {
         /// Defaults to the selected base's largest generated pilot specialization.
         #[arg(long)]
         target_vars: Option<usize>,
+        /// Leaf alphabet: minimal (`One, Vars..., NegInf`) or full
+        /// (`NegInf, Zero, One, PosInf, Vars...`).
+        #[arg(long, default_value = "minimal")]
+        leaf_policy: String,
     },
     /// Generate reductions.csv and bench_c files for a base.
     Generate {
@@ -387,8 +398,7 @@ enum Commands {
         #[arg(long)]
         gpu: bool,
         /// Leaf alphabet: minimal (`One, Vars..., NegInf`) or full
-        /// (`NegInf, Zero, One, PosInf, Vars...`). GPU search currently
-        /// supports only `minimal`.
+        /// (`NegInf, Zero, One, PosInf, Vars...`).
         #[arg(long, default_value = "minimal")]
         leaf_policy: String,
     },
@@ -439,6 +449,7 @@ fn main() {
             base,
             target,
             target_vars,
+            leaf_policy,
             max_k,
             runs,
             no_profile,
@@ -452,6 +463,7 @@ fn main() {
                     base,
                     target,
                     target_vars,
+                    leaf_policy,
                     max_k,
                     runs,
                     no_profile,
@@ -482,6 +494,7 @@ fn main() {
                     kernel: kernel_kind,
                     target: &target,
                     target_vars,
+                    leaf_policy: parse_leaf_policy(&leaf_policy),
                     max_k,
                     runs,
                     profile: !no_profile,
@@ -980,15 +993,17 @@ fn main() {
             base,
             k_list,
             target_vars,
+            leaf_policy,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (base, k_list, target_vars);
+                let _ = (base, k_list, target_vars, leaf_policy);
                 eprintln!("pilot requires --features gpu");
                 std::process::exit(1);
             }
             #[cfg(feature = "gpu")]
             {
+                let leaf_policy = parse_leaf_policy(&leaf_policy);
                 // Collect parse failures and abort — silently skipping
                 // invalid tokens risks running a completely different
                 // set of Ks than the user thought they were specifying.
@@ -1059,6 +1074,7 @@ fn main() {
                         base_obj.as_ref(),
                         target_vars,
                         &shape_counts,
+                        leaf_policy,
                     ) {
                         Ok(r) => {
                             let ms = start.elapsed().as_millis();

@@ -15,6 +15,7 @@ pub(crate) use kernel_config::{
 };
 
 use crate::module_image::{KernelModuleSpec, rewrite_module_for_base};
+use expr_dag::LeafPolicy;
 use expr_dag::kernel_syntax::KernelBasis;
 
 pub(crate) struct KernelLaunchSpec {
@@ -42,19 +43,28 @@ pub(crate) fn kernel_specialization(
     workload: KernelWorkload,
     base_name: &str,
     target_vars: usize,
+    leaf_policy: LeafPolicy,
 ) -> Option<&'static KernelSpecialization> {
     KERNEL_SPECIALIZATIONS.iter().find(|spec| {
-        spec.workload == workload && spec.base_name == base_name && spec.target_vars == target_vars
+        spec.workload == workload
+            && spec.base_name == base_name
+            && spec.target_vars == target_vars
+            && spec.leaf_policy == leaf_policy
     })
 }
 
 pub(crate) fn supported_kernel_target_vars(
     workload: KernelWorkload,
     base_name: &str,
+    leaf_policy: LeafPolicy,
 ) -> Vec<usize> {
     KERNEL_SPECIALIZATIONS
         .iter()
-        .filter(|spec| spec.workload == workload && spec.base_name == base_name)
+        .filter(|spec| {
+            spec.workload == workload
+                && spec.base_name == base_name
+                && spec.leaf_policy == leaf_policy
+        })
         .map(|spec| spec.target_vars)
         .collect()
 }
@@ -64,31 +74,37 @@ pub(crate) fn kernel_for(
     mode: &str,
     base_name: &str,
     target_vars: usize,
+    leaf_policy: LeafPolicy,
 ) -> Result<KernelLaunchSpec, String> {
-    if let Some(spec) = kernel_specialization(workload, base_name, target_vars) {
-        let module_spec = rewrite_module_for_base(workload, base_name).ok_or_else(|| {
-            format!("{mode} manifest names base '{base_name}', but no module image is mapped")
-        })?;
+    if let Some(spec) = kernel_specialization(workload, base_name, target_vars, leaf_policy) {
+        let module_spec =
+            rewrite_module_for_base(workload, base_name, leaf_policy).ok_or_else(|| {
+                format!("{mode} manifest names base '{base_name}', but no module image is mapped")
+            })?;
         return Ok(KernelLaunchSpec {
             module_spec,
             kernel_name: spec.kernel_name,
         });
     }
 
-    let supported_for_base: Vec<_> = supported_kernel_target_vars(workload, base_name)
+    let supported_for_base: Vec<_> = supported_kernel_target_vars(workload, base_name, leaf_policy)
         .into_iter()
         .map(|vars| vars.to_string())
         .collect();
     if supported_for_base.is_empty() {
         return Err(format!(
-            "{mode} has no kernel image for base '{base_name}'. Supported GPU bases: {}.",
-            KernelBasis::EXPECTED
+            "{mode} has no {:?} leaf-policy kernel image for base '{base_name}'. \
+             Supported GPU bases: {}.",
+            leaf_policy,
+            KernelBasis::EXPECTED,
         ));
     }
 
     Err(format!(
-        "{mode} for base '{base_name}' supports target_vars={}; got {target_vars}",
-        supported_for_base.join(", ")
+        "{mode} for base '{base_name}' with {:?} leaf policy supports target_vars={}; \
+         got {target_vars}",
+        leaf_policy,
+        supported_for_base.join(", "),
     ))
 }
 
@@ -214,21 +230,28 @@ mod tests {
 
     #[test]
     fn generated_kernel_manifest_covers_expected_aot_shapes() {
+        use expr_dag::LeafPolicy;
         use expr_dag::kernel_syntax::KernelBasis;
 
         for &basis in KernelBasis::ALL {
-            assert_eq!(
-                supported_kernel_target_vars(KernelWorkload::Search, basis.as_str()).as_slice(),
-                basis.search_kernel_target_vars(),
-                "{} search target-var manifest drifted",
-                basis.as_str()
-            );
-            assert_eq!(
-                supported_kernel_target_vars(KernelWorkload::Pilot, basis.as_str()).as_slice(),
-                basis.pilot_kernel_target_vars(),
-                "{} pilot target-var manifest drifted",
-                basis.as_str()
-            );
+            for policy in [LeafPolicy::Minimal, LeafPolicy::FullExtendedReal] {
+                assert_eq!(
+                    supported_kernel_target_vars(KernelWorkload::Search, basis.as_str(), policy)
+                        .as_slice(),
+                    basis.search_kernel_target_vars(),
+                    "{} {:?} search target-var manifest drifted",
+                    basis.as_str(),
+                    policy
+                );
+                assert_eq!(
+                    supported_kernel_target_vars(KernelWorkload::Pilot, basis.as_str(), policy)
+                        .as_slice(),
+                    basis.pilot_kernel_target_vars(),
+                    "{} {:?} pilot target-var manifest drifted",
+                    basis.as_str(),
+                    policy
+                );
+            }
         }
     }
 }

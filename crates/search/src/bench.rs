@@ -25,6 +25,14 @@ use std::time::Instant;
 
 use crate::basis::SearchBasis;
 use crate::targets;
+use expr_dag::LeafPolicy;
+
+fn leaf_policy_arg(policy: LeafPolicy) -> &'static str {
+    match policy {
+        LeafPolicy::Minimal => "minimal",
+        LeafPolicy::FullExtendedReal => "full",
+    }
+}
 
 /// Metrics we extract from the ncu details CSV. Section / metric
 /// pairs shared across every kernel — if a kernel's profile omits
@@ -142,6 +150,7 @@ impl KernelKind {
         &self,
         base: BenchBase,
         target_vars: Option<usize>,
+        leaf_policy: LeafPolicy,
     ) -> Result<&'static str, String> {
         if self.requires_target_vars() && target_vars.is_none() {
             return Err(format!(
@@ -155,11 +164,13 @@ impl KernelKind {
                 gpu_search::kernel_manifest::AotKernelWorkload::Search,
                 base.as_str(),
                 target_vars.expect("checked above"),
+                leaf_policy,
             ),
             Self::Pilot => gpu_search::kernel_manifest::kernel_name(
                 gpu_search::kernel_manifest::AotKernelWorkload::Pilot,
                 base.as_str(),
                 target_vars.expect("checked above"),
+                leaf_policy,
             ),
             Self::Frontier => gpu_search::kernel_manifest::frontier_kernel_name(base.as_str()),
             #[cfg(feature = "scheme-a")]
@@ -200,8 +211,9 @@ impl KernelKind {
         target: &str,
         max_k: u32,
         target_vars: Option<usize>,
+        leaf_policy: LeafPolicy,
     ) -> Result<Vec<String>, String> {
-        self.launch_skip(base, max_k, target_vars)?;
+        self.launch_skip(base, max_k, target_vars, leaf_policy)?;
         let base_name = base.as_str();
         Ok(match self {
             Self::Search => vec![
@@ -211,6 +223,8 @@ impl KernelKind {
                 "--base".into(),
                 base_name.into(),
                 "--gpu".into(),
+                "--leaf-policy".into(),
+                leaf_policy_arg(leaf_policy).into(),
             ],
             Self::Pilot => vec![
                 "pilot".into(),
@@ -222,6 +236,8 @@ impl KernelKind {
                 target_vars
                     .ok_or_else(|| "pilot bench requires resolved target_vars".to_string())?
                     .to_string(),
+                "--leaf-policy".into(),
+                leaf_policy_arg(leaf_policy).into(),
             ],
             Self::Frontier => vec![
                 "frontier".into(),
@@ -264,8 +280,9 @@ impl KernelKind {
         base: BenchBase,
         max_k: u32,
         target_vars: Option<usize>,
+        leaf_policy: LeafPolicy,
     ) -> Result<u32, String> {
-        self.ncu_kernel_name(base, target_vars)?;
+        self.ncu_kernel_name(base, target_vars, leaf_policy)?;
         match self {
             Self::Search => {
                 if max_k == 0 {
@@ -878,6 +895,7 @@ pub struct BenchConfig<'a> {
     pub kernel: KernelKind,
     pub target: &'a str,
     pub target_vars: Option<usize>,
+    pub leaf_policy: LeafPolicy,
     pub max_k: u32,
     pub runs: u32,
     pub profile: bool,
@@ -898,7 +916,13 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
         });
     let base_args = cfg
         .kernel
-        .subcommand_args(cfg.base, cfg.target, cfg.max_k, target_vars)
+        .subcommand_args(
+            cfg.base,
+            cfg.target,
+            cfg.max_k,
+            target_vars,
+            cfg.leaf_policy,
+        )
         .unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(2);
@@ -907,8 +931,11 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
     // --- Wall-clock runs ---
     eprintln!(
         "Running {} wall-clock iteration(s) for {base_str} {kernel_str} kernel \
-         (target={}, max_k={})...",
-        cfg.runs, cfg.target, cfg.max_k
+         (target={}, leaf_policy={}, max_k={})...",
+        cfg.runs,
+        cfg.target,
+        leaf_policy_arg(cfg.leaf_policy),
+        cfg.max_k
     );
     let mut wall_times_ms = Vec::with_capacity(cfg.runs as usize);
     let mut last_hits = 0u32;
@@ -970,21 +997,23 @@ pub fn run_bench(cfg: BenchConfig<'_>) -> BenchResult {
                 let report_path = cfg.ncu_report.map(|p| p.to_path_buf()).unwrap_or_else(|| {
                     let dir = std::env::temp_dir();
                     dir.join(format!(
-                        "{base_str}_bench_{kernel_str}_{}_k{}",
-                        cfg.target, cfg.max_k
+                        "{base_str}_bench_{kernel_str}_{}_{}_k{}",
+                        leaf_policy_arg(cfg.leaf_policy),
+                        cfg.target,
+                        cfg.max_k
                     ))
                 });
 
                 let kernel_name = cfg
                     .kernel
-                    .ncu_kernel_name(cfg.base, target_vars)
+                    .ncu_kernel_name(cfg.base, target_vars, cfg.leaf_policy)
                     .unwrap_or_else(|e| {
                         eprintln!("{e}");
                         std::process::exit(2);
                     });
                 let launch_skip = cfg
                     .kernel
-                    .launch_skip(cfg.base, cfg.max_k, target_vars)
+                    .launch_skip(cfg.base, cfg.max_k, target_vars, cfg.leaf_policy)
                     .unwrap_or_else(|e| {
                         eprintln!("{e}");
                         std::process::exit(2);
@@ -1295,7 +1324,11 @@ mod tests {
         assert_eq!(frontier_total_launches(7, 3).unwrap(), 1 + 3);
         assert_eq!(frontier_total_launches(10, 3).unwrap(), 1 + 3 + 6);
         assert_eq!(frontier_total_launches(13, 3).unwrap(), 1 + 3 + 6 + 10);
-        assert!(frontier_total_launches(7, 4).is_err());
+
+        // Generic arity support counts every valid frontier K <= max_k.
+        assert_eq!(frontier_total_launches(5, 4).unwrap(), 1);
+        assert_eq!(frontier_total_launches(7, 4).unwrap(), 1);
+        assert!(frontier_total_launches(7, 1).is_err());
     }
 
     #[test]
@@ -1329,78 +1362,99 @@ mod tests {
         // resolution rename in lockstep (and vice versa).
         assert_eq!(
             KernelKind::Search
-                .ncu_kernel_name(BenchBase::Eml, Some(1))
+                .ncu_kernel_name(BenchBase::Eml, Some(1), LeafPolicy::Minimal)
                 .unwrap(),
-            gpu_search::kernels::EML_SEARCH_VARS1
+            gpu_search::kernels::EML_SEARCH_MINIMAL_VARS1
         );
         assert_eq!(
             KernelKind::Search
-                .ncu_kernel_name(BenchBase::Eml, Some(2))
+                .ncu_kernel_name(BenchBase::Eml, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
-            gpu_search::kernels::EML_SEARCH_VARS2
+            gpu_search::kernels::EML_SEARCH_MINIMAL_VARS2
         );
         assert_eq!(
             KernelKind::Pilot
-                .ncu_kernel_name(BenchBase::Eml, Some(2))
+                .ncu_kernel_name(BenchBase::Eml, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
-            gpu_search::kernels::EML_PILOT_VARS2
+            gpu_search::kernels::EML_PILOT_MINIMAL_VARS2
+        );
+        assert_eq!(
+            KernelKind::Search
+                .ncu_kernel_name(BenchBase::Eml, Some(2), LeafPolicy::FullExtendedReal)
+                .unwrap(),
+            gpu_search::kernels::EML_SEARCH_FULL_VARS2
         );
         assert_eq!(
             KernelKind::Frontier
-                .ncu_kernel_name(BenchBase::Eml, None)
+                .ncu_kernel_name(BenchBase::Eml, None, LeafPolicy::Minimal)
                 .unwrap(),
             gpu_search::kernels::EML_FRONTIER_ARITY2
         );
         assert_eq!(
             KernelKind::Search
-                .ncu_kernel_name(BenchBase::Tt, Some(2))
+                .ncu_kernel_name(BenchBase::Tt, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
-            gpu_search::kernels::TT_SEARCH_VARS2
+            gpu_search::kernels::TT_SEARCH_MINIMAL_VARS2
         );
         assert_eq!(
             KernelKind::Pilot
-                .ncu_kernel_name(BenchBase::Tt, Some(3))
+                .ncu_kernel_name(BenchBase::Tt, Some(3), LeafPolicy::Minimal)
                 .unwrap(),
-            gpu_search::kernels::TT_PILOT_VARS3
+            gpu_search::kernels::TT_PILOT_MINIMAL_VARS3
         );
         assert_eq!(
             KernelKind::Frontier
-                .ncu_kernel_name(BenchBase::Tt, None)
+                .ncu_kernel_name(BenchBase::Tt, None, LeafPolicy::Minimal)
                 .unwrap(),
             gpu_search::kernels::TT_FRONTIER_ARITY3
         );
         assert_eq!(
             KernelKind::Search
-                .launch_skip(BenchBase::Eml, 17, Some(2))
+                .launch_skip(BenchBase::Eml, 17, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
             8
         );
         assert_eq!(
             KernelKind::Search
-                .launch_skip(BenchBase::Tt, 13, Some(2))
+                .launch_skip(BenchBase::Tt, 13, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
             4
         );
         assert_eq!(
             KernelKind::Search
-                .launch_skip(BenchBase::Tt, 14, Some(2))
+                .launch_skip(BenchBase::Tt, 14, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
             4
         );
         assert!(
             KernelKind::Pilot
-                .launch_skip(BenchBase::Tt, 14, Some(2))
+                .launch_skip(BenchBase::Tt, 14, Some(2), LeafPolicy::Minimal)
                 .is_err()
         );
         assert_eq!(
             KernelKind::Search
-                .subcommand_args(BenchBase::Tt, "mul", 13, Some(2))
+                .subcommand_args(BenchBase::Tt, "mul", 13, Some(2), LeafPolicy::Minimal)
                 .unwrap(),
-            vec!["search", "13", "mul", "--base", "tt", "--gpu"]
+            vec![
+                "search",
+                "13",
+                "mul",
+                "--base",
+                "tt",
+                "--gpu",
+                "--leaf-policy",
+                "minimal"
+            ]
         );
         assert_eq!(
             KernelKind::Pilot
-                .subcommand_args(BenchBase::Tt, "mul", 13, Some(3))
+                .subcommand_args(
+                    BenchBase::Tt,
+                    "mul",
+                    13,
+                    Some(3),
+                    LeafPolicy::FullExtendedReal
+                )
                 .unwrap(),
             vec![
                 "pilot",
@@ -1409,18 +1463,20 @@ mod tests {
                 "--k-list",
                 "13",
                 "--target-vars",
-                "3"
+                "3",
+                "--leaf-policy",
+                "full"
             ]
         );
         assert_eq!(
             KernelKind::Frontier
-                .subcommand_args(BenchBase::Tt, "mul", 13, None)
+                .subcommand_args(BenchBase::Tt, "mul", 13, None, LeafPolicy::Minimal)
                 .unwrap(),
             vec!["frontier", "mul", "--max-k", "13", "--base", "tt"]
         );
         assert!(
             KernelKind::Frontier
-                .launch_skip(BenchBase::Tt, 14, None)
+                .launch_skip(BenchBase::Tt, 14, None, LeafPolicy::Minimal)
                 .is_err()
         );
         assert_eq!(
@@ -1447,7 +1503,8 @@ mod tests {
                 gpu_search::kernel_manifest::AotKernelWorkload::Pilot => KernelKind::Pilot,
             };
             assert_eq!(
-                kind.ncu_kernel_name(base, Some(spec.target_vars)).unwrap(),
+                kind.ncu_kernel_name(base, Some(spec.target_vars), spec.leaf_policy)
+                    .unwrap(),
                 spec.kernel_name
             );
         }
@@ -1463,23 +1520,27 @@ mod tests {
         let k = KernelKind::parse("frontier-scheme-a").unwrap();
         assert!(matches!(k, KernelKind::FrontierSchemeA));
         assert_eq!(
-            k.ncu_kernel_name(BenchBase::Eml, None).unwrap(),
+            k.ncu_kernel_name(BenchBase::Eml, None, LeafPolicy::Minimal)
+                .unwrap(),
             gpu_search::kernels::EML_FRONTIER_ARITY2_FP64
         );
         assert_eq!(
-            k.ncu_kernel_name(BenchBase::Tt, None).unwrap(),
+            k.ncu_kernel_name(BenchBase::Tt, None, LeafPolicy::Minimal)
+                .unwrap(),
             gpu_search::kernels::TT_FRONTIER_ARITY3_FP64
         );
         assert_eq!(k.as_str(), "frontier-scheme-a");
         // launch_skip mirrors the 128-bit frontier.
         assert_eq!(
-            k.launch_skip(BenchBase::Eml, 17, None),
-            KernelKind::Frontier.launch_skip(BenchBase::Eml, 17, None),
+            k.launch_skip(BenchBase::Eml, 17, None, LeafPolicy::Minimal),
+            KernelKind::Frontier.launch_skip(BenchBase::Eml, 17, None, LeafPolicy::Minimal),
             "Scheme A frontier must track the default frontier's \
              launch-enumeration so a single --launch-skip derivation \
              hits the final decomposition"
         );
-        let args = k.subcommand_args(BenchBase::Eml, "mul", 17, None).unwrap();
+        let args = k
+            .subcommand_args(BenchBase::Eml, "mul", 17, None, LeafPolicy::Minimal)
+            .unwrap();
         assert_eq!(
             args,
             [

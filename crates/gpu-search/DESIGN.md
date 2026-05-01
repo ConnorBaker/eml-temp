@@ -52,7 +52,7 @@ redesign.
 Baseline performance (mul K=17, sm_89) is ~77-80 ms / 38-40 regs /
 82% occupancy. The 2026-04-30 `tree-search bench mul --max-k 17
 --runs 1` spot-check measured 80.20 ms / 40 regs / 82.06% occupancy
-for `search_kernel_eml_vars2_batched`. Every abstraction change is
+for `search_kernel_eml_minimal_vars2_batched`. Every abstraction change is
 verified with `ncu` and `cargo bench -p tree-search` before/after.
 
 ---
@@ -2423,8 +2423,8 @@ asserts every `static_assert` passes.
 | generated search-basis header | Leaf alphabet, basis `combine`, `Target` dispatch |
 | `kernel_pilot_fingerprint.cuh` | Basis-generic `pool_subtree_hash` + pilot implementation template |
 | `kernel_frontier.cuh` | Frontier implementation template |
-| generated `kernel_<base>_search` TU | search kernel entries (`search_kernel_<base>_vars<N>_batched`) |
-| generated `kernel_<base>_pilot` TU | pilot kernel entries (`pilot_fingerprint_kernel_<base>_vars<N>_batched`) |
+| generated `kernel_<base>_search_<policy>` TU | search kernel entries (`search_kernel_<base>_<policy>_vars<N>_batched`) |
+| generated `kernel_<base>_pilot_<policy>` TU | pilot kernel entries (`pilot_fingerprint_kernel_<base>_<policy>_vars<N>_batched`) |
 | generated `kernel_<base>_frontier` TU | frontier kernel entries (`frontier_join_kernel_<base>_arity<N>`) |
 | generated `kernel_<base>_frontier_fp64` TU | Scheme A frontier entries (`frontier_join_kernel_<base>_arity<N>_fp64`, feature `scheme-a`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
@@ -2445,19 +2445,24 @@ asserts every `static_assert` passes.
 
 ### Build
 
-`build.rs` compiles one search, pilot, and frontier PTX/CUBIN pair per
-registered kernel basis, plus checked-in scatter TUs. Runtime launchers load
-the embedded CUBIN by default to avoid driver PTX JIT; PTX remains
+`build.rs` compiles one search and pilot PTX/CUBIN pair per registered
+kernel basis and leaf policy, plus one frontier pair per basis and the
+checked-in scatter TUs. Runtime launchers load the embedded CUBIN by default
+to avoid driver PTX JIT; PTX remains
 available for invariants and explicit `KERNEL_PTX_*` debug overrides.
 With `--features scheme-a`, the script adds an extra PTX/CUBIN pair for
 the 64-bit frontier variant:
 
 | Source | PTX env var | CUBIN env var |
 | --- | --- | --- |
-| generated EML search TU | `GPU_SEARCH_KERNEL_EML_SEARCH_PTX` | `GPU_SEARCH_KERNEL_EML_SEARCH_CUBIN` |
-| generated TT search TU | `GPU_SEARCH_KERNEL_TT_SEARCH_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_CUBIN` |
-| generated EML pilot TU | `GPU_SEARCH_KERNEL_EML_PILOT_PTX` | `GPU_SEARCH_KERNEL_EML_PILOT_CUBIN` |
-| generated TT pilot TU | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
+| generated EML minimal search TU | `GPU_SEARCH_KERNEL_EML_SEARCH_MINIMAL_PTX` | `GPU_SEARCH_KERNEL_EML_SEARCH_MINIMAL_CUBIN` |
+| generated EML full search TU | `GPU_SEARCH_KERNEL_EML_SEARCH_FULL_PTX` | `GPU_SEARCH_KERNEL_EML_SEARCH_FULL_CUBIN` |
+| generated TT minimal search TU | `GPU_SEARCH_KERNEL_TT_SEARCH_MINIMAL_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_MINIMAL_CUBIN` |
+| generated TT full search TU | `GPU_SEARCH_KERNEL_TT_SEARCH_FULL_PTX` | `GPU_SEARCH_KERNEL_TT_SEARCH_FULL_CUBIN` |
+| generated EML minimal pilot TU | `GPU_SEARCH_KERNEL_EML_PILOT_MINIMAL_PTX` | `GPU_SEARCH_KERNEL_EML_PILOT_MINIMAL_CUBIN` |
+| generated EML full pilot TU | `GPU_SEARCH_KERNEL_EML_PILOT_FULL_PTX` | `GPU_SEARCH_KERNEL_EML_PILOT_FULL_CUBIN` |
+| generated TT minimal pilot TU | `GPU_SEARCH_KERNEL_TT_PILOT_MINIMAL_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_MINIMAL_CUBIN` |
+| generated TT full pilot TU | `GPU_SEARCH_KERNEL_TT_PILOT_FULL_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_FULL_CUBIN` |
 | generated EML frontier TU | `GPU_SEARCH_KERNEL_EML_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_EML_FRONTIER_CUBIN` |
 | generated TT frontier TU | `GPU_SEARCH_KERNEL_TT_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN` |
 | generated EML fp64 frontier TU | `GPU_SEARCH_KERNEL_EML_FRONTIER_FP64_PTX` | `GPU_SEARCH_KERNEL_EML_FRONTIER_FP64_CUBIN` (feature `scheme-a`) |

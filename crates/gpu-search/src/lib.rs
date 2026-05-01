@@ -11,8 +11,8 @@
 //!
 //! | Mode         | Question                                            | Launcher             | Kernel image      | Kernel entry points                                                    |
 //! |--------------|-----------------------------------------------------|----------------------|-------------------|------------------------------------------------------------------------|
-//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_<base>_search` | `search_kernel_<base>_vars<N>_batched` |
-//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_<base>_pilot` | `pilot_fingerprint_kernel_<base>_vars<N>_batched` |
+//! | **Search**   | Does any K-tree over the base evaluate to *target*? | `launch_rewrite.rs`  | `kernel_<base>_search_<policy>` | `search_kernel_<base>_<policy>_vars<N>_batched` |
+//! | **Pilot**    | How many distinct canonical forms |R(K)| exist?     | `launch_pilot.rs`    | `kernel_<base>_pilot_<policy>` | `pilot_fingerprint_kernel_<base>_<policy>_vars<N>_batched` |
 //! | **Frontier** | Build `R_k` layer-by-layer up to `max_k`.           | `launch_frontier.rs` | `kernel_<base>_frontier` | `frontier_join_kernel_<base>_arity<N>`       |
 //! | **Scatter**  | How should frontier fingerprints be radix-partitioned? | `launch_scatter.rs` | `kernel_scatter` | `scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`    |
 //! | **Audit**    | Which frontier forms are equivalent under egglog?   | `equiv_audit.rs`     | (none — host)     | (none — host egglog wrapping `frontier`'s `R_k`)                       |
@@ -31,11 +31,12 @@
 //! inflate search's register pressure, (b) scatter experiments don't
 //! pull in the rewrite runtime, and (c) each runtime mode loads only
 //! the CUBIN image it needs. Search/pilot/frontier entrypoint TUs are
-//! generated from `KernelBasis::ALL` into `OUT_DIR`; scatter support remains
-//! in a checked-in source TU. The default CUDA build emits search, pilot,
-//! and frontier PTX/CUBIN pairs for every registered kernel basis, plus
-//! scatter; `--features scheme-a` adds the 64-bit frontier variant. See
-//! `build.rs` for the compile mapping.
+//! generated from `KernelBasis::ALL` into `OUT_DIR`; search and pilot also
+//! specialize by leaf policy. Scatter support remains in a checked-in source
+//! TU. The default CUDA build emits search, pilot, and frontier PTX/CUBIN
+//! pairs for every registered kernel basis, plus scatter; `--features
+//! scheme-a` adds the 64-bit frontier variant. See `build.rs` for the compile
+//! mapping.
 //!
 //! # File layout
 //!
@@ -150,6 +151,7 @@ pub mod kernel_manifest {
         pub workload: AotKernelWorkload,
         pub base_name: &'static str,
         pub target_vars: usize,
+        pub leaf_policy: expr_dag::LeafPolicy,
         pub kernel_name: &'static str,
     }
 
@@ -157,17 +159,27 @@ pub mod kernel_manifest {
         workload: AotKernelWorkload,
         base_name: &str,
         target_vars: usize,
+        leaf_policy: expr_dag::LeafPolicy,
     ) -> Option<&'static str> {
         crate::launch_common::kernel_specialization(
             workload.to_launch_workload(),
             base_name,
             target_vars,
+            leaf_policy,
         )
         .map(|spec| spec.kernel_name)
     }
 
-    pub fn supported_target_vars(workload: AotKernelWorkload, base_name: &str) -> Vec<usize> {
-        crate::launch_common::supported_kernel_target_vars(workload.to_launch_workload(), base_name)
+    pub fn supported_target_vars(
+        workload: AotKernelWorkload,
+        base_name: &str,
+        leaf_policy: expr_dag::LeafPolicy,
+    ) -> Vec<usize> {
+        crate::launch_common::supported_kernel_target_vars(
+            workload.to_launch_workload(),
+            base_name,
+            leaf_policy,
+        )
     }
 
     pub fn all_kernel_specializations() -> Vec<AotKernelSpecialization> {
@@ -180,6 +192,7 @@ pub mod kernel_manifest {
                 },
                 base_name: spec.base_name,
                 target_vars: spec.target_vars,
+                leaf_policy: spec.leaf_policy,
                 kernel_name: spec.kernel_name,
             })
             .collect()
@@ -232,8 +245,16 @@ pub fn gpu_search_rewrite_at_k(
     target_name: &str,
     target_vars: usize,
     shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
 ) -> Result<Vec<(String, u32)>, String> {
-    launch_rewrite::gpu_search_rewrite_at_k(k, base, target_name, target_vars, shape_counts)
+    launch_rewrite::gpu_search_rewrite_at_k(
+        k,
+        base,
+        target_name,
+        target_vars,
+        shape_counts,
+        leaf_policy,
+    )
 }
 
 pub use launch_rewrite::{

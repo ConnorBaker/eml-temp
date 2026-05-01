@@ -23,7 +23,7 @@ use crate::launch_common::{
     KernelWorkload, ensure_num_leaves_supported, k_to_internal_and_leaves, kernel_for,
 };
 use crate::module_image::load_kernel_module;
-use expr_dag::Base;
+use expr_dag::{Base, LeafPolicy};
 
 /// Result of a single pilot run.
 pub struct PilotResult {
@@ -76,6 +76,7 @@ fn plan_pilot_launch(
     base: &dyn Base,
     target_vars: usize,
     shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
 ) -> Result<PilotLaunchPlan, String> {
     let arity = base.arity();
     let (num_internal, num_leaves) = k_to_internal_and_leaves(k, arity)?;
@@ -94,8 +95,14 @@ fn plan_pilot_launch(
     }
     let num_shapes = num_shapes_u64 as u32;
 
-    let kernel = kernel_for(KernelWorkload::Pilot, "pilot", base.name(), target_vars)?;
-    let leaves = base.leaves_for(target_vars);
+    let kernel = kernel_for(
+        KernelWorkload::Pilot,
+        "pilot",
+        base.name(),
+        target_vars,
+        leaf_policy,
+    )?;
+    let leaves = base.leaves_for_policy(target_vars, leaf_policy);
     let num_types = leaves.len() as u64;
     let assignments_per_shape = num_types
         .checked_pow(num_leaves)
@@ -125,8 +132,9 @@ pub fn gpu_pilot_at_k(
     base: &dyn Base,
     target_vars: usize,
     shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
 ) -> Result<PilotResult, String> {
-    let plan = plan_pilot_launch(k, base, target_vars, shape_counts)?;
+    let plan = plan_pilot_launch(k, base, target_vars, shape_counts, leaf_policy)?;
 
     // Guard against a silly run that would OOM the host. At u64 per
     // thread, 2e9 threads = 16 GB — stop before that; the user can
@@ -274,8 +282,9 @@ pub fn gpu_pilot_raw(
     base: &dyn Base,
     target_vars: usize,
     shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
 ) -> Result<RawPilotResult, String> {
-    let plan = plan_pilot_launch(k, base, target_vars, shape_counts)?;
+    let plan = plan_pilot_launch(k, base, target_vars, shape_counts, leaf_policy)?;
 
     // Size guard — raw mode is for tests only; don't accept large K.
     if plan.total_trees > 1_000_000 {
@@ -369,7 +378,7 @@ mod tests {
     #[test]
     fn pilot_plan_uses_arity_aware_tt_shape_counts() {
         let shapes = bytecode::fuss_catalan_table(3, 4);
-        let plan = plan_pilot_launch(7, &expr_dag::Tt, 2, &shapes).unwrap();
+        let plan = plan_pilot_launch(7, &expr_dag::Tt, 2, &shapes, LeafPolicy::Minimal).unwrap();
         assert_eq!(plan.arity, 3);
         assert_eq!(plan.num_leaves, 5);
         assert_eq!(plan.num_shapes, 3);
@@ -380,17 +389,26 @@ mod tests {
     #[test]
     fn pilot_plan_rejects_invalid_tt_k_values() {
         let shapes = bytecode::fuss_catalan_table(3, 4);
-        assert!(plan_pilot_launch(2, &expr_dag::Tt, 2, &shapes).is_err());
-        assert!(plan_pilot_launch(3, &expr_dag::Tt, 2, &shapes).is_err());
-        assert!(plan_pilot_launch(5, &expr_dag::Tt, 2, &shapes).is_err());
+        assert!(plan_pilot_launch(2, &expr_dag::Tt, 2, &shapes, LeafPolicy::Minimal).is_err());
+        assert!(plan_pilot_launch(3, &expr_dag::Tt, 2, &shapes, LeafPolicy::Minimal).is_err());
+        assert!(plan_pilot_launch(5, &expr_dag::Tt, 2, &shapes, LeafPolicy::Minimal).is_err());
     }
 
     #[test]
     fn pilot_plan_supports_tt_three_variable_leaf_alphabet() {
         let shapes = bytecode::fuss_catalan_table(3, 1);
-        let plan = plan_pilot_launch(4, &expr_dag::Tt, 3, &shapes).unwrap();
+        let plan = plan_pilot_launch(4, &expr_dag::Tt, 3, &shapes, LeafPolicy::Minimal).unwrap();
         assert_eq!(plan.num_leaves, 3);
         assert_eq!(plan.assignments_per_shape, 5u64.pow(3));
-        assert_eq!(plan.kernel_name, crate::kernels::TT_PILOT_VARS3);
+        assert_eq!(plan.kernel_name, crate::kernels::TT_PILOT_MINIMAL_VARS3);
+    }
+
+    #[test]
+    fn pilot_plan_supports_full_extended_real_leaf_policy() {
+        let shapes = bytecode::fuss_catalan_table(3, 1);
+        let plan =
+            plan_pilot_launch(4, &expr_dag::Tt, 3, &shapes, LeafPolicy::FullExtendedReal).unwrap();
+        assert_eq!(plan.assignments_per_shape, 7u64.pow(3));
+        assert_eq!(plan.kernel_name, crate::kernels::TT_PILOT_FULL_VARS3);
     }
 }

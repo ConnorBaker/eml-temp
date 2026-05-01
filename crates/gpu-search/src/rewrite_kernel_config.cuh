@@ -42,8 +42,7 @@ static_assert(2u * MAX_LEAVES < 64u,
 // TT, ...). Build-time basis metadata decides which target-var counts
 // get concrete AOT kernels.
 
-// Leaf alphabet policy for finite AOT kernel specializations. The
-// production search/pilot entry points currently instantiate Minimal
-// only; the basis templates support FullExtendedReal so adding an
-// opt-in kernel does not require duplicating leaf logic.
+// Leaf alphabet policy for finite AOT kernel specializations. Search
+// and pilot compile separate Minimal and FullExtendedReal entrypoints
+// so each kernel keeps policy selection out of the runtime hot path.
 enum class LeafPolicy : uint8_t { Minimal, FullExtendedReal };

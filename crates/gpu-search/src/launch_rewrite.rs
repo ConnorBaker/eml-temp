@@ -19,7 +19,7 @@ use crate::launch_common::{
     search_target_expected_vars, search_target_name_to_id, search_target_spec,
 };
 use crate::module_image::load_kernel_module;
-use expr_dag::Base;
+use expr_dag::{Base, LeafPolicy};
 
 /// Target IDs matching the generated `search_basis::StandardTargets` order.
 /// `build.rs` emits the Rust target manifest and CUDA target tuple from
@@ -36,9 +36,20 @@ pub fn gpu_search_rewrite_supports_target(name: &str) -> bool {
     target_name_to_id(name).is_some()
 }
 
-pub fn gpu_search_rewrite_supports_target_for_base(base_name: &str, name: &str) -> bool {
+pub fn gpu_search_rewrite_supports_target_for_base(
+    base_name: &str,
+    name: &str,
+    leaf_policy: LeafPolicy,
+) -> bool {
     search_target_expected_vars(name).is_some_and(|target_vars| {
-        kernel_for(KernelWorkload::Search, "search", base_name, target_vars).is_ok()
+        kernel_for(
+            KernelWorkload::Search,
+            "search",
+            base_name,
+            target_vars,
+            leaf_policy,
+        )
+        .is_ok()
     })
 }
 
@@ -99,6 +110,7 @@ pub fn gpu_search_rewrite_at_k(
     target_name: &str,
     target_vars: usize,
     shape_counts: &[u64],
+    leaf_policy: LeafPolicy,
 ) -> Result<Vec<(String, u32)>, String> {
     let (target_id, target_spec) = search_target_spec(target_name)
         .ok_or_else(|| format!("Target '{target_name}' not supported by rewrite kernel"))?;
@@ -132,8 +144,9 @@ pub fn gpu_search_rewrite_at_k(
         "GPU rewrite search",
         base.name(),
         target_vars,
+        leaf_policy,
     )?;
-    let leaves = base.leaves_for(target_vars);
+    let leaves = base.leaves_for_policy(target_vars, leaf_policy);
     let num_types = leaves.len() as u64;
     let assignments_per_shape = num_types
         .checked_pow(num_leaves)
@@ -317,9 +330,25 @@ mod tests {
             );
         }
         assert_eq!(target_name_to_id("sqrt"), None);
-        assert!(gpu_search_rewrite_supports_target_for_base("eml", "add"));
-        assert!(gpu_search_rewrite_supports_target_for_base("tt", "add"));
-        assert!(!gpu_search_rewrite_supports_target_for_base("eml", "sqrt"));
-        assert!(!gpu_search_rewrite_supports_target_for_base("bogus", "add"));
+        assert!(gpu_search_rewrite_supports_target_for_base(
+            "eml",
+            "add",
+            LeafPolicy::Minimal
+        ));
+        assert!(gpu_search_rewrite_supports_target_for_base(
+            "tt",
+            "add",
+            LeafPolicy::FullExtendedReal
+        ));
+        assert!(!gpu_search_rewrite_supports_target_for_base(
+            "eml",
+            "sqrt",
+            LeafPolicy::Minimal
+        ));
+        assert!(!gpu_search_rewrite_supports_target_for_base(
+            "bogus",
+            "add",
+            LeafPolicy::Minimal
+        ));
     }
 }
