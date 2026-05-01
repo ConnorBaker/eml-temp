@@ -67,26 +67,9 @@ fn write_basis_registry(manifest_dir: &std::path::Path) {
         PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("basis_registry_generated.rs");
 
     const REGISTRY_ENV: &str = "KERNEL_BASIS_REGISTRY_RS";
-    const LEGACY_REGISTRY_ENV: &str = "EML_BASIS_REGISTRY_RS";
     println!("cargo:rerun-if-env-changed={REGISTRY_ENV}");
-    println!("cargo:rerun-if-env-changed={LEGACY_REGISTRY_ENV}");
 
-    let registry_path = match (
-        std::env::var(REGISTRY_ENV).ok(),
-        std::env::var(LEGACY_REGISTRY_ENV).ok(),
-    ) {
-        (Some(path), Some(legacy_path)) if path != legacy_path => {
-            panic!("{REGISTRY_ENV} and deprecated {LEGACY_REGISTRY_ENV} are both set differently")
-        }
-        (Some(path), _) => Some(path),
-        (None, Some(path)) => {
-            println!("cargo:warning={LEGACY_REGISTRY_ENV} is deprecated; use {REGISTRY_ENV}");
-            Some(path)
-        }
-        (None, None) => None,
-    };
-
-    if let Some(path) = registry_path {
+    if let Ok(path) = std::env::var(REGISTRY_ENV) {
         println!("cargo:rerun-if-changed={path}");
         let registry = fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("failed to read basis registry {path}: {err}"));

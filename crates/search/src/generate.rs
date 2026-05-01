@@ -753,7 +753,7 @@ struct CachedEntry {
     k: u32,
     sexp: String,
     reduction: String,
-    meta: Option<ReductionCacheMeta>,
+    meta: ReductionCacheMeta,
 }
 
 /// Load existing reductions.csv if it exists.
@@ -770,11 +770,15 @@ fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
     let header_has_meta = reader
         .headers()
         .is_ok_and(|headers| headers.iter().any(|header| header == "mode"));
+    if !header_has_meta {
+        eprintln!("Ignoring reduction cache {path}: missing metadata columns");
+        return cache;
+    }
 
     for record in reader.records() {
         match record {
             Ok(record) => {
-                if let Some((name, entry)) = cache_entry_from_record(&record, header_has_meta) {
+                if let Some((name, entry)) = cache_entry_from_record(&record) {
                     cache.insert(name, entry);
                 }
             }
@@ -784,31 +788,27 @@ fn load_cache(path: &str) -> std::collections::HashMap<String, CachedEntry> {
     cache
 }
 
-fn cache_entry_from_record(
-    record: &csv::StringRecord,
-    header_has_meta: bool,
-) -> Option<(String, CachedEntry)> {
+fn cache_entry_from_record(record: &csv::StringRecord) -> Option<(String, CachedEntry)> {
     let len = record.len();
-    if len < 4 {
+    if len < 7 {
         return None;
     }
 
     let name = record.get(0)?.to_string();
     let k = record.get(1)?.parse().unwrap_or(0);
     let sexp = record.get(2)?.to_string();
-    let has_meta = header_has_meta && len >= 7;
-    let reduction_end = if has_meta { len - 3 } else { len };
+    let reduction_end = len - 3;
     let reduction = record
         .iter()
         .skip(3)
         .take(reduction_end.saturating_sub(3))
         .collect::<Vec<_>>()
         .join(",");
-    let meta = has_meta.then(|| ReductionCacheMeta {
+    let meta = ReductionCacheMeta {
         mode: record.get(len - 3).unwrap_or("").to_string(),
         basis: record.get(len - 2).unwrap_or("").to_string(),
         rule_hash: record.get(len - 1).unwrap_or("").to_string(),
-    });
+    };
 
     Some((
         name,
@@ -825,13 +825,11 @@ fn write_cache_entry(
     out: &mut csv::Writer<fs::File>,
     name: &str,
     entry: &CachedEntry,
-    default_basis: &str,
+    _default_basis: &str,
 ) -> csv::Result<()> {
-    let (mode, basis, rule_hash) = entry
-        .meta
-        .as_ref()
-        .map(|m| (m.mode.as_str(), m.basis.as_str(), m.rule_hash.as_str()))
-        .unwrap_or(("legacy-unversioned", default_basis, ""));
+    let mode = entry.meta.mode.as_str();
+    let basis = entry.meta.basis.as_str();
+    let rule_hash = entry.meta.rule_hash.as_str();
     let k = entry.k.to_string();
     out.write_record([
         name,
@@ -875,7 +873,7 @@ pub fn cmd_generate(
             base.name()
         );
     } else {
-        eprintln!("Using explicit custom/legacy egglog rule files for reductions");
+        eprintln!("Using explicit custom egglog rule files for reductions");
     }
     let cache_meta = reduction_mode.cache_meta(base.name(), &preamble);
 
@@ -918,11 +916,8 @@ pub fn cmd_generate(
 
     for name in &target_names {
         if let Some(entry) = cache.get(*name) {
-            let compatible = reduction_mode.cache_entry_compatible(
-                entry.meta.as_ref(),
-                &cache_meta,
-                &entry.reduction,
-            );
+            let compatible =
+                reduction_mode.cache_entry_compatible(&entry.meta, &cache_meta, &entry.reduction);
             let cached_k = entry.k;
             if compatible {
                 eprintln!("=== {name}: cached (K={cached_k}) ===");
@@ -1023,7 +1018,7 @@ pub fn cmd_generate(
                 k: *k,
                 sexp: sexp.clone(),
                 reduction,
-                meta: Some(cache_meta.clone()),
+                meta: cache_meta.clone(),
             },
         );
     }
@@ -1122,14 +1117,13 @@ mod tests {
     }
 
     #[test]
-    fn load_cache_reads_legacy_and_versioned_rows() {
+    fn load_cache_reads_versioned_rows() {
         let path = temp_path("reductions-cache");
         fs::write(
             &path,
             "target,k,sexp,reduction,mode,basis,rule_hash\n\
              exp,3,(EML (Var 0) (One)),(Exp (Var0)),kernel-approx,eml,abc123\n\
-             recip,5,(EML (One) (Var 0)),/* reduction failed: bad, comma */,kernel-approx,eml,def456\n\
-             ln,7,(EML (One) (Var 0)),(Ln (Var0))\n",
+             recip,5,(EML (One) (Var 0)),/* reduction failed: bad, comma */,kernel-approx,eml,def456\n",
         )
         .unwrap();
 
@@ -1140,24 +1134,23 @@ mod tests {
         assert_eq!(exp.k, 3);
         assert_eq!(
             exp.meta,
-            Some(ReductionCacheMeta {
+            ReductionCacheMeta {
                 mode: "kernel-approx".to_string(),
                 basis: "eml".to_string(),
                 rule_hash: "abc123".to_string(),
-            })
+            }
         );
-        assert!(cache.get("ln").unwrap().meta.is_none());
         assert_eq!(
             cache.get("recip").unwrap().reduction,
             "/* reduction failed: bad, comma */"
         );
         assert_eq!(
             cache.get("recip").unwrap().meta,
-            Some(ReductionCacheMeta {
+            ReductionCacheMeta {
                 mode: "kernel-approx".to_string(),
                 basis: "eml".to_string(),
                 rule_hash: "def456".to_string(),
-            })
+            }
         );
     }
 
@@ -1185,11 +1178,11 @@ mod tests {
                     k: 3,
                     sexp: "(EML (Var 0) (One))".to_string(),
                     reduction: "/* reduction failed: bad, comma */".to_string(),
-                    meta: Some(ReductionCacheMeta {
+                    meta: ReductionCacheMeta {
                         mode: "kernel-approx".to_string(),
                         basis: "eml".to_string(),
                         rule_hash: "abc123".to_string(),
-                    }),
+                    },
                 },
                 "eml",
             )
@@ -1202,6 +1195,6 @@ mod tests {
 
         let exp = cache.get("exp").unwrap();
         assert_eq!(exp.reduction, "/* reduction failed: bad, comma */");
-        assert_eq!(exp.meta.as_ref().unwrap().rule_hash, "abc123");
+        assert_eq!(exp.meta.rule_hash, "abc123");
     }
 }

@@ -142,7 +142,7 @@ pub fn rank(shape: &Shape) -> u64 {
 }
 
 /// Emit a witness shape in postfix: each internal node becomes an
-/// `OP_EML` byte; each leaf becomes a leaf byte pulled from
+/// `OP_BASIS` byte; each leaf becomes a leaf byte pulled from
 /// `leaf_iter` in tree traversal order (left-to-right, leaves of a
 /// subtree completed before their parent emits OP).
 pub fn emit_postfix<F: FnMut() -> u8>(

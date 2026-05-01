@@ -41,6 +41,14 @@ fn driver_dir() -> PathBuf {
     PathBuf::from("crates/gpu-search/tests/renderer_witness")
 }
 
+fn src_include_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn generated_include_dir() -> &'static str {
+    env!("GPU_SEARCH_GENERATED_INCLUDE_DIR")
+}
+
 #[test]
 fn renderer_output_contains_expected_substrings() {
     if !nvcc_available() {
@@ -81,6 +89,10 @@ fn renderer_output_contains_expected_substrings() {
         .arg("50")
         .arg("--ftemplate-depth")
         .arg("4096")
+        .arg("-I")
+        .arg(src_include_dir())
+        .arg("-I")
+        .arg(generated_include_dir())
         .arg("-o")
         .arg(&exe_path)
         .arg(&driver_path)

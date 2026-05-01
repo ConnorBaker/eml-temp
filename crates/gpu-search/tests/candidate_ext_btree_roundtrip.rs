@@ -14,7 +14,7 @@ use std::io::BufWriter;
 use std::path::PathBuf;
 
 use gpu_search::candidate_ext::{
-    ENTRY_BYTES, EarlyAggBtree, Entry, SpillRun, spill::spill_file_path,
+    DISK_ENTRY_BYTES, EarlyAggBtree, Entry, SpillRun, spill::spill_file_path,
 };
 
 fn scratch_dir(tag: &str) -> PathBuf {
@@ -121,5 +121,5 @@ fn entry_pack_unpack_is_stable_across_calls() {
     assert_eq!(bytes_1, bytes_2);
     assert_eq!(Entry::unpack_le(&bytes_1), e);
     // Padding byte is strictly zero in the packed form.
-    assert_eq!(bytes_1[ENTRY_BYTES - 1], 0);
+    assert_eq!(bytes_1[DISK_ENTRY_BYTES - 1], 0);
 }

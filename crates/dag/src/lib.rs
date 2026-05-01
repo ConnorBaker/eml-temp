@@ -25,9 +25,7 @@ use kernel_syntax::KernelBasis;
 /// K-minimal trees. Binary bases (EML) have arity 2; ternary bases (TT)
 /// have arity 3; higher arities are supported structurally.
 ///
-/// The `arity`/`apply_n` pair is the arity-polymorphic core. Binary-only
-/// callers still get the ergonomic `apply(dag, left, right)` default
-/// wrapper that asserts arity == 2 and delegates to `apply_n`.
+/// The `arity`/`apply_n` pair is the arity-polymorphic construction boundary.
 pub trait Base: Send + Sync {
     /// Number of children the base operation takes.
     fn arity(&self) -> usize;
@@ -36,18 +34,6 @@ pub trait Base: Send + Sync {
     /// Implementations may panic if `children.len() != self.arity()`.
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId;
 
-    /// Binary-convenience wrapper over `apply_n`. Defaults work for any
-    /// `arity() == 2` base; higher-arity bases should not call this
-    /// (it will panic at the arity assertion).
-    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
-        debug_assert_eq!(
-            self.arity(),
-            2,
-            "Base::apply is a binary convenience; use apply_n for arity != 2"
-        );
-        self.apply_n(dag, &[left, right])
-    }
-
     /// Short name for this base (used in output filenames, CLI, etc.)
     fn name(&self) -> &str;
 
@@ -55,9 +41,7 @@ pub trait Base: Send + Sync {
     fn sexp_tag(&self) -> &str;
 
     /// C expression template for calls. `{0}`, `{1}`, … `{N-1}` are
-    /// replaced with the corresponding child expression strings. Legacy
-    /// binary bases may use `{L}` / `{R}`; the codegen accepts both
-    /// forms for compatibility.
+    /// replaced with the corresponding child expression strings.
     fn c_template(&self) -> &str;
 
     /// C header file content defining the base function as a static inline.
@@ -312,24 +296,6 @@ impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool>
     }
 
     #[inline(always)]
-    pub fn apply_to<D: DagOps + ?Sized>(&self, dag: &mut D, left: NodeId, right: NodeId) -> NodeId {
-        debug_assert_eq!(BASE_ARITY, 2, "apply_to is binary-only");
-        Self::BASIS.eval_operator(dag, &[left, right])
-    }
-
-    #[inline(always)]
-    pub fn apply3_to<D: DagOps + ?Sized>(
-        &self,
-        dag: &mut D,
-        a: NodeId,
-        b: NodeId,
-        c: NodeId,
-    ) -> NodeId {
-        debug_assert_eq!(BASE_ARITY, 3, "apply3_to is ternary-only");
-        Self::BASIS.eval_operator(dag, &[a, b, c])
-    }
-
-    #[inline(always)]
     pub fn apply_n_to<D: DagOps + ?Sized>(&self, dag: &mut D, children: &[NodeId]) -> NodeId {
         debug_assert_eq!(
             children.len(),
@@ -354,11 +320,6 @@ impl<const BASIS_INDEX: u8, const BASE_ARITY: usize, const UNDEF_LEFT: bool> Bas
     #[inline]
     fn apply_n(&self, dag: &mut ExprDag, children: &[NodeId]) -> NodeId {
         self.apply_n_to(dag, children)
-    }
-
-    #[inline]
-    fn apply(&self, dag: &mut ExprDag, left: NodeId, right: NodeId) -> NodeId {
-        self.apply_to(dag, left, right)
     }
 
     #[inline]
@@ -1276,9 +1237,9 @@ mod tests {
         let mut d = ExprDag::new();
         let one = d.rat(1, 1);
         let x = d.rat(2, 1);
-        let i1 = eml.apply(&mut d, one, x);
-        let i2 = eml.apply(&mut d, i1, one);
-        let log_x = eml.apply(&mut d, one, i2);
+        let i1 = eml.apply_n(&mut d, &[one, x]);
+        let i2 = eml.apply_n(&mut d, &[i1, one]);
+        let log_x = eml.apply_n(&mut d, &[one, i2]);
         assert!(matches!(d.get(log_x), Expr::Ln(id) if matches!(d.get(*id), Expr::Rat(2, 1))));
     }
 
@@ -1290,14 +1251,14 @@ mod tests {
         let x = d.rat(2, 1);
         let y = d.rat(3, 1);
         let ni = d.neginf();
-        let exp_y = eml.apply(&mut d, y, one);
-        let neg_y = eml.apply(&mut d, ni, exp_y);
+        let exp_y = eml.apply_n(&mut d, &[y, one]);
+        let neg_y = eml.apply_n(&mut d, &[ni, exp_y]);
         assert!(d.is_rat(neg_y, -3, 1));
-        let exp_neg_y = eml.apply(&mut d, neg_y, one);
-        let i1 = eml.apply(&mut d, one, x);
-        let i2 = eml.apply(&mut d, i1, one);
-        let log_x = eml.apply(&mut d, one, i2);
-        let result = eml.apply(&mut d, log_x, exp_neg_y);
+        let exp_neg_y = eml.apply_n(&mut d, &[neg_y, one]);
+        let i1 = eml.apply_n(&mut d, &[one, x]);
+        let i2 = eml.apply_n(&mut d, &[i1, one]);
+        let log_x = eml.apply_n(&mut d, &[one, i2]);
+        let result = eml.apply_n(&mut d, &[log_x, exp_neg_y]);
         assert!(
             d.is_rat(result, 5, 1),
             "2+3 should be 5, got: {}",
@@ -1313,15 +1274,15 @@ mod tests {
         let x = d.rat(2, 1);
         let ni = d.neginf();
         let log_x = {
-            let i1 = eml.apply(&mut d, one, x);
-            let i2 = eml.apply(&mut d, i1, one);
-            eml.apply(&mut d, one, i2)
+            let i1 = eml.apply_n(&mut d, &[one, x]);
+            let i2 = eml.apply_n(&mut d, &[i1, one]);
+            eml.apply_n(&mut d, &[one, i2])
         };
         let neg_log = {
-            let el = eml.apply(&mut d, log_x, one);
-            eml.apply(&mut d, ni, el)
+            let el = eml.apply_n(&mut d, &[log_x, one]);
+            eml.apply_n(&mut d, &[ni, el])
         };
-        let inv_x = eml.apply(&mut d, neg_log, one);
+        let inv_x = eml.apply_n(&mut d, &[neg_log, one]);
         assert!(
             d.is_rat(inv_x, 1, 2),
             "1/2 expected, got: {}",
@@ -1338,26 +1299,26 @@ mod tests {
         let y = d.rat(3, 1);
         let ni = d.neginf();
         let log_x = {
-            let i1 = eml.apply(&mut d, one, x);
-            let i2 = eml.apply(&mut d, i1, one);
-            eml.apply(&mut d, one, i2)
+            let i1 = eml.apply_n(&mut d, &[one, x]);
+            let i2 = eml.apply_n(&mut d, &[i1, one]);
+            eml.apply_n(&mut d, &[one, i2])
         };
         let log_y = {
-            let i1 = eml.apply(&mut d, one, y);
-            let i2 = eml.apply(&mut d, i1, one);
-            eml.apply(&mut d, one, i2)
+            let i1 = eml.apply_n(&mut d, &[one, y]);
+            let i2 = eml.apply_n(&mut d, &[i1, one]);
+            eml.apply_n(&mut d, &[one, i2])
         };
         // add(log_x, log_y): need neg(log_y) then sub
-        let exp_ly = eml.apply(&mut d, log_y, one);
-        let neg_ly = eml.apply(&mut d, ni, exp_ly);
-        let exp_neg_ly = eml.apply(&mut d, neg_ly, one);
+        let exp_ly = eml.apply_n(&mut d, &[log_y, one]);
+        let neg_ly = eml.apply_n(&mut d, &[ni, exp_ly]);
+        let exp_neg_ly = eml.apply_n(&mut d, &[neg_ly, one]);
         let log_lx = {
-            let i1 = eml.apply(&mut d, one, log_x);
-            let i2 = eml.apply(&mut d, i1, one);
-            eml.apply(&mut d, one, i2)
+            let i1 = eml.apply_n(&mut d, &[one, log_x]);
+            let i2 = eml.apply_n(&mut d, &[i1, one]);
+            eml.apply_n(&mut d, &[one, i2])
         };
-        let sum = eml.apply(&mut d, log_lx, exp_neg_ly);
-        let result = eml.apply(&mut d, sum, one);
+        let sum = eml.apply_n(&mut d, &[log_lx, exp_neg_ly]);
+        let result = eml.apply_n(&mut d, &[sum, one]);
         assert!(
             d.is_rat(result, 6, 1),
             "2*3 should be 6, got: {}",
@@ -1425,16 +1386,16 @@ mod tests {
         let x = d.rat(5, 1);
 
         // eml(Undef, One)
-        let r = eml.apply(&mut d, u, one);
+        let r = eml.apply_n(&mut d, &[u, one]);
         assert!(d.is_undef(r), "eml(Undef, One) should be Undef");
         // eml(Undef, NegInf)
-        let r = eml.apply(&mut d, u, ni);
+        let r = eml.apply_n(&mut d, &[u, ni]);
         assert!(d.is_undef(r), "eml(Undef, NegInf) should be Undef");
         // eml(Undef, x)
-        let r = eml.apply(&mut d, u, x);
+        let r = eml.apply_n(&mut d, &[u, x]);
         assert!(d.is_undef(r), "eml(Undef, x) should be Undef");
         // eml(Undef, Undef)
-        let r = eml.apply(&mut d, u, u);
+        let r = eml.apply_n(&mut d, &[u, u]);
         assert!(d.is_undef(r), "eml(Undef, Undef) should be Undef");
     }
 }

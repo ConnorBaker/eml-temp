@@ -1,4 +1,4 @@
-#include "../../src/tt_search_basis.cuh"
+#include "generated_search_basis_tt.cuh"
 #include "../search_basis_test_helpers.cuh"
 
 extern "C" __global__ void tt_search_basis_correctness(uint32_t* out) {

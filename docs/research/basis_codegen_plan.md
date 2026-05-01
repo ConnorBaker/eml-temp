@@ -43,7 +43,7 @@ The basis boundary is still hand-maintained:
 - Rust `KernelBasis` / `SearchBasis` metadata and parse/dispatch cases
 - Rust `Base` implementations and CPU search application bodies
 - basis-to-kernel S-expression expansion
-- generated CUDA search-basis headers plus remaining compatibility wrappers
+- generated CUDA search-basis headers and generated include trees
 - CUDA syntax namespaces that mostly differ by variable count
 - canonical seeds, `BasisTraits`, and pool-policy wiring
 - duplicated EML/TT standard elementary theory program lists
@@ -213,12 +213,12 @@ Current generalization status:
   `BasisSpecDraft` values and emit the exact Rust source consumed by the AOT
   build; the declared `rust_ident` is also used by generated Rust/CUDA/search
   code so identifiers do not drift from display names.
-- `KernelBasis` is an indexed registry handle rather than a closed enum, while
-  compatibility associated constants (`KernelBasis::Eml`, `KernelBasis::Tt`)
-  remain for existing tests and wrappers.
+- `KernelBasis` is an indexed registry handle rather than a closed enum. Its
+  associated constants (`KernelBasis::Eml`, `KernelBasis::Tt`, and any generated
+  experiment constants) are emitted from the active registry.
 - `expr_dag::StaticKernelBase<IDX, ARITY, UNDEF_LEFT>` replaces dedicated CPU
   evaluator structs. The `tree-search` build script generates `SearchBasis`
   dispatch and concrete marker aliases from the active registry.
 - Frontier, witness, fingerprint, audit, and Candidate-Ext host APIs now have
-  basis-generic entry points. EML/TT-specific functions remain as compatibility
-  wrappers and for the two optimized frontier filter hooks.
+  basis-generic entry points. EML/TT keep named entry points only where they
+  select optimized frontier filter hooks or Scheme A's EML-only experiment.

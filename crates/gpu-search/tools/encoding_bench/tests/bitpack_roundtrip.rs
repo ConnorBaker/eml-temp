@@ -7,7 +7,7 @@
 //! `Packed17::encode` and `Packed17::decode`.
 
 use encoding_bench::catalan::{CATALAN, Shape, unrank};
-use encoding_bench::shape::{K17, LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_EML, Packed17};
+use encoding_bench::shape::{K17, LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_BASIS, Packed17};
 
 fn xorshift64(state: &mut u64) -> u64 {
     let mut x = *state;
@@ -24,7 +24,7 @@ fn emit(shape: &Shape, leaves: &mut std::slice::Iter<'_, u8>, out: &mut Vec<u8>)
         Shape::Internal(a, b) => {
             emit(a, leaves, out);
             emit(b, leaves, out);
-            out.push(OP_EML);
+            out.push(OP_BASIS);
         }
     }
 }

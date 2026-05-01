@@ -33,6 +33,14 @@ fn driver_dir() -> PathBuf {
     PathBuf::from("crates/gpu-search/tests/tt_backend_shape")
 }
 
+fn src_include_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn generated_include_dir() -> &'static str {
+    env!("GPU_SEARCH_GENERATED_INCLUDE_DIR")
+}
+
 #[test]
 fn tt_backend_scaffold_compiles_cleanly() {
     if !nvcc_available() {
@@ -63,6 +71,10 @@ fn tt_backend_scaffold_compiles_cleanly() {
         .arg("50")
         .arg("--ftemplate-depth")
         .arg("4096")
+        .arg("-I")
+        .arg(src_include_dir())
+        .arg("-I")
+        .arg(generated_include_dir())
         .arg("-o")
         .arg(&ptx_path)
         .arg(&driver_path)

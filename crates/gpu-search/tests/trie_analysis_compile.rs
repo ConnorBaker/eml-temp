@@ -25,7 +25,7 @@ fn trie_analysis_library_api_compiles() {
     use trie_analysis::exp2::{Exp2Row, analyze as exp2_analyze, print_report as exp2_print};
     use trie_analysis::exp6::{Exp6Row, analyze as exp6_analyze, print_report as exp6_print};
     use trie_analysis::trie::{
-        BYTES_PER_NODE_ALIGNED, BYTES_PER_NODE_PACKED, MAX_LEAF_BYTE, OP_EML,
+        BYTES_PER_NODE_ALIGNED, BYTES_PER_NODE_PACKED, MAX_LEAF_BYTE, OP_BASIS,
         compute_subtree_sizes, intern_subtrees, is_leaf_byte, is_op_byte, storage_bytes,
         subtree_at, subtree_is_in,
     };
@@ -35,7 +35,7 @@ fn trie_analysis_library_api_compiles() {
     let _ = default_dump_dir();
     let _ = BYTES_PER_NODE_ALIGNED + BYTES_PER_NODE_PACKED;
     assert!(is_leaf_byte(MAX_LEAF_BYTE));
-    assert!(is_op_byte(OP_EML));
+    assert!(is_op_byte(OP_BASIS));
     let _ = storage_bytes(0, 0, 0);
 
     // Ensure the function pointers are sound by forcing named-type
@@ -52,7 +52,7 @@ fn trie_analysis_library_api_compiles() {
     let _f_exp6p: fn(&[Exp6Row]) = exp6_print;
 
     // Smoke-exercise the pure trie helpers on a synthetic witness.
-    // Witness K=5, e.g. `Var0 Var1 OP_EML Var0 OP_EML` -->
+    // Witness K=5, e.g. `Var0 Var1 OP_BASIS Var0 OP_BASIS` -->
     // `eml(eml(Var0, Var1), Var0)` bytes: [1, 2, 255, 1, 255].
     let witness: &[u8] = &[1u8, 2, 255, 1, 255];
     let mut sizes = Vec::new();

@@ -191,7 +191,7 @@ pub fn build_eml_kernel_preamble() -> Result<String, String> {
 ///
 /// `bases/tt/rules.egg` is a complete generated egglog program: datatype,
 /// analysis relations, kernel rulesets, and rendered TT theory rules. It is
-/// intentionally not loaded through [`assemble_preamble`], whose legacy
+/// intentionally not loaded through [`assemble_preamble`], whose default
 /// datatype uses `One` / `Var i64` / `Log` rather than the kernel vocabulary
 /// (`Rat BigRat` / `Var0` / `Ln`).
 pub fn build_tt_preamble() -> Result<String, String> {
@@ -206,7 +206,7 @@ pub fn build_kernel_preamble(basis: KernelBasis) -> Result<String, String> {
 /// Convert a witness bytecode to an egglog-ready S-expression.
 ///
 /// EML bytecode alphabet: 0=One, 1=Var0, 2=Var1, 3=NegInf,
-/// 255=OP_EML. Round-trippability is tested in
+/// 255=OP_BASIS. Round-trippability is tested in
 /// `tests::witness_to_sexp_roundtrip`.
 pub fn witness_to_sexp(w: &[u8]) -> String {
     witness_to_sexp_for_syntax(w, WitnessSyntax::Eml)
@@ -686,13 +686,13 @@ mod tests {
             assert_eq!(w, w2, "leaf {leaf} failed: sexp={sexp}");
         }
         // K=3: eml(One, Var0)
-        let w = vec![0, 1, OP_EML_WITNESS];
+        let w = vec![0, 1, OP_BASIS_WITNESS];
         let sexp = witness_to_sexp(&w);
         assert_eq!(sexp, "(EML (One) (Var 0))");
         assert_eq!(sexp_to_witness(&sexp).unwrap(), w);
 
         // K=5: eml(eml(Var0, Var1), NegInf)
-        let w = vec![1, 2, OP_EML_WITNESS, 3, OP_EML_WITNESS];
+        let w = vec![1, 2, OP_BASIS_WITNESS, 3, OP_BASIS_WITNESS];
         let sexp = witness_to_sexp(&w);
         assert_eq!(sexp, "(EML (EML (Var 0) (Var 1)) (NegInf))");
         assert_eq!(sexp_to_witness(&sexp).unwrap(), w);
@@ -701,11 +701,11 @@ mod tests {
         let w = vec![
             0,
             1,
-            OP_EML_WITNESS, // eml(One, Var0)
+            OP_BASIS_WITNESS, // eml(One, Var0)
             2,
-            OP_EML_WITNESS, // eml(eml(One, Var0), Var1)
+            OP_BASIS_WITNESS, // eml(eml(One, Var0), Var1)
             3,
-            OP_EML_WITNESS, // eml(..., NegInf)
+            OP_BASIS_WITNESS, // eml(..., NegInf)
         ];
         let sexp = witness_to_sexp(&w);
         let w2 = sexp_to_witness(&sexp).unwrap();
@@ -727,7 +727,7 @@ mod tests {
 
     #[test]
     fn eml_witness_to_kernel_sexp_expands_search_operator() {
-        let w = vec![1, 2, OP_EML_WITNESS];
+        let w = vec![1, 2, OP_BASIS_WITNESS];
         let sexp = eml_witness_to_kernel_sexp(&w);
         assert_eq!(sexp, "(Sub (Exp (Var0)) (Ln (Var1)))");
         assert!(!sexp.contains("(EML "));
@@ -774,10 +774,10 @@ mod tests {
         .copied()
         .collect();
 
-        // Build witness bytecodes [left_leaf, right_leaf, OP_EML].
+        // Build witness bytecodes [left_leaf, right_leaf, OP_BASIS].
         let witnesses: Vec<Vec<u8>> = pairs
             .iter()
-            .map(|&(l, r)| vec![l, r, OP_EML_WITNESS])
+            .map(|&(l, r)| vec![l, r, OP_BASIS_WITNESS])
             .collect();
 
         // Compute FNV-1a fingerprint via the same construction the

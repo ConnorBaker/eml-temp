@@ -54,7 +54,7 @@ extern "C" __global__ void NAME(                                                
     uint8_t*       form_class_out,                                               \
     uint32_t*      overflow_count                                                \
 ) {                                                                             \
-    frontier_join_kernel_impl<BASIS>(                                            \
+    frontier_join_kernel_binary_impl<BASIS>(                                     \
         witnesses_a, witness_len_a, num_a,                                       \
         witnesses_b, witness_len_b, num_b,                                       \
         fingerprints_lo_out, fingerprints_hi_out,                                \

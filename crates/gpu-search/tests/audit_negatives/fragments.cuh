@@ -16,8 +16,8 @@
 #if AUDIT_NEG_RIGHT_IDENTITY_ON_UNARY_PRIMITIVE
 
 #include "../../src/rewrite/computes.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
-#include "../../src/theory/eml/seeds.cuh"
+#include "syntax/eml/kinds.cuh"
+#include "theory/eml/seeds.cuh"
 
 namespace audit_neg_right_identity_on_unary {
     // Unary primitive with input_kinds = <Rat>.
@@ -198,8 +198,8 @@ namespace audit_neg_terminal_not_last {
 #include "../../src/rewrite/match.cuh"
 #include "../../src/rewrite/action.cuh"
 #include "../../src/rewrite/expr.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_invalid_build_arity {
 
@@ -234,8 +234,8 @@ static_assert(std::is_same_v<_diag, void>,
 // fire; the named error appears in the compile trace.
 #include "../../src/rewrite/shape.cuh"
 #include "../../src/rewrite/expr.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_unsupported_plan_shape {
     // A Build that no `canonical_plan<...>` specialization matches —
@@ -271,8 +271,8 @@ namespace audit_neg_unsupported_plan_shape {
 #include "../../src/rewrite/match.cuh"
 #include "../../src/rewrite/action.cuh"
 #include "../../src/rewrite/expr.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_unwrap_rule_mismatch {
     struct FakeUnary {};
@@ -375,8 +375,8 @@ namespace audit_neg_circular_homomorphism {
 #include "../../src/rewrite/match.cuh"
 #include "../../src/rewrite/action.cuh"
 #include "../../src/rewrite/expr.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_measure_mismatch {
     // match = Shape<Ln, Var<0>> → 2 nodes.
@@ -616,8 +616,8 @@ namespace audit_neg_negation_encoding_double_negation_missing {
 #include "../../src/rewrite/audits.cuh"
 #include "../../src/rewrite/plan.cuh"
 #include "../../src/rewrite/shape.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_plan_saved_ref_out_of_bounds {
     struct FakeAlg {};
@@ -662,8 +662,8 @@ namespace audit_neg_plan_saved_ref_out_of_bounds {
 #include "../../src/rewrite/expr.cuh"
 #include "../../src/rewrite/predicates.cuh"
 #include "../../src/rewrite/program.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_unclassified_rule {
     struct FakeUnary {};
@@ -719,8 +719,8 @@ namespace audit_neg_unclassified_rule {
 #include "../../src/rewrite/action.cuh"
 #include "../../src/rewrite/expr.cuh"
 #include "../../src/rewrite/program.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_rule_missing_name {
     // A rule declared without an explicit Meta tag defaults to
@@ -884,8 +884,8 @@ namespace audit_neg_missing_expected_measure_class {
 #include "../../src/rewrite/audits.cuh"
 #include "../../src/rewrite/plan.cuh"
 #include "../../src/rewrite/shape.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_plan_build_arity_mismatch {
     struct FakeAlg {};
@@ -925,9 +925,9 @@ namespace audit_neg_plan_build_arity_mismatch {
 #include "../../src/rewrite/plan.cuh"
 #include "../../src/rewrite/shape.cuh"
 #include "../../src/rewrite/expr.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
-#include "../../src/theory/eml/seeds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
+#include "theory/eml/seeds.cuh"
 
 namespace audit_neg_canonical_in_plan_saved {
     struct FakeAlg {};
@@ -966,10 +966,10 @@ namespace audit_neg_canonical_in_plan_saved {
 #include "../../src/rewrite/audits.cuh"
 #include "../../src/rewrite/plan.cuh"
 #include "../../src/rewrite/shape.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 // Pull in the theory's has_unwrap_rule<Recip> specialization.
-#include "../../src/theory/eml/plan_properties.cuh"
+#include "theory/eml/plan_properties.cuh"
 
 namespace audit_neg_unsafe_unwrap_buildop_in_plan {
     struct FakeAlg {};
@@ -1034,10 +1034,10 @@ namespace audit_neg_unsupported_plan_shape_at_lower {
 //   - A1 is a unary Build whose inner is itself a unary Build with a
 //     flat inner (is_two_level_unary_v=true, unary_inner_flat_v=false).
 // Dispatches to recursive_two_right_deep with op2_outer = Recip.
-#include "../../src/backend/gpu/eml/supported_shapes.cuh"
+#include "backend/gpu/eml/supported_shapes.cuh"
 #include "../../src/rewrite/expr.cuh"
-#include "../../src/syntax/eml/arity.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
+#include "syntax/eml/arity.cuh"
+#include "syntax/eml/kinds.cuh"
 
 namespace audit_neg_has_unwrap_rule_plan_safety {
     using SyntheticRightDeepUnwrap = rewrite::expr::Build<

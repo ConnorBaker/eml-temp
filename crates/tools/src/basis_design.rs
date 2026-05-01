@@ -2,7 +2,7 @@
 //! a target operation set using egglog saturation (Implementation 2).
 //!
 //! The tool consumes a target list (JSON), a base name, and an
-//! optional "prefer basis" flag; runs the legacy/custom egglog
+//! optional "prefer basis" flag; runs the explicit custom-rule egglog
 //! schedule against each target's defining equation with explicitly
 //! supplied rules loaded via `egglog_runner::assemble_preamble`; and reports per-target
 //! coverage as one of:
@@ -138,7 +138,7 @@ pub fn coverage(
 ) -> CoverageResult {
     if rule_files.is_empty() {
         return CoverageResult::Error {
-            message: "basis-design requires explicit legacy/custom --rules".to_string(),
+            message: "basis-design requires explicit custom --rules".to_string(),
         };
     }
     let preamble = egglog_runner::assemble_preamble(base, cost_model, rule_files);

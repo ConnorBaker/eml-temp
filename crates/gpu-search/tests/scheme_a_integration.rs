@@ -81,8 +81,8 @@ fn probe_gpu() -> GpuState {
 #[ignore = "scheme-a K=7 set-identity (scaffold — no GPU needed)"]
 fn scheme_a_set_identity_k7() {
     // Two bytewise-distinct witnesses of stride 7. Real K=7 witnesses
-    // end in OP_EML so the final byte is 255 by construction; the
-    // interior bytes are leaf-kind indices (< 128) or OP_EML.
+    // end in OP_BASIS so the final byte is 255 by construction; the
+    // interior bytes are leaf-kind indices (< 128) or OP_BASIS.
     const OP: u8 = 255;
     let w1: [u8; 7] = [1, 1, OP, 2, 1, 2, OP];
     let w2: [u8; 7] = [2, 1, OP, 1, 1, 2, OP];
@@ -298,7 +298,7 @@ fn scheme_a_recheck_cost_bench() {
     use std::time::Instant;
 
     const OP: u8 = 255;
-    // Two K=17 witnesses (17 bytes = 17 OP_EML-terminated bytecode).
+    // Two K=17 witnesses (17 bytes = 17 OP_BASIS-terminated bytecode).
     // Content is synthetic; what matters is that they're valid
     // fixed-length byte sequences with a byte of difference.
     let w1: [u8; 17] = [1, 1, OP, 2, 1, 2, OP, 1, 1, OP, 2, 2, OP, 1, 1, 2, OP];

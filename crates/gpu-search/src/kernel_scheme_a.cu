@@ -15,7 +15,7 @@
  * `-DSCHEME_A` preprocessor define) is active; see `build.rs`.
  */
 
-#include "eml_search_basis.cuh"
+#include "generated_search_basis_eml.cuh"
 #include "kernel_frontier.cuh"           // classify_form + FORM_CLASS_* constants
 #include "kernel_pilot_fingerprint.cuh"  // pool_subtree_hash_fp64 + FNV constants
 #include "rewrite_kernel_config.cuh"

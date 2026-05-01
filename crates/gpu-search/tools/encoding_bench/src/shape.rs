@@ -2,7 +2,7 @@
 //!
 //! A K=17 witness is 17 bytes in postfix order: 9 leaf bytes
 //! (each ∈ `{LEAF_ONE=0, LEAF_VAR0=1, LEAF_VAR1=2, LEAF_NEGINF=3}`)
-//! interleaved with 8 `OP_EML=255` bytes. The OP byte positions are
+//! interleaved with 8 `OP_BASIS=255` bytes. The OP byte positions are
 //! determined entirely by the tree shape; therefore a 17-byte witness
 //! can be fully recovered from
 //!
@@ -27,7 +27,7 @@ pub const LEAF_ONE: u8 = 0;
 pub const LEAF_VAR0: u8 = 1;
 pub const LEAF_VAR1: u8 = 2;
 pub const LEAF_NEGINF: u8 = 3;
-pub const OP_EML: u8 = 255;
+pub const OP_BASIS: u8 = 255;
 
 /// Compact representation of a K=17 bytecode.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -47,7 +47,7 @@ impl Packed17 {
     pub fn encode(bytes: &[u8]) -> Self {
         assert_eq!(bytes.len(), K17, "expected {K17}-byte witness");
         let (shape, leaves) =
-            catalan::parse_postfix(bytes, OP_EML).expect("K=17 witness must be valid postfix");
+            catalan::parse_postfix(bytes, OP_BASIS).expect("K=17 witness must be valid postfix");
         let n = shape.internal_count();
         assert_eq!(n, 8, "K=17 witness has 8 internal nodes (got {n})");
         let rank = catalan::rank(&shape);
@@ -143,7 +143,7 @@ fn emit_inplace(
         catalan::Shape::Internal(l, r) => {
             emit_inplace(l, leaves_bits, leaf_idx, out, write_pos);
             emit_inplace(r, leaves_bits, leaf_idx, out, write_pos);
-            out[*write_pos] = OP_EML;
+            out[*write_pos] = OP_BASIS;
             *write_pos += 1;
         }
     }
@@ -165,14 +165,14 @@ fn emit_inplace_fixed(
         catalan::Shape::Internal(l, r) => {
             emit_inplace_fixed(l, leaves, leaf_idx, out, write_pos);
             emit_inplace_fixed(r, leaves, leaf_idx, out, write_pos);
-            out[*write_pos] = OP_EML;
+            out[*write_pos] = OP_BASIS;
             *write_pos += 1;
         }
     }
 }
 
 /// Walk a `[w_a ++ w_b]` postfix prefix (the K=17 witness with its
-/// trailing top-level `OP_EML` byte stripped) and return `|w_a|`.
+/// trailing top-level `OP_BASIS` byte stripped) and return `|w_a|`.
 ///
 /// For the top-level K=17 tree `[w_a ++ w_b ++ OP]`, callers strip
 /// the final OP byte and pass `bytes = w_a ++ w_b`. The returned
@@ -198,7 +198,7 @@ pub fn split_length(bytes: &[u8]) -> usize {
     let mut stack_depth: i32 = 0;
     let mut last_one: Option<usize> = None;
     for (i, &b) in bytes.iter().enumerate() {
-        if b == OP_EML {
+        if b == OP_BASIS {
             stack_depth -= 1;
         } else {
             stack_depth += 1;

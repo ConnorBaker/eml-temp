@@ -321,7 +321,7 @@ fn read_registry_fp(
 /// by the driver's arena-build phase; tests use it to verify merge
 /// correctness.
 pub fn read_novel_file(path: &Path) -> io::Result<Vec<Entry>> {
-    use super::btree::ENTRY_BYTES;
+    use super::btree::DISK_ENTRY_BYTES;
     let count_u64 = novel_entry_count(path)?;
     let count = usize::try_from(count_u64).map_err(|_| {
         io::Error::new(
@@ -331,7 +331,7 @@ pub fn read_novel_file(path: &Path) -> io::Result<Vec<Entry>> {
     })?;
     let mut r = BufReader::with_capacity(4 * 1024 * 1024, File::open(path)?);
     let mut out = Vec::with_capacity(count);
-    let mut buf = [0u8; ENTRY_BYTES];
+    let mut buf = [0u8; DISK_ENTRY_BYTES];
     for _ in 0..count {
         r.read_exact(&mut buf)?;
         out.push(Entry::unpack_le(&buf));
@@ -373,26 +373,26 @@ impl NovelFileReader {
 }
 
 fn novel_entry_count(path: &Path) -> io::Result<u64> {
-    use super::btree::ENTRY_BYTES;
+    use super::btree::DISK_ENTRY_BYTES;
     let len = std::fs::metadata(path)?.len();
-    if len % ENTRY_BYTES as u64 != 0 {
+    if len % DISK_ENTRY_BYTES as u64 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("novel file {path:?} size {len} is not a multiple of {ENTRY_BYTES}"),
+            format!("novel file {path:?} size {len} is not a multiple of {DISK_ENTRY_BYTES}"),
         ));
     }
-    Ok(len / ENTRY_BYTES as u64)
+    Ok(len / DISK_ENTRY_BYTES as u64)
 }
 
 impl Iterator for NovelFileReader {
     type Item = io::Result<Entry>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        use super::btree::ENTRY_BYTES;
+        use super::btree::DISK_ENTRY_BYTES;
         if self.remaining == 0 {
             return None;
         }
-        let mut buf = [0u8; ENTRY_BYTES];
+        let mut buf = [0u8; DISK_ENTRY_BYTES];
         match self.reader.read_exact(&mut buf) {
             Ok(()) => {
                 self.remaining -= 1;
@@ -514,7 +514,7 @@ mod tests {
         let path = dir.join("novel_bad.run");
         std::fs::write(
             &path,
-            vec![0u8; crate::candidate_ext::btree::ENTRY_BYTES - 1],
+            vec![0u8; crate::candidate_ext::btree::DISK_ENTRY_BYTES - 1],
         )
         .unwrap();
 

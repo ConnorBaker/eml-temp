@@ -20,7 +20,7 @@
 #include <tuple>
 #include <type_traits>
 
-#include "../syntax/eml/kinds.cuh"
+#include "syntax/eml/kinds.cuh"
 #include "errors.cuh"
 // Note: `input_kinds` / `output_kind` member aliases name syntax-layer
 // Kind tags (`syntax::eml::Rat`). This is a SYNTAX coupling, inherent

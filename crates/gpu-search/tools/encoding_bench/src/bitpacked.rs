@@ -153,7 +153,7 @@ fn emit_cached(
         catalan::Shape::Internal(l, r) => {
             emit_cached(l, leaves_bits, leaf_idx, out, write_pos);
             emit_cached(r, leaves_bits, leaf_idx, out, write_pos);
-            out[*write_pos] = crate::shape::OP_EML;
+            out[*write_pos] = crate::shape::OP_BASIS;
             *write_pos += 1;
         }
     }

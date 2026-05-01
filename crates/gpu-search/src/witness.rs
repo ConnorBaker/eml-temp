@@ -10,10 +10,6 @@ use expr_dag::kernel_syntax::KernelBasis;
 
 /// Basis witness opcode: pop the basis arity's children, combine.
 pub const OP_BASIS_WITNESS: u8 = 255;
-/// OP_EML: pop two, combine.
-pub const OP_EML_WITNESS: u8 = OP_BASIS_WITNESS;
-/// OP_TT: pop three, combine.
-pub const OP_TT_WITNESS: u8 = OP_BASIS_WITNESS;
 
 /// Leaf-kind byte in an EML witness bytecode.
 pub const LEAF_ONE: u8 = 0;

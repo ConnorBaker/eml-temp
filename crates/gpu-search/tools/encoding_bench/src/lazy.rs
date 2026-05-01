@@ -19,7 +19,7 @@
 //! j           = pair_idx % num_b
 //! w_a         = layer[k_a].arena[i*k_a .. (i+1)*k_a]
 //! w_b         = layer[k_b].arena[j*k_b .. (j+1)*k_b]
-//! output      = w_a ++ w_b ++ OP_EML
+//! output      = w_a ++ w_b ++ OP_BASIS
 //! ```
 //!
 //! This is "recursive" in the sense that the parent witness bytes
@@ -48,7 +48,7 @@ use rustc_hash::FxHasher;
 use std::hash::BuildHasherDefault;
 
 use crate::dump_reader::DumpBundle;
-use crate::shape::{K17, OP_EML, split_length};
+use crate::shape::{K17, OP_BASIS, split_length};
 
 type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
@@ -141,7 +141,7 @@ impl LazyArena {
             let w_a = &w[..k_a as usize];
             let w_b = &w[k_a as usize..(k_a + k_b) as usize];
             // OP byte is w[16], asserted below.
-            debug_assert_eq!(w[16], OP_EML, "K=17 witness must end in OP_EML");
+            debug_assert_eq!(w[16], OP_BASIS, "K=17 witness must end in OP_BASIS");
 
             let d_idx = decomp_of(k_a).expect("decomp must exist for k_a");
             let parent_a_map = per_layer_index[k_a as usize]
@@ -215,7 +215,7 @@ impl LazyArena {
         let wb = lb.witness(jb as usize);
         out[..ka].copy_from_slice(wa);
         out[ka..ka + kb].copy_from_slice(wb);
-        out[ka + kb] = OP_EML;
+        out[ka + kb] = OP_BASIS;
     }
 }
 

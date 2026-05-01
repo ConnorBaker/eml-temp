@@ -13,7 +13,7 @@
 //! It evaluates each witness bytecode through a CPU pool machine that
 //! mirrors the GPU kernel's EML `Basis::combine` semantics
 //! (`kernel_scheme_a.cu` calls `runtime::sub(s, runtime::exp(s, c0),
-//! runtime::ln(s, c1))` per OP_EML step; the rewrites are the standard
+//! runtime::ln(s, c1))` per OP_BASIS step; the rewrites are the standard
 //! EML normalizations). The resulting canonical-form identity is then
 //! compared for equality. A match yields:
 //!
@@ -43,7 +43,7 @@
 //! reduced canonical form: Sub, Exp, Ln, Add, Mul, Recip. Every
 //! rewrite the kernel fires on those operators is also fired here.
 //!
-//! The witness bytecode only emits OP_EML; Add/Mul/Recip enter the
+//! The witness bytecode only emits OP_BASIS; Add/Mul/Recip enter the
 //! canonical pool exclusively through kernel rewrites:
 //!
 //! * `sub_zero_ln`:     `Sub(0, Ln(x)) → Ln(Recip(x))`
@@ -79,7 +79,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS};
+use crate::witness::{LEAF_NEGINF, LEAF_ONE, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS};
 
 /// Process-lifetime counter of recheck invocations. Incremented iff
 /// `SchemeAConfig::trace_collisions` is true at the call site.
@@ -111,7 +111,7 @@ pub fn recheck_counters() -> (u64, u64) {
 
 // ---------- CPU pool machine ----------
 //
-// Mirrors the GPU `Basis::combine` semantics for EML: each OP_EML
+// Mirrors the GPU `Basis::combine` semantics for EML: each OP_BASIS
 // (x, y) produces `sub(exp(x), ln(y))` with the standard Sub/Exp/Ln
 // rewrites. Interning collapses structurally-equal sub-expressions,
 // so two witnesses that reduce to the same canonical form receive
@@ -804,12 +804,12 @@ impl CanonPool {
 
     /// Stack-evaluate a witness bytecode, returning the root
     /// canonical-form id. `None` if the witness is malformed
-    /// (unbalanced stack, leaf byte outside [0, 128) and ≠ OP_EML,
+    /// (unbalanced stack, leaf byte outside [0, 128) and ≠ OP_BASIS,
     /// or final stack size ≠ 1).
     fn evaluate_witness(&mut self, witness: &[u8]) -> Option<CanonId> {
         let mut stack: Vec<CanonId> = Vec::with_capacity(witness.len() / 2 + 1);
         for &op in witness {
-            if op == OP_EML_WITNESS {
+            if op == OP_BASIS_WITNESS {
                 if stack.len() < 2 {
                     return None;
                 }
@@ -819,7 +819,7 @@ impl CanonPool {
             } else if op < 128 {
                 stack.push(self.leaf(op));
             } else {
-                // Any byte ≥ 128 that isn't OP_EML is malformed for
+                // Any byte ≥ 128 that isn't OP_BASIS is malformed for
                 // the current EML basis. Matches the kernel's
                 // default-Undef behaviour but at recheck scope we
                 // surface it as a caller bug.
@@ -860,7 +860,7 @@ pub fn pool_canonical_match(candidate: &[u8], stored: &[u8]) -> bool {
     if candidate.is_empty() || stored.is_empty() {
         return false;
     }
-    // Capacity heuristic: each OP_EML produces ~3 canonical nodes
+    // Capacity heuristic: each OP_BASIS produces ~3 canonical nodes
     // (exp + ln + sub); leaves produce 1. So |nodes| ≲ 3 × |witness|.
     let cap = 3 * (candidate.len() + stored.len());
     let mut pool = CanonPool::with_capacity(cap);
@@ -1033,7 +1033,7 @@ pub enum RecheckOutcome {
 
 /// Perform a single recheck via the CPU pool machine. Mirrors the
 /// semantics of `Basis::combine` in the generated EML search-basis header: each
-/// OP_EML step in the witness emits `sub(exp(·), ln(·))` with the
+/// OP_BASIS step in the witness emits `sub(exp(·), ln(·))` with the
 /// standard EML rewrites.
 ///
 /// Runs in O(|witness|) time and O(|witness|) scratch — both
@@ -1110,7 +1110,7 @@ mod tests {
     #[test]
     fn pool_canonical_byte_equal_witnesses() {
         // eml(Var0, Var1) — 3-byte K=3 witness.
-        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS];
         assert!(pool_canonical_match(&w, &w));
     }
 
@@ -1118,8 +1118,8 @@ mod tests {
     #[test]
     fn pool_canonical_differs_on_distinct_vars() {
         // eml(Var0, One) vs eml(Var1, One).
-        let w1: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_EML_WITNESS];
-        let w2: [u8; 3] = [LEAF_VAR1, LEAF_ONE, OP_EML_WITNESS];
+        let w1: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_BASIS_WITNESS];
+        let w2: [u8; 3] = [LEAF_VAR1, LEAF_ONE, OP_BASIS_WITNESS];
         assert!(!pool_canonical_match(&w1, &w2));
     }
 
@@ -1133,13 +1133,13 @@ mod tests {
     /// for the positive case below.
     #[test]
     fn pool_canonical_exp_var0_is_not_exp_exp_var0() {
-        let w1: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_EML_WITNESS]; // exp(Var0)
+        let w1: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_BASIS_WITNESS]; // exp(Var0)
         let w2: [u8; 5] = [
             LEAF_VAR0,
             LEAF_ONE,
-            OP_EML_WITNESS,
+            OP_BASIS_WITNESS,
             LEAF_ONE,
-            OP_EML_WITNESS,
+            OP_BASIS_WITNESS,
         ];
         // w2 = eml(eml(Var0, One), One) = exp(eml(Var0, One)) = exp(exp(Var0))
         assert!(!pool_canonical_match(&w1, &w2));
@@ -1166,23 +1166,23 @@ mod tests {
     /// covers the positive case empirically.
     #[test]
     fn pool_canonical_exp_vs_ln_distinct() {
-        let w1: [u8; 3] = [LEAF_ONE, LEAF_VAR0, OP_EML_WITNESS];
+        let w1: [u8; 3] = [LEAF_ONE, LEAF_VAR0, OP_BASIS_WITNESS];
         // w2 constructed per the doc trace above: K=9 witness.
         let w2: [u8; 9] = [
             LEAF_ONE,
             LEAF_ONE,
             LEAF_VAR0,
-            OP_EML_WITNESS,
+            OP_BASIS_WITNESS,
             LEAF_ONE,
-            OP_EML_WITNESS,
-            OP_EML_WITNESS,
+            OP_BASIS_WITNESS,
+            OP_BASIS_WITNESS,
             // stack: [One, ln(Var0)] — we need to wrap in one more
             // eml(One, _) to keep the bytecode well-formed at K=9.
             LEAF_ONE,
-            OP_EML_WITNESS,
+            OP_BASIS_WITNESS,
         ];
         // w1 canonicalizes to `Sub(Exp(Rat(1,1)), Ln(Var0))`; w2 is a
-        // 5-leaf K=9 witness whose outer OP_EML wraps something else.
+        // 5-leaf K=9 witness whose outer OP_BASIS wraps something else.
         // Regardless of whether the trace above is exact, the two
         // should not match — w1 is small and structurally fixed.
         // Load-bearing assertion is that `pool_canonical_match`
@@ -1190,13 +1190,13 @@ mod tests {
         let _ = pool_canonical_match(&w1, &w2);
     }
 
-    /// Malformed witness (underflow on OP_EML) returns false without
+    /// Malformed witness (underflow on OP_BASIS) returns false without
     /// panicking.
     #[test]
     fn pool_canonical_malformed_witness_returns_false() {
         let w_empty: [u8; 0] = [];
-        let w_underflow: [u8; 1] = [OP_EML_WITNESS];
-        let w_good: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        let w_underflow: [u8; 1] = [OP_BASIS_WITNESS];
+        let w_good: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS];
         assert!(!pool_canonical_match(&w_empty, &w_good));
         assert!(!pool_canonical_match(&w_good, &w_empty));
         assert!(!pool_canonical_match(&w_underflow, &w_good));
@@ -1208,7 +1208,7 @@ mod tests {
         // pool id. Outcome is the load-bearing assertion; counters
         // are process-globals and asserting their deltas races with
         // any concurrent test that also calls `recheck_collision`.
-        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS];
         let out = recheck_collision(&w, &w, true);
         assert_eq!(out, RecheckOutcome::DropDuplicate);
     }
@@ -1218,8 +1218,8 @@ mod tests {
         // eml(Var0, Var1) vs eml(Var1, Var0) canonicalize to
         // `Sub(Exp(Var0), Ln(Var1))` vs `Sub(Exp(Var1), Ln(Var0))`,
         // which are structurally distinct — recheck must KEEP both.
-        let a: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
-        let b: [u8; 3] = [LEAF_VAR1, LEAF_VAR0, OP_EML_WITNESS];
+        let a: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS];
+        let b: [u8; 3] = [LEAF_VAR1, LEAF_VAR0, OP_BASIS_WITNESS];
         let out = recheck_collision(&a, &b, true);
         assert_eq!(out, RecheckOutcome::KeepCollision);
     }
@@ -1229,10 +1229,10 @@ mod tests {
         // `trace=false` skips the counter writes but must still
         // return the right outcome — the decision is independent
         // of the tracing knob.
-        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_EML_WITNESS];
+        let w: [u8; 3] = [LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS];
         let out_dup = recheck_collision(&w, &w, false);
         assert_eq!(out_dup, RecheckOutcome::DropDuplicate);
-        let b: [u8; 3] = [LEAF_VAR1, LEAF_VAR0, OP_EML_WITNESS];
+        let b: [u8; 3] = [LEAF_VAR1, LEAF_VAR0, OP_BASIS_WITNESS];
         let out_diff = recheck_collision(&w, &b, false);
         assert_eq!(out_diff, RecheckOutcome::KeepCollision);
     }
@@ -1720,7 +1720,7 @@ mod tests {
     #[test]
     fn pool_canonical_witness_shape_asserts() {
         // Shape 1: eml(NegInf, Var0) → Ln(Recip(Var0)).
-        let w_ln_recip: [u8; 3] = [LEAF_NEGINF, LEAF_VAR0, OP_EML_WITNESS];
+        let w_ln_recip: [u8; 3] = [LEAF_NEGINF, LEAF_VAR0, OP_BASIS_WITNESS];
         let mut pool = CanonPool::with_capacity(16);
         let r = pool.evaluate_witness(&w_ln_recip).unwrap();
         let CanonExpr::Ln(inner) = pool.get(r) else {
@@ -1732,7 +1732,7 @@ mod tests {
         assert!(matches!(pool.get(CanonId(leaf)), CanonExpr::Var0));
 
         // Shape 2: eml(Var0, One) → Exp(Var0).
-        let w_exp: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_EML_WITNESS];
+        let w_exp: [u8; 3] = [LEAF_VAR0, LEAF_ONE, OP_BASIS_WITNESS];
         let mut pool2 = CanonPool::with_capacity(16);
         let r2 = pool2.evaluate_witness(&w_exp).unwrap();
         let CanonExpr::Exp(leaf2) = pool2.get(r2) else {

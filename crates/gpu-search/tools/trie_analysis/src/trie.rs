@@ -5,7 +5,7 @@
 //! Witness encoding (from `crates/gpu-search/src/launch_frontier.rs`):
 //! - Bytes 0-3 are leaves: `LEAF_ONE=0`, `LEAF_VAR0=1`, `LEAF_VAR1=2`,
 //!   `LEAF_NEGINF=3`.
-//! - Byte 255 is `OP_EML`.
+//! - Byte 255 is `OP_BASIS`.
 //! - A witness at layer `k` is exactly `k` bytes in postorder.
 //!
 //! Subtree extraction. Since the witness is postorder, the subtree
@@ -17,7 +17,7 @@
 
 use rustc_hash::FxHashMap;
 
-pub const OP_EML: u8 = 255;
+pub const OP_BASIS: u8 = 255;
 
 /// A subtree's byte sequence and metadata (root layer).
 pub type SubtreeKey = Vec<u8>;
@@ -32,7 +32,7 @@ pub fn is_leaf_byte(b: u8) -> bool {
 
 #[inline]
 pub fn is_op_byte(b: u8) -> bool {
-    b == OP_EML
+    b == OP_BASIS
 }
 
 /// Computes the subtree size rooted at each byte position of a
@@ -51,8 +51,8 @@ pub fn compute_subtree_sizes(witness: &[u8], sizes: &mut Vec<u32>) {
             sizes.push(1);
             stack.push(1);
         } else if is_op_byte(b) {
-            let right = stack.pop().expect("OP_EML with empty stack");
-            let left = stack.pop().expect("OP_EML with only one operand");
+            let right = stack.pop().expect("OP_BASIS with empty stack");
+            let left = stack.pop().expect("OP_BASIS with only one operand");
             let size = left + right + 1;
             sizes.push(size);
             stack.push(size);

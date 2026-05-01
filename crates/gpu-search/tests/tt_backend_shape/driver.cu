@@ -4,9 +4,9 @@
 // generic decision / hylo / konts / alg_entry templates can all be
 // instantiated against `tt_tag` without errors.
 //
-// Does NOT build the full TT search kernel; that is covered by
-// tt_search_basis.cuh and the Rust launcher tests. This scaffold keeps
-// the lower backend contract cheap to diagnose in isolation.
+// Does NOT build the full TT search kernel; that is covered by the generated
+// TT search-basis header and the Rust launcher tests. This scaffold keeps the
+// lower backend contract cheap to diagnose in isolation.
 
 #include <tuple>
 #include <type_traits>
@@ -16,11 +16,11 @@
 #include "../../src/backend/gpu/decision.cuh"
 #include "../../src/backend/gpu/hylo.cuh"
 #include "../../src/backend/gpu/konts.cuh"
-#include "../../src/backend/gpu/tt/handlers.cuh"
-#include "../../src/backend/gpu/tt/alg.cuh"
-#include "../../src/backend/gpu/tt/pool.cuh"
-#include "../../src/backend/gpu/tt/supported_shapes.cuh"
-#include "../../src/backend/gpu/tt/traits.cuh"
+#include "backend/gpu/tt/handlers.cuh"
+#include "backend/gpu/tt/alg.cuh"
+#include "backend/gpu/tt/pool.cuh"
+#include "backend/gpu/tt/supported_shapes.cuh"
+#include "backend/gpu/tt/traits.cuh"
 
 // ---------- Trait completeness ----------
 //

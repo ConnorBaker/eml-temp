@@ -9,8 +9,8 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "../syntax/eml/kinds.cuh"
-#include "../syntax/eml/expr.cuh"
+#include "syntax/eml/kinds.cuh"
+#include "syntax/eml/expr.cuh"
 
 namespace rewrite::predicates {
 

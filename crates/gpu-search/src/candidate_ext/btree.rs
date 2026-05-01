@@ -84,10 +84,6 @@ pub struct Entry {
 /// in-memory footprint (use [`std::mem::size_of::<Entry>`] for that).
 pub const DISK_ENTRY_BYTES: usize = 32;
 
-/// Backwards-compatible alias; new code should prefer
-/// [`DISK_ENTRY_BYTES`] or `std::mem::size_of::<Entry>()` directly.
-pub const ENTRY_BYTES: usize = DISK_ENTRY_BYTES;
-
 impl Entry {
     #[inline]
     pub fn new(fp: u128, d_idx: u16, pair_idx: PairIndex, form_class: u8) -> Self {
@@ -104,8 +100,8 @@ impl Entry {
     /// Used both by in-memory spills and by the k-way merge's
     /// output-stream writer.
     #[inline]
-    pub fn pack_le(&self) -> [u8; ENTRY_BYTES] {
-        let mut out = [0u8; ENTRY_BYTES];
+    pub fn pack_le(&self) -> [u8; DISK_ENTRY_BYTES] {
+        let mut out = [0u8; DISK_ENTRY_BYTES];
         out[0..16].copy_from_slice(&self.fp.to_le_bytes());
         out[16..18].copy_from_slice(&self.d_idx.to_le_bytes());
         out[18..26].copy_from_slice(&self.pair_idx.to_le_bytes());
@@ -115,9 +111,9 @@ impl Entry {
 
     /// Unpack from the fixed 32-byte on-disk layout. No bounds
     /// checking beyond the slice length; callers must pass exactly
-    /// `ENTRY_BYTES` bytes.
+    /// `DISK_ENTRY_BYTES` bytes.
     #[inline]
-    pub fn unpack_le(bytes: &[u8; ENTRY_BYTES]) -> Self {
+    pub fn unpack_le(bytes: &[u8; DISK_ENTRY_BYTES]) -> Self {
         let mut fp_arr = [0u8; 16];
         fp_arr.copy_from_slice(&bytes[0..16]);
         let mut d_arr = [0u8; 2];
@@ -259,7 +255,7 @@ impl EarlyAggBtree {
 
     /// Sort + dedup + write the sorted entries to `writer`. The output
     /// stream is prefixed with a 12-byte header (4-byte magic + 8-byte
-    /// count) and followed by `entry_count × ENTRY_BYTES` bytes of packed
+    /// count) and followed by `entry_count × DISK_ENTRY_BYTES` bytes of packed
     /// entries. Matches the format [`crate::candidate_ext::spill::SpillRun::open`]
     /// expects.
     ///
@@ -271,7 +267,7 @@ impl EarlyAggBtree {
         // Header: 4-byte magic + 8-byte count. Little-endian.
         writer.write_all(&super::spill::SPILL_MAGIC)?;
         writer.write_all(&(count as u64).to_le_bytes())?;
-        // Body: ENTRY_BYTES per entry. Write in buffered chunks to avoid
+        // Body: DISK_ENTRY_BYTES per entry. Write in buffered chunks to avoid
         // per-entry syscall overhead.
         for e in &self.entries {
             let buf = e.pack_le();
@@ -316,7 +312,6 @@ mod tests {
         // The on-disk layout carries a 64-bit pair index. The budget
         // check still uses the in-memory size.
         assert_eq!(DISK_ENTRY_BYTES, 32);
-        assert_eq!(ENTRY_BYTES, DISK_ENTRY_BYTES);
         assert_eq!(std::mem::size_of::<Entry>(), 32);
     }
 
@@ -360,9 +355,9 @@ mod tests {
         assert_eq!(u64::from_le_bytes(count_bytes), 3);
         // Check body: first entry should have fp=100 (ascending sort).
         let first_entry_offset = 12;
-        let mut first_entry_bytes = [0u8; ENTRY_BYTES];
+        let mut first_entry_bytes = [0u8; DISK_ENTRY_BYTES];
         first_entry_bytes
-            .copy_from_slice(&data[first_entry_offset..first_entry_offset + ENTRY_BYTES]);
+            .copy_from_slice(&data[first_entry_offset..first_entry_offset + DISK_ENTRY_BYTES]);
         assert_eq!(Entry::unpack_le(&first_entry_bytes).fp, 100);
     }
 

@@ -32,14 +32,14 @@ fn hot_path_k17_single_eval(dag: &mut ExprDag) -> bool {
     // Evaluate the K=17 mul witness tree:
     // eml(eml(-∞, eml(eml(eml(1, eml(eml(1, eml(-∞, x)), 1)), y), 1)), 1)
     // which equals x*y = 6
-    let t1 = eml.apply(dag, neginf, x); // eml(-∞, x)
-    let t2 = eml.apply(dag, one, t1); // eml(1, eml(-∞, x))
-    let t3 = eml.apply(dag, t2, one); // eml(eml(1, eml(-∞, x)), 1)
-    let t4 = eml.apply(dag, one, t3); // eml(1, ...)
-    let t5 = eml.apply(dag, t4, y); // eml(..., y)
-    let t6 = eml.apply(dag, t5, one); // eml(..., 1)
-    let t7 = eml.apply(dag, neginf, t6); // eml(-∞, ...)
-    let result = eml.apply(dag, t7, one); // eml(..., 1)
+    let t1 = eml.apply_n(dag, &[neginf, x]); // eml(-∞, x)
+    let t2 = eml.apply_n(dag, &[one, t1]); // eml(1, eml(-∞, x))
+    let t3 = eml.apply_n(dag, &[t2, one]); // eml(eml(1, eml(-∞, x)), 1)
+    let t4 = eml.apply_n(dag, &[one, t3]); // eml(1, ...)
+    let t5 = eml.apply_n(dag, &[t4, y]); // eml(..., y)
+    let t6 = eml.apply_n(dag, &[t5, one]); // eml(..., 1)
+    let t7 = eml.apply_n(dag, &[neginf, t6]); // eml(-∞, ...)
+    let result = eml.apply_n(dag, &[t7, one]); // eml(..., 1)
 
     dag.is_rat(result, 6, 1) // should be true: 2*3 = 6
 }
@@ -55,10 +55,10 @@ fn hot_path_k17_nonmatch(dag: &mut ExprDag) -> bool {
     let y = dag.rat(3, 1);
 
     // A typical non-matching K=9 tree (no NegInf): eml(eml(eml(eml(x, y), x), y), one)
-    let t1 = eml.apply(dag, x, y);
-    let t2 = eml.apply(dag, t1, x);
-    let t3 = eml.apply(dag, t2, y);
-    let result = eml.apply(dag, t3, one);
+    let t1 = eml.apply_n(dag, &[x, y]);
+    let t2 = eml.apply_n(dag, &[t1, x]);
+    let t3 = eml.apply_n(dag, &[t2, y]);
+    let result = eml.apply_n(dag, &[t3, one]);
 
     dag.is_rat(result, 6, 1) // false: this tree doesn't compute x*y
 }
@@ -71,10 +71,10 @@ fn eml_apply_chain(dag: &mut ExprDag) -> NodeId {
     let one = dag.rat(1, 1);
     let x = dag.rat(2, 1);
     // 4 chained EML applications (K=9)
-    let t1 = eml.apply(dag, one, x);
-    let t2 = eml.apply(dag, t1, one);
-    let t3 = eml.apply(dag, one, t2);
-    eml.apply(dag, t3, one)
+    let t1 = eml.apply_n(dag, &[one, x]);
+    let t2 = eml.apply_n(dag, &[t1, one]);
+    let t3 = eml.apply_n(dag, &[one, t2]);
+    eml.apply_n(dag, &[t3, one])
 }
 
 /// Isolate: just intern (hash + probe + insert)

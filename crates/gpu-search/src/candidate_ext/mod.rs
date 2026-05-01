@@ -50,7 +50,7 @@ pub mod merge;
 pub mod registry;
 pub mod spill;
 
-pub use btree::{ENTRY_BYTES, EarlyAggBtree, Entry};
+pub use btree::{DISK_ENTRY_BYTES, EarlyAggBtree, Entry};
 pub use driver::{
     CandidateExtConfig, CandidateExtResult, CandidateExtWorkspace, LayerExtTiming,
     run_candidate_ext_search, run_candidate_ext_search_for_basis,

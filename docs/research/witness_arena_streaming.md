@@ -27,7 +27,7 @@ load-bearing for:
 2. **Target-witness reconstruction.** When the target fingerprint
    appears at layer `k`, the target-witness reconstruction block
    in `launch_frontier.rs` concatenates the two parent witnesses
-   plus `OP_EML_WITNESS`. One random read per decomposition at
+   plus `OP_BASIS_WITNESS`. One random read per decomposition at
    the layer the target is hit, not per form.
 3. **`equiv_audit` post-processing.** The audit driver in
    `crates/gpu-search/src/equiv_audit.rs` iterates every witness
@@ -149,8 +149,7 @@ because decomps are odd-odd (see §3.a), so PCIe upload time is
   Not streaming-friendly at the block sizes we want. Rejected for
   GPU-upload path.
 
-- **DEFLATE / gzip.** Zstd supersedes everywhere except in legacy
-  pipelines.
+- **DEFLATE / gzip.** Zstd supersedes it for this pipeline.
 
 ### GPU-side decompression
 
@@ -306,7 +305,7 @@ LEAF_ONE    = 0
 LEAF_VAR0   = 1
 LEAF_VAR1   = 2
 LEAF_NEGINF = 3
-OP_EML      = 255
+OP_BASIS      = 255
 ```
 
 A witness at layer `k` is exactly `k` bytes. At layer `k` the
@@ -418,7 +417,7 @@ expect:
   children, so `Mul(Var0, Var1)` and `Mul(Var1, Var0)` never
   coexist in the arena — the structural diversity is already
   canonicalized.
-- **OP_EML bytes are positional noise.** In a k-byte witness at
+- **OP_BASIS bytes are positional noise.** In a k-byte witness at
   canonical stack-machine ordering, the positions of OP bytes
   are determined by the tree shape (Catalan-enumerated). They
   carry no per-witness entropy *given the tree shape*, but the
@@ -827,7 +826,7 @@ internal node stores `(left_child_idx, right_child_idx)` or
 `(leaf_byte, —)`; each canonical form is a single root index.
 Since the witness is already in postfix form, the trie is built
 bottom-up during the existing `par_chunks_mut` arena fill — each
-chunk's final byte is OP_EML, the preceding `k-1` bytes split
+chunk's final byte is OP_BASIS, the preceding `k-1` bytes split
 into left and right subtree witnesses (which were already
 canonicalized by R_{k_a} and R_{k_b}).
 
@@ -1282,7 +1281,7 @@ packed leaves are themselves already entropy-coded).
 **Sketch.** Full hash-cons: every distinct subtree (across
 layers) is interned once; each canonical form is represented by
 a root-index into the global DAG. The DAG is node-homogeneous:
-one table of `(kind, left, right)` triples, `kind ∈ {Leaf0-3, OP_EML}`.
+one table of `(kind, left, right)` triples, `kind ∈ {Leaf0-3, OP_BASIS}`.
 
 This is the full-fat version of Candidate B — Candidate B
 shares *suffix* (recursively-constructed nodes near leaves);
@@ -1388,7 +1387,7 @@ let wa = src.witnesses_a[i * stride_a .. (i+1) * stride_a];
 let wb = src.witnesses_b[j * stride_b .. (j+1) * stride_b];
 out_slice[..wa.len()].copy_from_slice(wa);
 out_slice[wa.len() .. wa.len() + wb.len()].copy_from_slice(wb);
-out_slice[wa.len() + wb.len()] = OP_EML_WITNESS;
+out_slice[wa.len() + wb.len()] = OP_BASIS_WITNESS;
 ```
 
 Under Candidate E, we store only `(decomp_idx, pair_idx)` per
@@ -1415,7 +1414,7 @@ transiently. See "Peak host RAM" below for the breakdown.
 2. Map to `(layer_a, i, layer_b, j)` via `decomps[d_idx]`.
 3. Recursively reconstruct witness for `(layer_a, i)` and
    `(layer_b, j)`.
-4. Concatenate + OP_EML.
+4. Concatenate + OP_BASIS.
 
 Per-reconstruction cost: O(number-of-OP-bytes) = O((k-1)/2) =
 O(k) recursive descents, each doing O(1) lookups. At K=21:

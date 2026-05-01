@@ -372,11 +372,6 @@ enum Commands {
         /// K values to run (comma-separated). For arity m, valid K satisfy K = m*n + 1.
         #[arg(long, default_value = "3,5,7,9,11,13,15")]
         k_list: String,
-        /// Treat leaves as the one-variable alphabet.
-        ///
-        /// Deprecated alias for `--target-vars 1`.
-        #[arg(long = "vars1-leaves", alias = "unary-leaves")]
-        vars1_leaves: bool,
         /// Number of target variables in the leaf alphabet.
         ///
         /// Defaults to 2 for historical pilot runs; TT also supports 3.
@@ -393,8 +388,7 @@ enum Commands {
         cost: String,
         /// Custom rule files to load. If omitted, reductions use the
         /// generated kernel-rule oracle for the selected base. Passing
-        /// files opts into the legacy/custom `assemble_preamble` path
-        /// and the files' vocabulary.
+        /// files opts into `assemble_preamble` with the files' vocabulary.
         #[arg(long, num_args = 1..)]
         rules: Vec<String>,
         /// Output directory for bench_c files
@@ -1067,12 +1061,11 @@ fn main() {
         Commands::Pilot {
             base,
             k_list,
-            vars1_leaves,
             target_vars,
         } => {
             #[cfg(not(feature = "gpu"))]
             {
-                let _ = (base, k_list, vars1_leaves, target_vars);
+                let _ = (base, k_list, target_vars);
                 eprintln!("pilot requires --features gpu");
                 std::process::exit(1);
             }
@@ -1102,18 +1095,7 @@ fn main() {
                     std::process::exit(1);
                 }
                 let base_obj = resolve_base(&base);
-                let target_vars = match (target_vars, vars1_leaves) {
-                    (Some(vars), true) if vars != 1 => {
-                        eprintln!(
-                            "pilot: --vars1-leaves is an alias for --target-vars 1; \
-                             got conflicting --target-vars {vars}"
-                        );
-                        std::process::exit(1);
-                    }
-                    (Some(vars), _) => vars,
-                    (None, true) => 1,
-                    (None, false) => 2,
-                };
+                let target_vars = target_vars.unwrap_or(2);
                 if target_vars == 0 {
                     eprintln!("pilot: --target-vars must be at least 1");
                     std::process::exit(1);

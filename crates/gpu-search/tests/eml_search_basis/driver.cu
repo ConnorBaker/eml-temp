@@ -1,4 +1,4 @@
-#include "../../src/eml_search_basis.cuh"
+#include "generated_search_basis_eml.cuh"
 #include "../search_basis_test_helpers.cuh"
 
 extern "C" __global__ void eml_search_basis_correctness(uint32_t* out) {

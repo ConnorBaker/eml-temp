@@ -16,7 +16,7 @@
 //! `cargo test --release -p gpu-search --test dump_k17_frontier --
 //! --ignored`, 91,392,648 × 17 B ≈ 1.55 GiB). K=19 builds synthetic
 //! 19-byte witnesses by concatenating two random K=17 witnesses with
-//! a trailing `OP_EML_WITNESS` byte — this exercises the pool
+//! a trailing `OP_BASIS_WITNESS` byte — this exercises the pool
 //! machine on a 19-byte bytecode at full cost (real K=19 witnesses
 //! would share interned substructure more aggressively, so these
 //! synthetic witnesses OVERESTIMATE the actual K=19 rebuild cost;
@@ -41,12 +41,12 @@ use gpu_search::scheme_a::recheck::{
 };
 
 /// Byte opcode that the EML search basis emits for the `eml(x,y)`
-/// combine step. Mirrors `OP_EML_WITNESS` in
+/// combine step. Mirrors `OP_BASIS_WITNESS` in
 /// `crates/gpu-search/src/launch_frontier.rs` (private to that crate,
 /// so the constant is reproduced verbatim here). A drift check is
 /// cheap: any change to the kernel's OP byte would break the K=17
 /// dump's arena layout and the `recheck.rs` tests in the same commit.
-const OP_EML_WITNESS: u8 = 255;
+const OP_BASIS_WITNESS: u8 = 255;
 
 /// xorshift64 — matches `encoding_bench::bench::xorshift64` so pair
 /// streams are byte-reproducible across runs.
@@ -85,7 +85,7 @@ enum Kind {
     /// K=17 (load witnesses from the arena dump).
     K17,
     /// K=19 (synthetic: pair two random K=17 witnesses with a
-    /// trailing OP_EML byte — overestimates real K=19 rebuild cost).
+    /// trailing OP_BASIS byte — overestimates real K=19 rebuild cost).
     K19,
 }
 
@@ -117,7 +117,7 @@ struct Args {
 
 /// A flat witness arena — stride-N bytes per form, packed contiguously.
 /// For K=17 we load the dump as-is; for K=19 we synthesize a fresh
-/// arena with `OP_EML_WITNESS` appended to each 17-byte pair's
+/// arena with `OP_BASIS_WITNESS` appended to each 17-byte pair's
 /// concatenation (length 19).
 struct Arena {
     stride: usize,
@@ -154,7 +154,7 @@ fn load_k17(dump_dir: &PathBuf) -> Result<Arena> {
 /// Build a synthetic K=19 arena. For each target form, pick a random
 /// K=17 witness `wa` and a random leaf byte (from the first byte of
 /// another K=17 witness, which is guaranteed to be a valid leaf) and
-/// emit the 19-byte bytecode `[wa (17 bytes), leaf, OP_EML]` —
+/// emit the 19-byte bytecode `[wa (17 bytes), leaf, OP_BASIS]` —
 /// representing `eml(form_a, leaf)`.
 ///
 /// Stack discipline (critical — earlier drafts got the byte ORDER
@@ -163,7 +163,7 @@ fn load_k17(dump_dir: &PathBuf) -> Result<Arena> {
 ///
 /// - After the 17-byte K=17 witness: stack = `[form_a]`.
 /// - Push `leaf`: stack = `[form_a, form_leaf]`.
-/// - `OP_EML_WITNESS` pops 2, pushes `eml(form_a, form_leaf)`:
+/// - `OP_BASIS_WITNESS` pops 2, pushes `eml(form_a, form_leaf)`:
 ///   stack = `[form_k19]`.
 /// - End-of-witness stack size = 1 ⇒ valid bytecode.
 ///
@@ -183,11 +183,11 @@ fn build_synthetic_k19(k17: &Arena, num_forms: usize) -> Arena {
         let ib = (xorshift64(&mut state) % modulus) as usize;
         let wa = k17.witness(ia);
         let wb = k17.witness(ib);
-        // Byte order: [wa (17), leaf, OP_EML] — NOT [wa, OP_EML, leaf]
+        // Byte order: [wa (17), leaf, OP_BASIS] — NOT [wa, OP_BASIS, leaf]
         // (which underflows the evaluator stack and returns None).
         bytes.extend_from_slice(wa);
         bytes.push(wb[0]);
-        bytes.push(OP_EML_WITNESS);
+        bytes.push(OP_BASIS_WITNESS);
     }
     Arena { stride, bytes }
 }

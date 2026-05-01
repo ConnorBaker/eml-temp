@@ -495,7 +495,7 @@ Per-collision cost breaks into three components:
 
 1. **Witness-pool rebuild on CPU.** The rebuild replays the witness
    bytecode through a CPU mirror of `FlatPool<Policy>::intern`
-   (defined in `backend/gpu/pool_machine.cuh`). Each `OP_EML`
+   (defined in `backend/gpu/pool_machine.cuh`). Each `OP_BASIS`
    is one `intern_*` call plus surrounding `combine`
    bookkeeping; the
    intern body is a **linear scan** over `pool_size` comparing
@@ -509,7 +509,7 @@ Per-collision cost breaks into three components:
    ~128 × 4 B × 1 B/cycle/compare ≈ 500 ns per cold-cache intern.
    Pool entries ingrained warm drop that to ~50 ns/intern but the
    working set is still ~620 B of pool plus an intern-cap counter
-   per disc. K=17 rebuild (17 × `OP_EML` × per-intern linear scan
+   per disc. K=17 rebuild (17 × `OP_BASIS` × per-intern linear scan
    over a growing pool averaging ~60 entries): a point estimate is
    hard without the bench actually implemented. **Point estimate:
    ~8.5 µs/rebuild on cold cache, ~1 µs warm** (17 interns ×
@@ -1918,7 +1918,7 @@ Ran via `cargo run --release -p recheck-bench -- --mode all` (K=17)
 and `--k k19 --mode all` (K=19 synthetic).  N = 10⁶ pairs per block;
 pairs drawn deterministically from the 91.39 M × 17 B K=17 dump at
 `/tmp/eml_k17_dump/arena_k17_stride17.bin`.  The K=19 synthetic form
-is `[K=17_witness, leaf, OP_EML]` (stack-valid 19-byte bytecode
+is `[K=17_witness, leaf, OP_BASIS]` (stack-valid 19-byte bytecode
 representing `eml(form_a, leaf)`), which conservatively matches a real
 K=19 rebuild because the pool does the full K=17 work + one extra
 combine; real K=19 witnesses benefit from interned sub-structure, so

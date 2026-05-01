@@ -189,7 +189,7 @@ fn scheme_a_set_identity_k7() {
 
     // Two witness bytecodes of stride 7 that are clearly distinct:
     // eml(eml(Var0, Var0), eml(Var1, eml(Var0, Var1))) vs
-    // eml(eml(Var1, Var0), eml(Var0, eml(Var0, Var1))). OP_EML = 255.
+    // eml(eml(Var1, Var0), eml(Var0, eml(Var0, Var1))). OP_BASIS = 255.
     const OP: u8 = 255;
     let w1: [u8; 7] = [1, 1, OP, 2, 1, 2, OP];
     let w2: [u8; 7] = [2, 1, OP, 1, 1, 2, OP];

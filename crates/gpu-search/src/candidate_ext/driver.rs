@@ -103,7 +103,7 @@ pub struct LayerExtTiming {
 }
 
 impl LayerExtTiming {
-    /// Project to a [`LayerTiming`] for backwards-compat consumers.
+    /// Project to the shared [`LayerTiming`] summary.
     /// The external-sort-specific times (btree, spill, merge,
     /// registry_merge) are summed into the `dedup_ms` field so
     /// aggregate numbers are comparable between drivers.
@@ -762,7 +762,7 @@ fn run_single_layer<H: BasisFrontierHooks>(
             // crash the spill file may be partial but the next
             // run's fresh scratch dir would drop it anyway, so no
             // correctness cost.
-            let bytes_written = (count * super::btree::ENTRY_BYTES) as u64
+            let bytes_written = (count * super::btree::DISK_ENTRY_BYTES) as u64
                 + super::spill::SPILL_HEADER_BYTES as u64;
             timing.spill_ms += spill_start.elapsed().as_millis() as u64;
             timing.spill_count += 1;

@@ -279,28 +279,6 @@ degenerate:
     if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
 }
 
-// Back-compat alias used by the EML entry TU and older tests.
-template <class Basis>
-__device__ void frontier_join_kernel_impl(
-    const uint8_t* __restrict__ witnesses_a,
-    uint32_t       witness_len_a,
-    uint32_t       num_a,
-    const uint8_t* __restrict__ witnesses_b,
-    uint32_t       witness_len_b,
-    uint32_t       num_b,
-    uint64_t*      fingerprints_lo_out,
-    uint64_t*      fingerprints_hi_out,
-    uint8_t*       valid_out,
-    uint8_t*       form_class_out,
-    uint32_t*      overflow_count
-) {
-    frontier_join_kernel_binary_impl<Basis>(
-        witnesses_a, witness_len_a, num_a,
-        witnesses_b, witness_len_b, num_b,
-        fingerprints_lo_out, fingerprints_hi_out,
-        valid_out, form_class_out, overflow_count);
-}
-
 // One thread = one ordered (i, j, k) triple for a ternary basis.
 template <class Basis>
 __device__ void frontier_join_kernel_ternary_impl(

@@ -55,11 +55,6 @@ fn sexp_ast_to_c(expr: &Sexp, base: &dyn Base) -> Option<String> {
         for (idx, child) in children.iter().enumerate() {
             tpl = tpl.replace(&format!("{{{idx}}}"), child);
         }
-        if children.len() == 2 {
-            tpl = tpl
-                .replace("{L}", &children[0])
-                .replace("{R}", &children[1]);
-        }
         return Some(tpl);
     }
 
@@ -169,7 +164,7 @@ mod tests {
     use expr_dag::Eml;
 
     #[test]
-    fn codegen_accepts_legacy_and_kernel_vocabulary() {
+    fn codegen_accepts_source_and_kernel_vocabulary() {
         let eml = Eml;
         assert_eq!(sexp_to_c("(One)", &eml), "1.0");
         assert_eq!(sexp_to_c("(Var 0)", &eml), "x");

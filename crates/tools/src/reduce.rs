@@ -13,7 +13,7 @@ pub fn cmd_reduce(
 ) -> Result<()> {
     if rule_files.is_empty() {
         anyhow::bail!(
-            "rewrite-tools reduce is the legacy/custom reducer and requires explicit --rules; \
+            "rewrite-tools reduce requires explicit custom --rules; \
              use `tree-search reduce --base {}` for the generated kernel-rule oracle",
             base.name()
         );

@@ -43,13 +43,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::btree::{ENTRY_BYTES, Entry};
+use super::btree::{DISK_ENTRY_BYTES, Entry};
 
 /// 4-byte magic header at the start of each spill run. "ESP0" =
-/// "Early-aggregation SPill, version 0". Bumping the version byte is
-/// the only backwards-compatibility lever; the driver re-creates
-/// spill files from scratch on each run so old files on disk are
-/// harmless.
+/// "Early-aggregation SPill, version 0". The driver re-creates spill
+/// files from scratch on each run, so old files on disk are harmless.
 pub const SPILL_MAGIC: [u8; 4] = *b"ESP0";
 
 /// Header size in bytes: 4 (magic) + 8 (count) = 12.
@@ -94,7 +92,7 @@ impl SpillRun {
         file.read_exact(&mut count_bytes)?;
         let entry_count = u64::from_le_bytes(count_bytes);
         let expected_len = entry_count
-            .checked_mul(ENTRY_BYTES as u64)
+            .checked_mul(DISK_ENTRY_BYTES as u64)
             .and_then(|body| body.checked_add(SPILL_HEADER_BYTES as u64))
             .ok_or_else(|| {
                 io::Error::new(
@@ -111,7 +109,7 @@ impl SpillRun {
                 io::ErrorKind::InvalidData,
                 format!(
                     "spill run {:?}: file size {actual_len} does not match header count \
-                     {entry_count} × {ENTRY_BYTES} bytes plus {SPILL_HEADER_BYTES}-byte header \
+                     {entry_count} × {DISK_ENTRY_BYTES} bytes plus {SPILL_HEADER_BYTES}-byte header \
                      ({expected_len})",
                     path
                 ),
@@ -136,7 +134,7 @@ impl SpillRun {
         Ok(SpillIter {
             reader,
             remaining,
-            buf: [0u8; ENTRY_BYTES],
+            buf: [0u8; DISK_ENTRY_BYTES],
         })
     }
 
@@ -166,7 +164,7 @@ impl SpillRun {
 pub struct SpillIter<'a> {
     reader: BufReader<&'a mut File>,
     remaining: u64,
-    buf: [u8; ENTRY_BYTES],
+    buf: [u8; DISK_ENTRY_BYTES],
 }
 
 impl<'a> Iterator for SpillIter<'a> {
@@ -267,7 +265,7 @@ mod tests {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&SPILL_MAGIC);
         bytes.extend_from_slice(&1u64.to_le_bytes());
-        bytes.extend_from_slice(&[0u8; ENTRY_BYTES - 1]);
+        bytes.extend_from_slice(&[0u8; DISK_ENTRY_BYTES - 1]);
         std::fs::write(&path, bytes).unwrap();
         let err = SpillRun::open(&path).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);

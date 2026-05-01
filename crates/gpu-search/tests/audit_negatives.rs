@@ -31,6 +31,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn src_include_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+}
+
+fn generated_include_dir() -> &'static str {
+    env!("GPU_SEARCH_GENERATED_INCLUDE_DIR")
+}
+
 #[test]
 fn negative_fragments_manifest_present() {
     let expected = &[
@@ -235,9 +243,8 @@ fn fragments_dir() -> PathBuf {
 }
 
 fn run_nvcc(frag_dir: &Path, tag: &str) -> std::process::Output {
-    // Wrapper lives in the same directory as fragments.cuh so the
-    // fragment's `#include "../../src/..."` resolves correctly. The
-    // name is unique per fragment so parallel test threads don't race.
+    // Wrapper lives next to fragments.cuh so each fragment can be selected
+    // by a per-run define without races between parallel test threads.
     let wrapper_name = format!("__audit_neg_wrapper_{}.cu", tag);
     let wrapper_path = frag_dir.join(&wrapper_name);
     let upper = tag.to_uppercase();
@@ -258,6 +265,10 @@ fn run_nvcc(frag_dir: &Path, tag: &str) -> std::process::Output {
         .arg("50")
         .arg("--ftemplate-depth")
         .arg("4096")
+        .arg("-I")
+        .arg(src_include_dir())
+        .arg("-I")
+        .arg(generated_include_dir())
         .arg("-o")
         .arg(&ptx_out)
         .arg(&wrapper_path)

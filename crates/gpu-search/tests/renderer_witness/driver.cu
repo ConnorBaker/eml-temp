@@ -18,9 +18,9 @@
 
 #include "../../src/rewrite/interpret_static.cuh"
 #include "../../src/rewrite/renderers.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
-#include "../../src/theory/eml/seeds.cuh"
-#include "../../src/theory/eml/theory.cuh"
+#include "syntax/eml/kinds.cuh"
+#include "theory/eml/seeds.cuh"
+#include "theory/eml/theory.cuh"
 // CostReport consumes `ShapeOf_t<Action>`, which resolves CallTree
 // plans via the per-theory `rewrite::canonical_plan<Raw*>`
 // specializations declared in `supported_shapes.cuh`. Without this
@@ -35,8 +35,8 @@
 // alg.cuh opens the namespace and defines `alg_index_v`, so it must
 // precede any inclusion of konts.cuh. `handlers.cuh` imposes the same
 // ordering (alg.cuh before supported_shapes.cuh).
-#include "../../src/backend/gpu/eml/alg.cuh"
-#include "../../src/backend/gpu/eml/supported_shapes.cuh"
+#include "backend/gpu/eml/alg.cuh"
+#include "backend/gpu/eml/supported_shapes.cuh"
 
 int main() {
     using theory::eml::EmlTheory;

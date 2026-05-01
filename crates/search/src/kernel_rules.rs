@@ -13,8 +13,7 @@ use crate::basis::SearchBasis;
 pub enum ReductionMode {
     /// Generated kernel-rule oracle for the selected basis.
     Kernel(SearchBasis),
-    /// Caller provided explicit rule files. This preserves the old
-    /// Herbie/custom-rule path, but it is no longer the default.
+    /// Caller provided explicit rule files.
     CustomRules,
 }
 
@@ -61,27 +60,17 @@ impl ReductionMode {
 
     pub fn cache_entry_compatible(
         self,
-        meta: Option<&ReductionCacheMeta>,
+        meta: &ReductionCacheMeta,
         current: &ReductionCacheMeta,
         reduction: &str,
     ) -> bool {
-        match (self, meta) {
-            (Self::Kernel(_), Some(meta)) => {
-                meta == current
-                    && parse(reduction).is_ok_and(|expr| match self {
-                        Self::Kernel(basis) => {
-                            is_kernel_expr_for_basis(&expr, basis.kernel_basis())
-                        }
-                        Self::CustomRules => unreachable!("matched kernel mode"),
-                    })
-            }
-            // Unversioned custom-rule rows predate rule hashing. They are
-            // readable for migration/debugging, but not compatible: otherwise
-            // an old reduction from an unknown rule set can be silently
-            // re-stamped as proven under today's explicit rules.
-            (Self::CustomRules, None) => false,
-            (Self::CustomRules, Some(meta)) => meta == current,
-            (Self::Kernel(_), None) => false,
+        if meta != current {
+            return false;
+        }
+        match self {
+            Self::Kernel(basis) => parse(reduction)
+                .is_ok_and(|expr| is_kernel_expr_for_basis(&expr, basis.kernel_basis())),
+            Self::CustomRules => true,
         }
     }
 
@@ -168,18 +157,17 @@ mod tests {
             basis: "eml".to_string(),
             rule_hash: "abc".to_string(),
         };
-        assert!(!mode.cache_entry_compatible(None, &current, "(Exp (Var0))"));
         assert!(!mode.cache_entry_compatible(
-            Some(&ReductionCacheMeta {
+            &ReductionCacheMeta {
                 rule_hash: "def".to_string(),
                 ..current.clone()
-            }),
+            },
             &current,
             "(Exp (Var0))"
         ));
-        assert!(!mode.cache_entry_compatible(Some(&current), &current, "(EML (Var 0) (Var 1))"));
-        assert!(!mode.cache_entry_compatible(Some(&current), &current, "(Var2)"));
-        assert!(mode.cache_entry_compatible(Some(&current), &current, "(Exp (Var0))"));
+        assert!(!mode.cache_entry_compatible(&current, &current, "(EML (Var 0) (Var 1))"));
+        assert!(!mode.cache_entry_compatible(&current, &current, "(Var2)"));
+        assert!(mode.cache_entry_compatible(&current, &current, "(Exp (Var0))"));
     }
 
     #[test]
@@ -196,14 +184,21 @@ mod tests {
     }
 
     #[test]
-    fn custom_rule_cache_requires_versioned_metadata() {
+    fn custom_rule_cache_requires_matching_metadata() {
         let mode = ReductionMode::CustomRules;
         let current = ReductionCacheMeta {
             mode: "custom".to_string(),
             basis: "eml".to_string(),
             rule_hash: "abc".to_string(),
         };
-        assert!(!mode.cache_entry_compatible(None, &current, "(Exp (Var 0))"));
-        assert!(mode.cache_entry_compatible(Some(&current), &current, "(Exp (Var 0))"));
+        assert!(!mode.cache_entry_compatible(
+            &ReductionCacheMeta {
+                rule_hash: "def".to_string(),
+                ..current.clone()
+            },
+            &current,
+            "(Exp (Var 0))"
+        ));
+        assert!(mode.cache_entry_compatible(&current, &current, "(Exp (Var 0))"));
     }
 }

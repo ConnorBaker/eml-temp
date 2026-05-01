@@ -14,16 +14,9 @@
 //! `Apply` ops: `num_leaves + num_internal = arity*n + 1` (since
 //! `num_leaves = (arity-1)*n + 1`).
 //!
-//! For binary (`arity = 2`), this is ordinary Catalan enumeration;
-//! `compile_shape(2, …)` reproduces the previous binary-only behavior.
 
 /// Opcode for the base-apply operation (arity-polymorphic).
-///
-/// `OP_EML` is preserved as an alias so equiv_audit / launch_frontier
-/// and other binary-era callers compile unchanged. Per-call arity is
-/// supplied by the base; the opcode itself is agnostic.
 pub const OP_APPLY: u8 = 255;
-pub const OP_EML: u8 = OP_APPLY;
 
 pub use expr_dag::shape::fuss_catalan_table;
 
@@ -104,18 +97,6 @@ pub fn compile_all_shapes_packed(arity: usize, num_leaves: u32, fc: &[u64]) -> (
     (num_instrs, packed)
 }
 
-/// Legacy binary-only shape compile (kept for callers that pass
-/// ordinary Catalan tables directly). Equivalent to
-/// `compile_shape(2, num_leaves, shape_rank, catalan)`.
-pub fn compile_shape_binary(num_leaves: u32, shape_rank: u64, catalan: &[u64]) -> Vec<u8> {
-    compile_shape(2, num_leaves, shape_rank, catalan)
-}
-
-/// Legacy binary-only all-shapes compile.
-pub fn compile_all_shapes_binary(num_leaves: u32, catalan: &[u64]) -> Vec<Vec<u8>> {
-    compile_all_shapes(2, num_leaves, catalan)
-}
-
 /// CPU stack-machine interpreter for bytecode verification.
 /// Evaluates a bytecode program with concrete f64 leaf values.
 ///
@@ -155,12 +136,6 @@ where
 
     debug_assert_eq!(sp, 1);
     stack[0]
-}
-
-/// Legacy binary-EML specialization of `eval_bytecode_f64_nary`.
-/// Preserved so existing tests keep working unchanged.
-pub fn eval_bytecode_f64(bytecode: &[u8], leaf_values: &[f64]) -> f64 {
-    eval_bytecode_f64_nary(2, bytecode, leaf_values, |cs| cs[0].exp() - cs[1].ln())
 }
 
 /// Evaluate a tree through the ExprDag using the Catalan unranking.
@@ -210,7 +185,7 @@ fn evaluate_tree_for_test(
                 leaf_values,
                 catalan,
             );
-            return eml.apply(dag, left, right);
+            return eml.apply_n(dag, &[left, right]);
         }
         remaining -= block;
         left_leaves += 1;
@@ -238,18 +213,18 @@ mod tests {
     fn bytecode_length() {
         let catalan = catalan_table(16);
         // K=3 → 2 leaves, 1 shape, bytecode length 3
-        let bc = compile_shape_binary(2, 0, &catalan);
+        let bc = compile_shape(2, 2, 0, &catalan);
         assert_eq!(bc.len(), 3);
 
         // K=5 → 3 leaves, 2 shapes, bytecode length 5
         for rank in 0..2 {
-            let bc = compile_shape_binary(3, rank, &catalan);
+            let bc = compile_shape(2, 3, rank, &catalan);
             assert_eq!(bc.len(), 5);
         }
 
         // K=7 → 4 leaves, 5 shapes, bytecode length 7
         for rank in 0..5 {
-            let bc = compile_shape_binary(4, rank, &catalan);
+            let bc = compile_shape(2, 4, rank, &catalan);
             assert_eq!(bc.len(), 7);
         }
     }
@@ -260,7 +235,7 @@ mod tests {
         for num_leaves in 2..=8u32 {
             let n = num_leaves as usize;
             for rank in 0..catalan[n - 1] {
-                let bc = compile_shape_binary(num_leaves, rank, &catalan);
+                let bc = compile_shape(2, num_leaves, rank, &catalan);
                 let mut last_leaf = None;
                 for &op in &bc {
                     if op != OP_APPLY {
@@ -390,7 +365,7 @@ mod tests {
             let mut total = 0u64;
 
             for shape in 0..num_shapes {
-                let bc = compile_shape_binary(num_leaves, shape, &catalan);
+                let bc = compile_shape(2, num_leaves, shape, &catalan);
 
                 for assign in 0..num_assignments {
                     // Decode leaf types
@@ -438,7 +413,9 @@ mod tests {
                                 }
                             })
                             .collect();
-                        let bc_result = eval_bytecode_f64(&bc, &f64_leaf_vals);
+                        let bc_result = eval_bytecode_f64_nary(2, &bc, &f64_leaf_vals, |cs| {
+                            cs[0].exp() - cs[1].ln()
+                        });
 
                         // Compare: if DAG gives a finite rational, bytecode should
                         // be close. DAG normalization (exp(ln(x))=x, a-a=0, etc.)

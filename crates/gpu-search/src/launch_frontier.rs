@@ -127,7 +127,6 @@ use crate::module_image::SCHEME_A;
 use crate::module_image::{KernelModuleSpec, frontier_module_for_base, load_kernel_module};
 pub use crate::witness::{
     LEAF_NEGINF, LEAF_ONE, LEAF_TT_NEGINF, LEAF_TT_VAR2, LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS,
-    OP_EML_WITNESS, OP_TT_WITNESS,
 };
 use crate::witness::{WitnessLeaf, WitnessSyntax};
 
@@ -436,8 +435,7 @@ impl FrontierLevel {
 
     /// Histogram of form classes in this layer. `counts[c]` is the
     /// number of forms whose root classifies to bucket `c`. Returns an
-    /// all-zero array if `form_classes` is empty (e.g., a legacy layer
-    /// constructed before the instrumentation landed).
+    /// all-zero array if `form_classes` is empty.
     ///
     /// Out-of-range bytes are a bug — the kernel should only ever emit
     /// bytes in `[0, NUM_FORM_CLASSES)`. Debug builds assert; release
@@ -2567,9 +2565,7 @@ pub(crate) fn packed_filtered_levels_at_pos<H: BasisFrontierHooks>(
     out
 }
 
-/// Binary EML compatibility wrapper used by Candidate-Ext and older
-/// tests. New arity-aware callers should use
-/// [`packed_filtered_levels_at_pos`].
+/// Binary convenience wrapper over [`packed_filtered_levels_at_pos`].
 #[allow(dead_code)]
 pub(crate) fn packed_filtered_right_levels<H: BasisFrontierHooks>(
     index: &FrontierIndex,
@@ -3338,7 +3334,7 @@ mod scheme_a_impl {
                                 let mut candidate_w = Vec::with_capacity(wa.len() + wb.len() + 1);
                                 candidate_w.extend_from_slice(wa);
                                 candidate_w.extend_from_slice(wb);
-                                candidate_w.push(OP_EML_WITNESS);
+                                candidate_w.push(OP_BASIS_WITNESS);
 
                                 // Scan the equal-fp range around `pos`.
                                 // `binary_search` returns any position
@@ -3436,7 +3432,7 @@ mod scheme_a_impl {
                     let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
                     w.extend_from_slice(wa);
                     w.extend_from_slice(wb);
-                    w.push(OP_EML_WITNESS);
+                    w.push(OP_BASIS_WITNESS);
                     w
                 };
                 if prev != Some(cfp) {
@@ -3492,7 +3488,7 @@ mod scheme_a_impl {
                         let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
                         w.extend_from_slice(wa);
                         w.extend_from_slice(wb);
-                        w.push(OP_EML_WITNESS);
+                        w.push(OP_BASIS_WITNESS);
                         target_witness = Some(w);
                     }
                 }
@@ -3517,7 +3513,7 @@ mod scheme_a_impl {
                     unsafe {
                         std::ptr::copy_nonoverlapping(wa.as_ptr(), dst, wa.len());
                         std::ptr::copy_nonoverlapping(wb.as_ptr(), dst.add(wa.len()), wb.len());
-                        dst.add(wa.len() + wb.len()).write(OP_EML_WITNESS);
+                        dst.add(wa.len() + wb.len()).write(OP_BASIS_WITNESS);
                     }
                 });
             // SAFETY: every row is fully written by the loop above.

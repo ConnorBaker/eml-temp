@@ -16,15 +16,15 @@
 
 #include "../../src/rewrite/interpret_static.cuh"
 #include "../../src/rewrite/renderers_egglog.cuh"
-#include "../../src/syntax/eml/kinds.cuh"
-#include "../../src/theory/eml/seeds.cuh"
-#include "../../src/theory/eml/theory.cuh"
+#include "syntax/eml/kinds.cuh"
+#include "theory/eml/seeds.cuh"
+#include "theory/eml/theory.cuh"
 // CallTree-shape rules in the theory (sub_ln_ln, add_ln_ln, recip_mul)
 // require the backend's canonical_plan specializations; see
 // `renderer_witness/driver.cu` for the same include ordering
 // constraint.
-#include "../../src/backend/gpu/eml/alg.cuh"
-#include "../../src/backend/gpu/eml/supported_shapes.cuh"
+#include "backend/gpu/eml/alg.cuh"
+#include "backend/gpu/eml/supported_shapes.cuh"
 
 int main() {
     using theory::eml::EmlTheory;
