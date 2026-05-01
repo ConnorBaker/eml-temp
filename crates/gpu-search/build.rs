@@ -2205,6 +2205,124 @@ fn write_generated_kernel_config(
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
 }
 
+struct KernelEntrypointArtifact {
+    module_name: String,
+    kernel_name: String,
+    ptx_path: String,
+    cubin_path: String,
+}
+
+fn kernel_entrypoint_artifacts(
+    out_dir: &str,
+    scheme_a_enabled: bool,
+) -> Vec<KernelEntrypointArtifact> {
+    let mut artifacts = Vec::new();
+    for (workload, basis, _target_vars, leaf_policy, _, entry_name) in
+        basis_kernel_specializations()
+    {
+        let stem = kernel_image_stem(basis, workload, leaf_policy);
+        artifacts.push(KernelEntrypointArtifact {
+            module_name: kernel_module_name(basis, workload, leaf_policy),
+            kernel_name: entry_name,
+            ptx_path: std::path::Path::new(out_dir)
+                .join(format!("{stem}.ptx"))
+                .display()
+                .to_string(),
+            cubin_path: std::path::Path::new(out_dir)
+                .join(format!("{stem}.cubin"))
+                .display()
+                .to_string(),
+        });
+    }
+    for &basis in KernelBasis::ALL {
+        if let (Some(stem), Some(entry_name), Some(module_name)) = (
+            frontier_kernel_image_stem(basis),
+            frontier_entry_name(basis),
+            frontier_module_name(basis),
+        ) {
+            artifacts.push(KernelEntrypointArtifact {
+                module_name,
+                kernel_name: entry_name,
+                ptx_path: std::path::Path::new(out_dir)
+                    .join(format!("{stem}.ptx"))
+                    .display()
+                    .to_string(),
+                cubin_path: std::path::Path::new(out_dir)
+                    .join(format!("{stem}.cubin"))
+                    .display()
+                    .to_string(),
+            });
+        }
+        if scheme_a_enabled {
+            if let (Some(stem), Some(entry_name), Some(module_name)) = (
+                frontier_fp64_kernel_image_stem(basis),
+                frontier_fp64_entry_name(basis),
+                frontier_fp64_module_name(basis),
+            ) {
+                artifacts.push(KernelEntrypointArtifact {
+                    module_name,
+                    kernel_name: entry_name,
+                    ptx_path: std::path::Path::new(out_dir)
+                        .join(format!("{stem}.ptx"))
+                        .display()
+                        .to_string(),
+                    cubin_path: std::path::Path::new(out_dir)
+                        .join(format!("{stem}.cubin"))
+                        .display()
+                        .to_string(),
+                });
+            }
+        }
+    }
+    for kernel_name in [
+        "scatter_kernel_naive",
+        "scatter_kernel_warp_aggregated",
+        "scatter_kernel_count_only",
+        "scatter_kernel_scatter_offsets",
+    ] {
+        artifacts.push(KernelEntrypointArtifact {
+            module_name: "scatter".to_string(),
+            kernel_name: kernel_name.to_string(),
+            ptx_path: std::path::Path::new(out_dir)
+                .join("kernel_scatter.ptx")
+                .display()
+                .to_string(),
+            cubin_path: std::path::Path::new(out_dir)
+                .join("kernel_scatter.cubin")
+                .display()
+                .to_string(),
+        });
+    }
+    artifacts
+}
+
+fn write_generated_kernel_artifacts(out_dir: &str, scheme_a_enabled: bool) {
+    let path = std::path::Path::new(out_dir).join("kernel_artifacts.rs");
+    let entries = kernel_entrypoint_artifacts(out_dir, scheme_a_enabled)
+        .into_iter()
+        .map(|artifact| {
+            format!(
+                "KernelEntrypointArtifact {{ module_name: {:?}, kernel_name: {:?}, \
+                 ptx_path: {:?}, cubin_path: {:?} }}",
+                artifact.module_name, artifact.kernel_name, artifact.ptx_path, artifact.cubin_path,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let contents = format!(
+        "#[derive(Clone, Copy, Debug, Eq, PartialEq)]\n\
+         pub struct KernelEntrypointArtifact {{\n\
+             pub module_name: &'static str,\n\
+             pub kernel_name: &'static str,\n\
+             pub ptx_path: &'static str,\n\
+             pub cubin_path: &'static str,\n\
+         }}\n\
+         pub const KERNEL_ENTRYPOINT_ARTIFACTS: &[KernelEntrypointArtifact] = &[{entries}];\n"
+    );
+    std::fs::write(&path, contents)
+        .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
+}
+
 fn write_generated_kernel_names(out_dir: &str) {
     let path = std::path::Path::new(out_dir).join("kernel_names.rs");
     let mut lines = vec![
@@ -2749,7 +2867,8 @@ fn main() {
     // dragging in the frontier kernel's template instantiations.
     let mut kernel_sources = rewrite_kernel_build_specs(&out_dir);
     kernel_sources.extend(frontier_kernel_build_specs(&out_dir));
-    if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
+    let scheme_a_enabled = std::env::var("CARGO_FEATURE_SCHEME_A").is_ok();
+    if scheme_a_enabled {
         kernel_sources.extend(frontier_fp64_kernel_build_specs(&out_dir));
     }
     kernel_sources.extend([KernelBuildSpec {
@@ -2761,6 +2880,7 @@ fn main() {
         env_suffix: "SCATTER".to_string(),
     }]);
     write_generated_kernel_modules(&out_dir, &kernel_sources);
+    write_generated_kernel_artifacts(&out_dir, scheme_a_enabled);
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_SCHEME_A");
     // Integration tests read the PTX paths via rustc-env vars
     // rather than re-deriving OUT_DIR at test time. One var per

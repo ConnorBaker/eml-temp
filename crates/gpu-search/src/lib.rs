@@ -131,6 +131,8 @@ pub mod kernels {
 }
 
 pub mod kernel_manifest {
+    include!(concat!(env!("OUT_DIR"), "/kernel_artifacts.rs"));
+
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub enum AotKernelWorkload {
         Search,
