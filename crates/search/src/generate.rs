@@ -4,9 +4,8 @@ use crate::basis::{SearchBasis, search_basis_items};
 use crate::codegen::sexp_to_c;
 use crate::enumerate::{
     FixedLeafPolicy, FixedSearchBase, FullExtendedRealLeaves, MAX_FIXED_LEAVES, MAX_LEAF_VALUES,
-    MinimalLeaves, evaluate_tree_specialized, fill_leaf_values_for_policy, format_tree_sexp_nary,
-    fuss_catalan_table, increment_leaf_code_stack, leaf_code_to_stack, num_leaf_types,
-    pow_u64_runtime,
+    MinimalLeaves, evaluate_tree_specialized, format_tree_sexp_nary, fuss_catalan_table,
+    increment_leaf_code_stack, leaf_code_to_stack, pow_u64_runtime,
 };
 use crate::kernel_rules::{ReductionCacheMeta, build_reduction_preamble};
 use crate::targets::{self, TargetMatch};
@@ -73,47 +72,6 @@ where
         leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
     ) -> usize {
         P::fill_values(dag, eval_point, var_values, leaf_values)
-    }
-}
-
-#[derive(Clone, Copy)]
-struct DynamicLeafMap {
-    target_vars: usize,
-    policy: LeafPolicy,
-}
-
-impl LeafMap for DynamicLeafMap {
-    #[inline]
-    fn target_vars(self) -> usize {
-        self.target_vars
-    }
-
-    #[inline]
-    fn policy(self) -> LeafPolicy {
-        self.policy
-    }
-
-    #[inline]
-    fn num_types(self) -> u64 {
-        num_leaf_types(self.policy, self.target_vars)
-    }
-
-    #[inline]
-    fn fill_values(
-        self,
-        dag: &mut SearchDag,
-        eval_point: &[(i64, u64)],
-        var_values: &mut [NodeId; MAX_LEAF_VALUES],
-        leaf_values: &mut [NodeId; MAX_LEAF_VALUES],
-    ) -> usize {
-        fill_leaf_values_for_policy(
-            self.policy,
-            self.target_vars,
-            dag,
-            eval_point,
-            var_values,
-            leaf_values,
-        )
     }
 }
 
@@ -239,52 +197,6 @@ where
     fn matches(&self, _idx: usize, dag: &mut SearchDag, result: NodeId, vars: &[NodeId]) -> bool {
         result == E::eval(dag, vars)
     }
-}
-
-#[derive(Clone, Copy)]
-struct DynamicTarget<'a> {
-    target: &'a targets::TargetDef,
-}
-
-impl TargetPlan for DynamicTarget<'_> {
-    #[inline]
-    fn target_vars(&self) -> usize {
-        self.target.target_vars
-    }
-
-    #[inline]
-    fn num_points(&self) -> usize {
-        self.target.eval_points.len()
-    }
-
-    #[inline]
-    fn eval_point(&self, idx: usize) -> &[(i64, u64)] {
-        &self.target.eval_points[idx]
-    }
-
-    #[inline]
-    fn matches(&self, idx: usize, dag: &mut SearchDag, result: NodeId, vars: &[NodeId]) -> bool {
-        match &self.target.targets[idx] {
-            TargetMatch::Rat(p, q) => dag.is_rat(result, *p, *q),
-            TargetMatch::KernelExpr(expr) => result == expr.eval(dag, vars),
-        }
-    }
-}
-
-macro_rules! dispatch_static_target_vars {
-    ($target_vars:expr, $with_vars:ident, $fallback:expr) => {
-        match $target_vars {
-            1 => $with_vars!(1),
-            2 => $with_vars!(2),
-            3 => $with_vars!(3),
-            4 => $with_vars!(4),
-            5 => $with_vars!(5),
-            6 => $with_vars!(6),
-            7 => $with_vars!(7),
-            8 => $with_vars!(8),
-            _ => $fallback,
-        }
-    };
 }
 
 /// Run the search for a single target.
@@ -495,36 +407,13 @@ where
     }
 
     dispatch_generated_static_kernel_target!(target.kind, try_static_kernel_targets_for_vars);
-    try_static_rat_targets_for_vars!(1);
-    try_static_rat_targets_for_vars!(2);
-    try_static_rat_targets_for_vars!(3);
-    try_static_rat_targets_for_vars!(4);
-    try_static_rat_targets_for_vars!(5);
-    try_static_rat_targets_for_vars!(6);
-    try_static_rat_targets_for_vars!(7);
-    try_static_rat_targets_for_vars!(8);
-    search_at_k_core(k, base, shape_counts, leaf_map, DynamicTarget { target })
-}
-
-fn search_at_k_dynamic_leaf_map<B, const ARITY: usize>(
-    k: u32,
-    base: &B,
-    target: &targets::TargetDef,
-    shape_counts: &[u64],
-    leaf_policy: LeafPolicy,
-) -> Vec<(String, u32)>
-where
-    B: FixedSearchBase<ARITY>,
-{
-    search_at_k_with_leaf_map::<B, DynamicLeafMap, ARITY>(
-        k,
-        base,
-        target,
-        shape_counts,
-        DynamicLeafMap {
-            target_vars: target.target_vars,
-            policy: leaf_policy,
-        },
+    dispatch_static_target_vars!(target.target_vars, try_static_rat_targets_for_vars, {});
+    panic!(
+        "CPU search has no static target plan for target '{}' with target_vars={} and {} \
+         evaluation points",
+        target.kind.name(),
+        target.target_vars,
+        target.eval_points.len()
     )
 }
 
@@ -555,12 +444,9 @@ where
             dispatch_static_target_vars!(
                 target.target_vars,
                 with_vars,
-                search_at_k_dynamic_leaf_map::<B, ARITY>(
-                    k,
-                    base,
-                    target,
-                    shape_counts,
-                    leaf_policy
+                panic!(
+                    "CPU search target catalog supports target_vars up to {}; got {}",
+                    STATIC_TARGET_VAR_LIMIT, target.target_vars
                 )
             )
         }};
@@ -1145,5 +1031,23 @@ mod tests {
         let exp = cache.get("exp").unwrap();
         assert_eq!(exp.reduction, "/* reduction failed: bad, comma */");
         assert_eq!(exp.meta.rule_hash, "abc123");
+    }
+
+    #[test]
+    fn static_target_var_dispatch_matches_catalog_limit() {
+        macro_rules! echo_vars {
+            ($target_vars:literal) => {
+                $target_vars
+            };
+        }
+
+        assert_eq!(
+            dispatch_static_target_vars!(STATIC_TARGET_VAR_LIMIT, echo_vars, 0),
+            STATIC_TARGET_VAR_LIMIT
+        );
+        assert_eq!(
+            dispatch_static_target_vars!(STATIC_TARGET_VAR_LIMIT + 1, echo_vars, 0),
+            0
+        );
     }
 }

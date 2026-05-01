@@ -115,7 +115,7 @@
 
 use cudarc::driver::{CudaContext, CudaSlice, LaunchConfig, PushKernelArg};
 use expr_dag::LeafPolicy;
-use expr_dag::kernel_syntax::{BasisExpr, KernelBasis};
+use expr_dag::kernel_syntax::{BasisExpr, BasisExprEvaluator, KernelBasis};
 use expr_dag::target_catalog::{
     KernelTargetBinaryOp, KernelTargetExprFolder, KernelTargetUnaryOp, TargetKind,
 };
@@ -1409,36 +1409,67 @@ fn rat_class(value: i8) -> u16 {
 }
 
 fn eval_basis_expr_class_filter(expr: &BasisExpr, target_pos: usize, target_class: u8) -> u16 {
-    match *expr {
-        BasisExpr::Arg(idx) => {
-            if idx as usize == target_pos {
-                class_bit(target_class)
-            } else {
-                ABSTRACT_ALL_VALID
-            }
+    expr.eval_with(&mut ClassFilterBasisExprEvaluator {
+        target_pos,
+        target_class,
+    })
+    .expect("basis class filter evaluation is infallible")
+}
+
+struct ClassFilterBasisExprEvaluator {
+    target_pos: usize,
+    target_class: u8,
+}
+
+impl BasisExprEvaluator for ClassFilterBasisExprEvaluator {
+    type Output = u16;
+
+    fn arg(&mut self, idx: u8) -> Result<Self::Output, String> {
+        if idx as usize == self.target_pos {
+            Ok(class_bit(self.target_class))
+        } else {
+            Ok(ABSTRACT_ALL_VALID)
         }
-        BasisExpr::Rat(value) => rat_class(value),
-        BasisExpr::NegInf => class_bit(FORM_CLASS_NEGINF),
-        BasisExpr::PosInf => class_bit(FORM_CLASS_POSINF),
-        BasisExpr::Undef => ABSTRACT_UNDEF,
-        BasisExpr::Exp(child) => map_unary_filter(
-            eval_basis_expr_class_filter(child, target_pos, target_class),
-            unary_exp_class,
-        ),
-        BasisExpr::Ln(child) => map_unary_filter(
-            eval_basis_expr_class_filter(child, target_pos, target_class),
-            unary_ln_class,
-        ),
-        BasisExpr::Recip(child) => map_unary_filter(
-            eval_basis_expr_class_filter(child, target_pos, target_class),
-            unary_recip_class,
-        ),
-        BasisExpr::Add(left, right) | BasisExpr::Sub(left, right) | BasisExpr::Mul(left, right) => {
-            map_binary_filter(
-                eval_basis_expr_class_filter(left, target_pos, target_class),
-                eval_basis_expr_class_filter(right, target_pos, target_class),
-            )
-        }
+    }
+
+    fn rat(&mut self, value: i8) -> Result<Self::Output, String> {
+        Ok(rat_class(value))
+    }
+
+    fn neginf(&mut self) -> Result<Self::Output, String> {
+        Ok(class_bit(FORM_CLASS_NEGINF))
+    }
+
+    fn posinf(&mut self) -> Result<Self::Output, String> {
+        Ok(class_bit(FORM_CLASS_POSINF))
+    }
+
+    fn undef(&mut self) -> Result<Self::Output, String> {
+        Ok(ABSTRACT_UNDEF)
+    }
+
+    fn exp(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(map_unary_filter(child, unary_exp_class))
+    }
+
+    fn ln(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(map_unary_filter(child, unary_ln_class))
+    }
+
+    fn recip(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(map_unary_filter(child, unary_recip_class))
+    }
+
+    fn add(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(map_binary_filter(left, right))
+    }
+
+    fn sub(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(map_binary_filter(left, right))
+    }
+
+    fn mul(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(map_binary_filter(left, right))
     }
 }
 
