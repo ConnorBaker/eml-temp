@@ -57,12 +57,20 @@ fn scatter_cubin_path() -> String {
     env!("GPU_SEARCH_KERNEL_SCATTER_CUBIN").to_string()
 }
 #[cfg(feature = "scheme-a")]
-fn scheme_a_ptx_path() -> String {
-    env!("GPU_SEARCH_KERNEL_SCHEME_A_PTX").to_string()
+fn eml_frontier_fp64_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_FRONTIER_FP64_PTX").to_string()
 }
 #[cfg(feature = "scheme-a")]
-fn scheme_a_cubin_path() -> String {
-    env!("GPU_SEARCH_KERNEL_SCHEME_A_CUBIN").to_string()
+fn eml_frontier_fp64_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_EML_FRONTIER_FP64_CUBIN").to_string()
+}
+#[cfg(feature = "scheme-a")]
+fn tt_frontier_fp64_ptx_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_FRONTIER_FP64_PTX").to_string()
+}
+#[cfg(feature = "scheme-a")]
+fn tt_frontier_fp64_cubin_path() -> String {
+    env!("GPU_SEARCH_KERNEL_TT_FRONTIER_FP64_CUBIN").to_string()
 }
 
 fn ptx_text_at(path: &str) -> String {
@@ -314,14 +322,18 @@ fn per_kernel_entry_points_present_in_cubins() {
 #[test]
 fn scheme_a_entry_point_present() {
     use gpu_search::kernels;
-    let scheme_a = ptx_text_at(&scheme_a_ptx_path());
-    assert!(scheme_a.contains(kernels::FRONTIER_BINARY_SCHEME_A));
+    let eml = ptx_text_at(&eml_frontier_fp64_ptx_path());
+    assert!(eml.contains(kernels::EML_FRONTIER_ARITY2_FP64));
+    let tt = ptx_text_at(&tt_frontier_fp64_ptx_path());
+    assert!(tt.contains(kernels::TT_FRONTIER_ARITY3_FP64));
 }
 
 #[cfg(feature = "scheme-a")]
 #[test]
 fn scheme_a_entry_point_present_in_cubin() {
     use gpu_search::kernels;
-    let scheme_a = cubin_symbols_at(&scheme_a_cubin_path());
-    assert!(scheme_a.contains(kernels::FRONTIER_BINARY_SCHEME_A));
+    let eml = cubin_symbols_at(&eml_frontier_fp64_cubin_path());
+    assert!(eml.contains(kernels::EML_FRONTIER_ARITY2_FP64));
+    let tt = cubin_symbols_at(&tt_frontier_fp64_cubin_path());
+    assert!(tt.contains(kernels::TT_FRONTIER_ARITY3_FP64));
 }

@@ -90,13 +90,9 @@ pub type BenchBase = SearchBasis;
 /// leave the `bench` subcommand advertising a kernel the binary
 /// cannot invoke; feature-gating the variant avoids that UX pitfall.
 ///
-/// NOTE: there is no `PilotSchemeA` variant because there is no
-/// separate Scheme A pilot kernel — the 128-bit pilot kernel
-/// (`pilot_fingerprint_kernel_eml_vars2_batched`) is still used under
-/// `--features scheme-a`. To profile the pilot under Scheme A, build
-/// with `--features scheme-a` and run the `pilot` kernel; the pilot
-/// kernel's SCHEME_A conditional path in `kernel_pilot_fingerprint.cuh`
-/// is switched on by the cargo-feature propagation alone.
+/// NOTE: there is no `PilotSchemeA` variant because Scheme A changes only
+/// the frontier fingerprint width. Pilot profiling uses the normal
+/// basis-specific pilot kernel.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum KernelKind {
     Search,
@@ -167,10 +163,9 @@ impl KernelKind {
             ),
             Self::Frontier => gpu_search::kernel_manifest::frontier_kernel_name(base.as_str()),
             #[cfg(feature = "scheme-a")]
-            Self::FrontierSchemeA => match base {
-                BenchBase::Eml => Some(gpu_search::kernels::FRONTIER_BINARY_SCHEME_A),
-                _ => None,
-            },
+            Self::FrontierSchemeA => {
+                gpu_search::kernel_manifest::frontier_fp64_kernel_name(base.as_str())
+            }
         };
 
         name.ok_or_else(|| {
@@ -1469,9 +1464,12 @@ mod tests {
         assert!(matches!(k, KernelKind::FrontierSchemeA));
         assert_eq!(
             k.ncu_kernel_name(BenchBase::Eml, None).unwrap(),
-            gpu_search::kernels::FRONTIER_BINARY_SCHEME_A
+            gpu_search::kernels::EML_FRONTIER_ARITY2_FP64
         );
-        assert!(k.ncu_kernel_name(BenchBase::Tt, None).is_err());
+        assert_eq!(
+            k.ncu_kernel_name(BenchBase::Tt, None).unwrap(),
+            gpu_search::kernels::TT_FRONTIER_ARITY3_FP64
+        );
         assert_eq!(k.as_str(), "frontier-scheme-a");
         // launch_skip mirrors the 128-bit frontier.
         assert_eq!(

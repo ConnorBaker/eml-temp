@@ -55,7 +55,6 @@
 //! │
 //! ├── build.rs generates search/pilot/frontier entrypoint TUs into OUT_DIR
 //! ├── kernel_scatter_ep.cu           — radix scatter entry points (nvcc TU)
-//! ├── kernel_scheme_a.cu             — optional Scheme A frontier entry point
 //! ├── kernel_pilot_fingerprint.cuh   — pool_subtree_hash + pilot impl template
 //! ├── kernel_frontier.cuh            — frontier impl template
 //! ├── rewrite_search_kernel.cuh      — search impl template (shared Basis/Runtime)
@@ -188,6 +187,12 @@ pub mod kernel_manifest {
 
     pub fn frontier_kernel_name(base_name: &str) -> Option<&'static str> {
         crate::module_image::frontier_module_for_base(base_name).map(|(_, kernel_name)| kernel_name)
+    }
+
+    #[cfg(feature = "scheme-a")]
+    pub fn frontier_fp64_kernel_name(base_name: &str) -> Option<&'static str> {
+        crate::module_image::frontier_fp64_module_for_base(base_name)
+            .map(|(_, kernel_name)| kernel_name)
     }
 }
 

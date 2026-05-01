@@ -126,6 +126,18 @@ void frontier_emit_invalid(
     if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
 }
 
+__forceinline__ __device__
+void frontier_emit_invalid_fp64(
+    uint64_t       tid,
+    uint64_t*      fingerprints_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out
+) {
+    fingerprints_out[tid] = 0;
+    valid_out[tid] = 0;
+    if (form_class_out) form_class_out[tid] = FORM_CLASS_COMPOUND;
+}
+
 template <class Basis>
 __forceinline__ __device__
 void frontier_emit_result(
@@ -156,6 +168,38 @@ void frontier_emit_result(
             state.pool, state.pool_size, root);
     fingerprints_lo_out[tid] = fp.lo;
     fingerprints_hi_out[tid] = fp.hi;
+    valid_out[tid] = 1;
+    if (form_class_out) {
+        form_class_out[tid] =
+            classify_form<typename Basis::tag>(&state, root);
+    }
+}
+
+template <class Basis>
+__forceinline__ __device__
+void frontier_emit_result_fp64(
+    uint64_t       tid,
+    typename Basis::runtime::state_type& state,
+    typename Basis::runtime::expr_type   root,
+    uint64_t*      fingerprints_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out,
+    uint32_t*      overflow_count
+) {
+    using Runtime = typename Basis::runtime;
+    if (Runtime::overflowed(state)) [[unlikely]] {
+        atomicAdd(overflow_count, 1);
+        frontier_emit_invalid_fp64(tid, fingerprints_out, valid_out, form_class_out);
+        return;
+    }
+    if (Runtime::is_undef(root)) {
+        frontier_emit_invalid_fp64(tid, fingerprints_out, valid_out, form_class_out);
+        return;
+    }
+
+    fingerprints_out[tid] =
+        backend::gpu::pool_subtree_hash_fp64<typename Basis::tag>(
+            state.pool, state.pool_size, root);
     valid_out[tid] = 1;
     if (form_class_out) {
         form_class_out[tid] =
@@ -230,4 +274,71 @@ __device__ void frontier_join_kernel_impl(
     frontier_emit_result<Basis>(tid, state, stack[0], fingerprints_lo_out,
                                 fingerprints_hi_out, valid_out, form_class_out,
                                 overflow_count);
+}
+
+// Same frontier evaluator as `frontier_join_kernel_impl`, but emits the
+// single low FNV-1a channel. Kept as a separate entry implementation so the
+// generated AOT wrappers have the lean output signature and ptxas can remove
+// the unused high-channel hash entirely.
+template <class Basis>
+__device__ void frontier_join_kernel_fp64_impl(
+    const uint8_t* const* __restrict__ witnesses,
+    const uint32_t*       __restrict__ witness_lens,
+    const uint32_t*       __restrict__ counts,
+    uint64_t*      fingerprints_out,
+    uint8_t*       valid_out,
+    uint8_t*       form_class_out,
+    uint32_t*      overflow_count
+) {
+    using Runtime = typename Basis::runtime;
+    using State = typename Runtime::state_type;
+    using Expr  = typename Runtime::expr_type;
+
+    static_assert(Basis::ARITY >= 2,
+        "frontier_join_kernel_fp64_impl requires Basis::ARITY >= 2");
+    constexpr int K_ARITY = Basis::ARITY;
+
+    uint64_t tid = static_cast<uint64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    uint64_t total = 1;
+    #pragma unroll
+    for (int n = 0; n < K_ARITY; n++) total *= counts[n];
+    if (tid >= total) return;
+
+    uint32_t indices[K_ARITY];
+    uint64_t rem = tid;
+    #pragma unroll
+    for (int n = K_ARITY - 1; n >= 0; n--) {
+        indices[n] = static_cast<uint32_t>(rem % counts[n]);
+        rem /= counts[n];
+    }
+
+    State state;
+    Runtime::init(&state);
+
+    Expr stack[MAX_LEAVES + Basis::ARITY];
+    int sp = 0;
+
+    #pragma unroll
+    for (int n = 0; n < K_ARITY; n++) {
+        const uint8_t* bytes =
+            &witnesses[n][static_cast<size_t>(indices[n]) * witness_lens[n]];
+        if (!frontier_eval_witness<Basis>(
+                bytes, witness_lens[n], &state, stack, &sp)) {
+            if (Runtime::overflowed(state)) atomicAdd(overflow_count, 1);
+            frontier_emit_invalid_fp64(tid, fingerprints_out, valid_out,
+                                       form_class_out);
+            return;
+        }
+    }
+
+    {
+        Expr children[Basis::ARITY];
+        #pragma unroll
+        for (int n = Basis::ARITY - 1; n >= 0; n--) children[n] = stack[--sp];
+        Expr result = Basis::combine(&state, children);
+        stack[sp++] = result;
+    }
+
+    frontier_emit_result_fp64<Basis>(tid, state, stack[0], fingerprints_out,
+                                     valid_out, form_class_out, overflow_count);
 }

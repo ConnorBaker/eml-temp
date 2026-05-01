@@ -1508,11 +1508,10 @@ requires every value-kind node type to expose a `value_payload_u64()`
 accessor, or dispatches per-node-type on the payload. The concept
 level for "kind has a value payload" is absent today — this would be
 new abstraction (`ValueKindC` or similar) beyond the existing
-`KindBaseC`. Neither is load-bearing for the `pool_subtree_hash`
-rewrite: it can start as EML-only and generalize when the second
-basis lands a value kind with a non-trivial payload. What matters
-for *this* document is that the arity/commutativity dispatch is
-basis-neutral; value-payload handling is orthogonal.
+`KindBaseC` if a future basis adds non-rational payload kinds. The
+current generated bases share the same rational payload convention,
+so the basis-neutral arity/commutativity dispatch remains the
+load-bearing part of this design.
 
 **Honest characterization of the visitor reuse.** The sketch
 above consults `Id` only at compile time (`using K =
@@ -1839,7 +1838,7 @@ collisions (common — every form has multiple witnesses) as
 ~687K duplicates at K=17 that 128-bit correctly dedupes. The
 687K / 92M = 0.75% duplicate-retention rate compounds with K.
 
-**Correct recheck design (TODO for next branch):** compare POOL
+**Correct recheck design (implemented):** compare POOL
 bytes (the canonical form), not witness bytes. The recheck must
 rebuild the pool from each witness via the CPU mirror of
 `Basis::combine`, then memcmp pool bytes. This matches the 128-
@@ -1858,13 +1857,12 @@ recheck the dedup cost should drop dramatically (measured
 aggregate-recheck budget at K=19 is ~500 ns total per §Aggregate
 recheck cost table), making Scheme A's storage win net-positive.
 
-**Verdict.** Scheme A's architecture is sound; the worktree
-implementation's witness-byte recheck shortcut is a correctness
-bug. Correct recheck requires a CPU pool evaluator (per-basis
-`combine` mirror). This is pending implementation. The K=7
-injection test confirms the recheck path is wired; the K=17
-comparison catches exactly the design gap that motivates the
-pool-mirror recheck.
+**Verdict.** Scheme A's architecture is sound; the historical
+witness-byte recheck shortcut was a correctness bug. The current
+implementation uses a basis-generic CPU pool evaluator driven by
+the generated basis registry. The K=7 injection test confirms the
+recheck path is wired; the K=17 comparison catches exactly the
+design gap that motivates the pool-mirror recheck.
 
 **Bench location.** `crates/gpu-search/tests/scheme_a_integration.rs`,
 `crates/gpu-search/src/scheme_a/recheck.rs` (the file with the

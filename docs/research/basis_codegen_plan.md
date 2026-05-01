@@ -219,7 +219,6 @@ Current generalization status:
 - `expr_dag::StaticKernelBase<IDX, ARITY, UNDEF_LEFT>` replaces dedicated CPU
   evaluator structs. The `tree-search` build script generates `SearchBasis`
   dispatch and concrete marker aliases from the active registry.
-- Frontier, witness, fingerprint, audit, and Candidate-Ext host APIs now have
-  basis-generic entry points. The remaining Scheme A 64-bit experiment is
-  intentionally isolated from the default frontier path until its recheck
-  machinery is generated from the same basis metadata.
+- Frontier, witness, fingerprint, audit, Candidate-Ext, and Scheme A fp64
+  frontier host APIs now have basis-generic entry points. Scheme A fp64 CUDA
+  entry points are generated per active basis from the same registry metadata.

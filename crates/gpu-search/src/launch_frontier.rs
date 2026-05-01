@@ -122,8 +122,6 @@ use expr_dag::target_catalog::{
 use rayon::prelude::*;
 use std::marker::PhantomData;
 
-#[cfg(feature = "scheme-a")]
-use crate::module_image::SCHEME_A;
 use crate::module_image::{KernelModuleSpec, frontier_module_for_base, load_kernel_module};
 pub use crate::witness::{
     LEAF_NEGINF, LEAF_ONE, LEAF_POSINF, LEAF_VAR0, LEAF_VAR1, LEAF_ZERO, OP_BASIS_WITNESS,
@@ -1167,12 +1165,6 @@ impl FrontierDiscLayout {
             KernelTargetBinaryOp::Add => self.add,
             KernelTargetBinaryOp::Mul => self.mul,
         }
-    }
-
-    #[inline]
-    #[cfg(feature = "scheme-a")]
-    pub(crate) fn is_commutative(self, disc: u8) -> bool {
-        disc == self.add || disc == self.mul
     }
 }
 
@@ -2616,7 +2608,7 @@ pub use scheme_a_impl::*;
 mod scheme_a_impl {
     use super::*;
     use crate::scheme_a::recheck::{
-        RecheckOutcome, WitnessLocator, WitnessLocatorEntry, recheck_collision,
+        RecheckOutcome, WitnessLocator, WitnessLocatorEntry, recheck_collision_for_basis,
     };
     use crate::scheme_a::{SchemeAConfig, SchemeAFingerprint};
 
@@ -2794,9 +2786,8 @@ mod scheme_a_impl {
         }
     }
 
-    /// Scheme A workspace. Analogue of [`FrontierWorkspace`] with the
-    /// additional `SchemeAConfig` knob set (defaults to
-    /// recheck-enabled, trace-off — production-ready).
+    /// Scheme A workspace. Analogue of [`FrontierWorkspace`] with
+    /// diagnostic config (trace-off by default).
     pub struct FrontierWorkspaceSchemeA {
         pub outputs: JoinOutputsSchemeA,
         pub config: SchemeAConfig,
@@ -2837,12 +2828,19 @@ mod scheme_a_impl {
     /// Drive the frontier DP under Scheme A with a fresh workspace.
     /// For single-shot callers this is all you need.
     pub fn run_frontier_search_scheme_a(
+        basis: KernelBasis,
         seed_leaves: &[(u8, SchemeAFingerprint)],
         target_fingerprint: Option<SchemeAFingerprint>,
         max_k: u32,
     ) -> Result<FrontierSearchResultSchemeA, String> {
         let mut workspace = FrontierWorkspaceSchemeA::default();
-        run_frontier_search_scheme_a_with(seed_leaves, target_fingerprint, max_k, &mut workspace)
+        run_frontier_search_scheme_a_with(
+            basis,
+            seed_leaves,
+            target_fingerprint,
+            max_k,
+            &mut workspace,
+        )
     }
 
     /// Drive the frontier DP up to `max_k` under Scheme A, reusing the
@@ -2851,13 +2849,21 @@ mod scheme_a_impl {
     /// difference is the fingerprint width and the recheck step on
     /// probe-hits.
     pub fn run_frontier_search_scheme_a_with(
+        basis: KernelBasis,
         seed_leaves: &[(u8, SchemeAFingerprint)],
         target_fingerprint: Option<SchemeAFingerprint>,
         max_k: u32,
         workspace: &mut FrontierWorkspaceSchemeA,
     ) -> Result<FrontierSearchResultSchemeA, String> {
-        if max_k < 3 || max_k % 2 != 1 {
-            return Err(format!("max_k must be odd and ≥ 3, got {max_k}"));
+        let arity = basis.arity() as usize;
+        let step = arity as u32;
+        let first_join_k = step + 1;
+        if max_k < first_join_k || (max_k - 1) % step != 0 {
+            return Err(format!(
+                "max_k must be >= {first_join_k} and satisfy K = {step}*n + 1 \
+                 for base '{}', got {max_k}",
+                basis.as_str()
+            ));
         }
         let ctx = CudaContext::new(0).map_err(|e| format!("CUDA init failed: {e}"))?;
 
@@ -2869,15 +2875,19 @@ mod scheme_a_impl {
             }
         }
 
-        let module = load_kernel_module(&ctx, &SCHEME_A)?;
+        let (module_spec, kernel_name) = crate::module_image::frontier_fp64_module_for_base(
+            basis.as_str(),
+        )
+        .ok_or_else(|| {
+            format!(
+                "Scheme A has no AOT fp64 frontier kernel image for base '{}'",
+                basis.as_str()
+            )
+        })?;
+        let module = load_kernel_module(&ctx, module_spec)?;
         let func = module
-            .load_function(crate::kernels::FRONTIER_BINARY_SCHEME_A)
-            .map_err(|e| {
-                format!(
-                    "{} not found: {e}",
-                    crate::kernels::FRONTIER_BINARY_SCHEME_A
-                )
-            })?;
+            .load_function(kernel_name)
+            .map_err(|e| format!("{kernel_name} not found: {e}"))?;
 
         let mut index = FrontierIndexSchemeA::default();
         index.seed_from_leaves(seed_leaves);
@@ -2907,7 +2917,7 @@ mod scheme_a_impl {
             }
         }
 
-        for k in (3..=max_k).step_by(2) {
+        for k in (first_join_k..=max_k).step_by(step as usize) {
             let layer_start = std::time::Instant::now();
             let mut layer_pairs = 0u64;
             let mut layer_overflow = 0u64;
@@ -2915,23 +2925,8 @@ mod scheme_a_impl {
             let mut dedup_ms = 0u64;
             let mut arena_ms = 0u64;
 
-            let decomps = frontier_decompositions(k);
-
-            struct DecompSrc<'a> {
-                witnesses_a: &'a [u8],
-                stride_a: usize,
-                witnesses_b: &'a [u8],
-                stride_b: usize,
-                num_b: u64,
-            }
-            let mut sources: Vec<DecompSrc> = Vec::with_capacity(decomps.len());
-            let empty_source = || DecompSrc {
-                witnesses_a: &[],
-                stride_a: 0,
-                witnesses_b: &[],
-                stride_b: 0,
-                num_b: 0,
-            };
+            let decomps = frontier_decompositions_for_arity(k, arity)?;
+            let mut sources: Vec<JoinDecompSrc<'_>> = Vec::with_capacity(decomps.len());
 
             // Keep Scheme A candidates at 16 bytes: `fp` plus a
             // packed `(decomp_idx, pair_idx, form_class)` payload.
@@ -2945,16 +2940,21 @@ mod scheme_a_impl {
             }
 
             let mut candidate_capacity_hint = 0usize;
-            for &(ka, kb) in &decomps {
-                let Some(ra) = index.level(ka) else {
+            for decomp in &decomps {
+                let mut pairs = 1u64;
+                let mut missing = false;
+                for &child_k in decomp.parts() {
+                    let Some(level) = index.level(child_k) else {
+                        missing = true;
+                        break;
+                    };
+                    pairs = pairs
+                        .checked_mul(level.num_forms() as u64)
+                        .ok_or_else(|| format!("candidate capacity overflow at K={k}"))?;
+                }
+                if missing {
                     continue;
-                };
-                let Some(rb) = index.level(kb) else {
-                    continue;
-                };
-                let pairs = (ra.num_forms() as u64)
-                    .checked_mul(rb.num_forms() as u64)
-                    .ok_or_else(|| format!("candidate capacity overflow at K={k}"))?;
+                }
                 let pairs_usize = usize::try_from(pairs)
                     .map_err(|_| format!("candidate capacity {pairs} exceeds usize"))?;
                 candidate_capacity_hint = candidate_capacity_hint
@@ -2964,50 +2964,60 @@ mod scheme_a_impl {
 
             let mut candidates: Vec<SchemeACandidate> = Vec::new();
 
-            for (d_idx, &(ka, kb)) in decomps.iter().enumerate() {
+            for (d_idx, decomp) in decomps.iter().enumerate() {
                 debug_assert_eq!(sources.len(), d_idx);
                 let d_idx_u16: DecompIndex = DecompIndex::try_from(d_idx)
                     .map_err(|_| format!("decomp index {d_idx} exceeds u16"))?;
-                let Some(ra) = index.level(ka) else {
-                    sources.push(empty_source());
-                    continue;
-                };
-                let Some(rb) = index.level(kb) else {
-                    sources.push(empty_source());
-                    continue;
-                };
-                if ra.num_forms() == 0 || rb.num_forms() == 0 {
-                    sources.push(empty_source());
-                    continue;
+
+                let mut witnesses = vec![&[][..]; arity];
+                let mut strides = vec![0usize; arity];
+                let mut counts = vec![1u64; arity];
+                let mut missing_or_empty = false;
+                let mut pairs = 1u64;
+                for (pos, &child_k) in decomp.parts().iter().enumerate() {
+                    let Some(level) = index.level(child_k) else {
+                        missing_or_empty = true;
+                        break;
+                    };
+                    let count = level.num_forms() as u64;
+                    if count == 0 {
+                        missing_or_empty = true;
+                        break;
+                    }
+                    if count > u32::MAX as u64 {
+                        return Err(format!(
+                            "R_{child_k} has {count} forms at child position {pos}, exceeds u32::MAX"
+                        ));
+                    }
+                    witnesses[pos] = &level.arena;
+                    strides[pos] = level.stride as usize;
+                    counts[pos] = count;
+                    pairs = pairs
+                        .checked_mul(count)
+                        .ok_or_else(|| format!("pair count overflow at K={k}"))?;
                 }
-                let num_a_u64 = ra.num_forms() as u64;
-                let num_b_u64 = rb.num_forms() as u64;
-                if num_b_u64 > u32::MAX as u64 {
-                    return Err(format!("R_{kb} has {num_b_u64} forms, exceeds u32::MAX"));
+                if missing_or_empty {
+                    sources.push(JoinDecompSrc::empty(arity));
+                    continue;
                 }
 
-                sources.push(DecompSrc {
-                    witnesses_a: &ra.arena,
-                    stride_a: ra.stride as usize,
-                    witnesses_b: &rb.arena,
-                    stride_b: rb.stride as usize,
-                    num_b: num_b_u64,
+                sources.push(JoinDecompSrc {
+                    witnesses,
+                    strides,
+                    counts,
                 });
-                let pairs = num_a_u64 * num_b_u64;
                 ensure_packable_candidate_meta(d_idx_u16, pairs)?;
                 layer_pairs += pairs;
 
                 let kernel_start = std::time::Instant::now();
+                let src = sources.last().expect("source just pushed");
                 let (fp, valid, form_class, overflow) = launch_frontier_join_scheme_a(
                     &ctx,
                     &func,
                     outputs,
-                    &ra.arena,
-                    ra.stride,
-                    num_a_u64,
-                    &rb.arena,
-                    rb.stride,
-                    num_b_u64,
+                    &src.witnesses,
+                    &src.strides,
+                    &src.counts,
                     collect_form_class,
                 )?;
                 kernel_ms += kernel_start.elapsed().as_millis() as u64;
@@ -3063,16 +3073,8 @@ mod scheme_a_impl {
                         match index.all_fps.binary_search(&fp_val) {
                             Err(_) => Some(SchemeACandidate { fp: fp_val, meta }),
                             Ok(pos) => {
-                                if !config.recheck_enabled {
-                                    return None;
-                                }
-                                let (i, j) = split_pair_index(idx as PairIndex, src.num_b);
-                                let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-                                let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                                let mut candidate_w = Vec::with_capacity(wa.len() + wb.len() + 1);
-                                candidate_w.extend_from_slice(wa);
-                                candidate_w.extend_from_slice(wb);
-                                candidate_w.push(OP_BASIS_WITNESS);
+                                let candidate_w =
+                                    build_join_witness(src, idx as PairIndex, OP_BASIS_WITNESS);
 
                                 // Scan the equal-fp range around `pos`.
                                 // `binary_search` returns any position
@@ -3097,7 +3099,8 @@ mod scheme_a_impl {
                                     };
                                     rechecks_delta
                                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    if recheck_collision(
+                                    if recheck_collision_for_basis(
+                                        basis,
                                         &candidate_w,
                                         stored_w,
                                         config.trace_collisions,
@@ -3164,14 +3167,7 @@ mod scheme_a_impl {
                 let (cd, cp, _) = unpack_candidate_meta(c.meta);
                 let reconstruct_witness = |d_idx: DecompIndex, pair_idx: PairIndex| -> Vec<u8> {
                     let src = &sources[d_idx as usize];
-                    let (i, j) = split_pair_index(pair_idx, src.num_b);
-                    let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-                    let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                    let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
-                    w.extend_from_slice(wa);
-                    w.extend_from_slice(wb);
-                    w.push(OP_BASIS_WITNESS);
-                    w
+                    build_join_witness(src, pair_idx, OP_BASIS_WITNESS)
                 };
                 if prev != Some(cfp) {
                     // Fresh fp — always admit. Reset the "kept under
@@ -3188,16 +3184,16 @@ mod scheme_a_impl {
                 // already admitted under this fp. If any prior rep
                 // canonicalizes to the same form, drop; otherwise
                 // admit and add to the kept-list.
-                if !config.recheck_enabled {
-                    // Match the cross-layer path's behaviour under
-                    // the "naive 64-bit" baseline: drop silently.
-                    continue;
-                }
                 let cand_w = reconstruct_witness(cd, cp);
                 let mut is_duplicate = false;
                 for &(pd, pp) in &kept_same_fp {
                     let prior_w = reconstruct_witness(pd, pp);
-                    let outcome = recheck_collision(&cand_w, &prior_w, config.trace_collisions);
+                    let outcome = recheck_collision_for_basis(
+                        basis,
+                        &cand_w,
+                        &prior_w,
+                        config.trace_collisions,
+                    );
                     total_rechecks += 1;
                     if outcome == RecheckOutcome::DropDuplicate {
                         is_duplicate = true;
@@ -3220,14 +3216,7 @@ mod scheme_a_impl {
                         target_k = Some(k);
                         let (d_idx, pair_idx, _) = unpack_candidate_meta(candidate.meta);
                         let src = &sources[d_idx as usize];
-                        let (i, j) = split_pair_index(pair_idx, src.num_b);
-                        let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-                        let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
-                        let mut w = Vec::with_capacity(wa.len() + wb.len() + 1);
-                        w.extend_from_slice(wa);
-                        w.extend_from_slice(wb);
-                        w.push(OP_BASIS_WITNESS);
-                        target_witness = Some(w);
+                        target_witness = Some(build_join_witness(src, pair_idx, OP_BASIS_WITNESS));
                     }
                 }
             }
@@ -3242,16 +3231,11 @@ mod scheme_a_impl {
                 .for_each(|(out_idx, out_slice)| {
                     let (d_idx, pair_idx, _) = unpack_candidate_meta(candidates[out_idx].meta);
                     let src = &sources[d_idx as usize];
-                    let (i, j) = split_pair_index(pair_idx, src.num_b);
-                    let wa = &src.witnesses_a[i * src.stride_a..(i + 1) * src.stride_a];
-                    let wb = &src.witnesses_b[j * src.stride_b..(j + 1) * src.stride_b];
                     let dst = out_slice.as_mut_ptr() as *mut u8;
                     // SAFETY: same row-fill invariant as the 128-bit path:
                     // each output row is fully initialized exactly once.
                     unsafe {
-                        std::ptr::copy_nonoverlapping(wa.as_ptr(), dst, wa.len());
-                        std::ptr::copy_nonoverlapping(wb.as_ptr(), dst.add(wa.len()), wb.len());
-                        dst.add(wa.len() + wb.len()).write(OP_BASIS_WITNESS);
+                        write_join_witness(src, pair_idx, OP_BASIS_WITNESS, dst);
                     }
                 });
             // SAFETY: every row is fully written by the loop above.
@@ -3388,47 +3372,69 @@ mod scheme_a_impl {
         ctx: &std::sync::Arc<CudaContext>,
         func: &cudarc::driver::CudaFunction,
         outputs: &mut JoinOutputsSchemeA,
-        witnesses_a: &[u8],
-        witness_len_a: u32,
-        num_a_full: u64,
-        witnesses_b: &[u8],
-        witness_len_b: u32,
-        num_b_full: u64,
+        witnesses: &[&[u8]],
+        strides: &[usize],
+        counts: &[u64],
         collect_form_class: bool,
     ) -> Result<(Vec<u64>, Vec<u8>, Vec<u8>, u32), String> {
-        if num_a_full > u32::MAX as u64 || num_b_full > u32::MAX as u64 {
-            return Err("scheme-a launch: num exceeds u32".into());
+        let arity = witnesses.len();
+        if arity < 2 {
+            return Err(format!("scheme-a launch requires arity >= 2, got {arity}"));
         }
-        let num_a = num_a_full as u32;
-        let num_b = num_b_full as u32;
+        if strides.len() != arity || counts.len() != arity {
+            return Err(format!(
+                "scheme-a launch arity mismatch: witnesses={}, strides={}, counts={}",
+                witnesses.len(),
+                strides.len(),
+                counts.len()
+            ));
+        }
         let stream = ctx.default_stream();
-        let total = num_a as u64 * num_b as u64;
+        let mut counts_u32 = Vec::with_capacity(arity);
+        let mut witness_lens_u32 = Vec::with_capacity(arity);
+        let mut total = 1u64;
+        for pos in 0..arity {
+            let count = counts[pos];
+            if count > u32::MAX as u64 {
+                return Err(format!(
+                    "scheme-a launch: child {pos} count {count} exceeds u32::MAX"
+                ));
+            }
+            counts_u32.push(count as u32);
+            witness_lens_u32.push(strides[pos] as u32);
+            total = total
+                .checked_mul(count)
+                .ok_or_else(|| "scheme-a launch: tuple count overflow".to_string())?;
+        }
         if total == 0 {
             return Ok((Vec::new(), Vec::new(), Vec::new(), 0));
         }
 
-        let same_buffer = std::ptr::eq(witnesses_a.as_ptr(), witnesses_b.as_ptr())
-            && witnesses_a.len() == witnesses_b.len()
-            && witness_len_a == witness_len_b;
-        let d_witnesses_a = stream
-            .memcpy_stod(witnesses_a)
-            .map_err(|e| format!("witnesses_a upload: {e}"))?;
-        let d_witnesses_b_owned: Option<CudaSlice<u8>> = if same_buffer {
-            None
-        } else {
-            Some(
-                stream
-                    .memcpy_stod(witnesses_b)
-                    .map_err(|e| format!("witnesses_b upload: {e}"))?,
-            )
-        };
-        let d_witnesses_b_ref: &CudaSlice<u8> = if let Some(ref b) = d_witnesses_b_owned {
-            b
-        } else {
-            &d_witnesses_a
-        };
+        let mut uploaded: Vec<CudaSlice<u8>> = Vec::new();
+        let mut uploaded_index = Vec::with_capacity(arity);
+        for pos in 0..arity {
+            let child_witnesses = witnesses[pos];
+            let stride = strides[pos];
+            let prior = (0..pos).find(|&prev| {
+                std::ptr::eq(child_witnesses.as_ptr(), witnesses[prev].as_ptr())
+                    && child_witnesses.len() == witnesses[prev].len()
+                    && stride == strides[prev]
+            });
+            if let Some(prev) = prior {
+                uploaded_index.push(uploaded_index[prev]);
+                continue;
+            }
+            let d_witnesses = stream
+                .memcpy_stod(child_witnesses)
+                .map_err(|e| format!("scheme-a witnesses_{pos} upload: {e}"))?;
+            uploaded.push(d_witnesses);
+            uploaded_index.push(uploaded.len() - 1);
+        }
 
-        outputs.ensure_capacity(&stream, total as usize, collect_form_class)?;
+        let total_usize =
+            usize::try_from(total).map_err(|_| format!("tuple count {total} exceeds usize"))?;
+
+        outputs.ensure_capacity(&stream, total_usize, collect_form_class)?;
         let d_fp = outputs.fp.as_mut().expect("ensure_capacity post-invariant");
         let d_valid = outputs
             .valid
@@ -3452,15 +3458,13 @@ mod scheme_a_impl {
         let null_form_class: cudarc::driver::sys::CUdeviceptr = 0;
         unsafe {
             let mut builder = stream.launch_builder(func);
-            builder
-                .arg(&d_witnesses_a)
-                .arg(&witness_len_a)
-                .arg(&num_a)
-                .arg(d_witnesses_b_ref)
-                .arg(&witness_len_b)
-                .arg(&num_b)
-                .arg(&mut *d_fp)
-                .arg(&mut *d_valid);
+            for pos in 0..arity {
+                builder
+                    .arg(&uploaded[uploaded_index[pos]])
+                    .arg(&witness_lens_u32[pos])
+                    .arg(&counts_u32[pos]);
+            }
+            builder.arg(&mut *d_fp).arg(&mut *d_valid);
             if collect_form_class {
                 let d_form_class = outputs
                     .form_class
@@ -3476,7 +3480,6 @@ mod scheme_a_impl {
                 .map_err(|e| format!("scheme-a join launch: {e}"))?;
         }
 
-        let total_usize = total as usize;
         let fp_view = d_fp.slice(..total_usize);
         let valid_view = d_valid.slice(..total_usize);
         let fp = stream

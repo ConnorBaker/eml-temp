@@ -219,9 +219,8 @@ crates/gpu-search/src/
 ├── rewrite_kernel_config.cuh       # POOL_SIZE / MAX_LEAVES / INTERN_CAP
 ├── generated_search_basis_{eml,tt}.cuh
 │                                   # generated leaf alphabet, combine, Target dispatch
-├── build.rs generates search/pilot/frontier entrypoint TUs into OUT_DIR
-├── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
-└── kernel_scheme_a.cu              # optional Scheme A 64-bit frontier join
+├── build.rs generates search/pilot/frontier/fp64-frontier entrypoint TUs into OUT_DIR
+└── kernel_scatter_ep.cu            # kernel entry: radix scatter experiments
 ```
 
 ### Layer responsibilities
@@ -1981,8 +1980,7 @@ rules per operator, 5 distinct CallTree shapes), the
 rules each ≈ 2500 `try_fire` instantiations.
 
 Kernel entry points are split across generated search/pilot/frontier TUs in
-`OUT_DIR` and standalone support TUs such as
-`kernel_scatter_ep.cu` and the optional `kernel_scheme_a.cu`.
+`OUT_DIR` and standalone support TUs such as `kernel_scatter_ep.cu`.
 Each TU compiles independently, so adding a new kernel or growing one
 does not inflate the others' compile time. The build.rs runs `nvcc` in
 parallel (serial under `GPU_SEARCH_SERIAL_NVCC=1`).
@@ -2428,8 +2426,8 @@ asserts every `static_assert` passes.
 | generated `kernel_<base>_search` TU | search kernel entries (`search_kernel_<base>_vars<N>_batched`) |
 | generated `kernel_<base>_pilot` TU | pilot kernel entries (`pilot_fingerprint_kernel_<base>_vars<N>_batched`) |
 | generated `kernel_<base>_frontier` TU | frontier kernel entries (`frontier_join_kernel_<base>_arity<N>`) |
+| generated `kernel_<base>_frontier_fp64` TU | Scheme A frontier entries (`frontier_join_kernel_<base>_arity<N>_fp64`, feature `scheme-a`) |
 | `kernel_scatter_ep.cu` | Radix scatter entries (`scatter_kernel_{naive,warp_aggregated,count_only,scatter_offsets}`) |
-| `kernel_scheme_a.cu` | Optional Scheme A frontier entry (`frontier_join_kernel_binary_scheme_a`, feature `scheme-a`) |
 
 ### Tests
 
@@ -2462,8 +2460,9 @@ the 64-bit frontier variant:
 | generated TT pilot TU | `GPU_SEARCH_KERNEL_TT_PILOT_PTX` | `GPU_SEARCH_KERNEL_TT_PILOT_CUBIN` |
 | generated EML frontier TU | `GPU_SEARCH_KERNEL_EML_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_EML_FRONTIER_CUBIN` |
 | generated TT frontier TU | `GPU_SEARCH_KERNEL_TT_FRONTIER_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_CUBIN` |
+| generated EML fp64 frontier TU | `GPU_SEARCH_KERNEL_EML_FRONTIER_FP64_PTX` | `GPU_SEARCH_KERNEL_EML_FRONTIER_FP64_CUBIN` (feature `scheme-a`) |
+| generated TT fp64 frontier TU | `GPU_SEARCH_KERNEL_TT_FRONTIER_FP64_PTX` | `GPU_SEARCH_KERNEL_TT_FRONTIER_FP64_CUBIN` (feature `scheme-a`) |
 | `src/kernel_scatter_ep.cu` | `GPU_SEARCH_KERNEL_SCATTER_PTX` | `GPU_SEARCH_KERNEL_SCATTER_CUBIN` |
-| `src/kernel_scheme_a.cu` | `GPU_SEARCH_KERNEL_SCHEME_A_PTX` | `GPU_SEARCH_KERNEL_SCHEME_A_CUBIN` (feature `scheme-a`) |
 
 `LIBRARY_PRIMITIVE_COUNT` is extracted from
 `rewrite/computes.cuh` and passed to the Rust side so the test

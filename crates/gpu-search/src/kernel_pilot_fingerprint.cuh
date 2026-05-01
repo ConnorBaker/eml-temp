@@ -142,17 +142,10 @@ struct PoolHashKindTable {
     }
 };
 
-// Scheme A (64-bit fingerprint) — see
-// `docs/research/smaller_fingerprints.md` §2A. When this kernel TU is
-// compiled with `-DSCHEME_A` (via the `scheme-a` cargo feature and
-// `build.rs`), the kernel emits only the low FNV-1a channel and the
-// recheck path in `src/scheme_a/` picks up rare collisions on the host.
-// The hi channel struct and helpers stay in the header so downstream
-// tests that want to compare both paths in one test binary can reach
-// in via `fnv1a_hi_*`.
-#ifdef SCHEME_A
+// Single-channel 64-bit fingerprint. The Scheme A frontier entrypoints emit
+// this low FNV-1a channel and rely on host-side witness recheck to recover
+// true 64-bit collisions.
 using Fp64 = uint64_t;
-#endif
 
 // Structural 128-bit hash of `root`'s subtree. Walks the pool in
 // index order: every node's children (by pool index) were interned
@@ -221,7 +214,7 @@ __device__ Fp128 pool_subtree_hash(const node_of_t<Tag>* pool,
     return h[root.idx()];
 }
 
-// ---------- Scheme A: single-channel 64-bit variant ----------
+// ---------- Single-channel 64-bit variant ----------
 //
 // `pool_subtree_hash_fp64` is bit-for-bit identical to the 128-bit
 // version above EXCEPT that only the `lo` channel is computed and
@@ -235,7 +228,6 @@ __device__ Fp128 pool_subtree_hash(const node_of_t<Tag>* pool,
 //
 // Memory: h[POOL_SIZE] = 1 KiB per thread (was 2 KiB) — the primary
 // kernel-side win of Scheme A beyond the host-side dedup speedups.
-#ifdef SCHEME_A
 template <class Tag>
 __device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
                                         uint8_t pool_size,
@@ -272,7 +264,6 @@ __device__ Fp64 pool_subtree_hash_fp64(const node_of_t<Tag>* pool,
     }
     return h[root.idx()];
 }
-#endif  // SCHEME_A
 
 }  // namespace backend::gpu
 

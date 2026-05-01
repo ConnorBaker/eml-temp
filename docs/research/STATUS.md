@@ -106,7 +106,7 @@ wins are open right now.
 
 The project reaches a major milestone when all of the following are simultaneously true:
 
-1. ~~**Bug 1 fixed** (Scheme A pool-mirror recheck).~~ **DONE 2026-04-22.** The canonical-pool recheck (`CanonPool` in `scheme_a::recheck`) mirrors the EML theory's Sub/Exp/Ln/Add/Mul/Recip rewrites including commutative child canonicalization and i8-range overflow parity, and the K=17 set-identity test passes with 0 kept collisions. The within-layer dedup (bug 2) and cross-layer WitnessLocator scan (bug 4) have been wired in the same landing so the Scheme A path is correct at K ≥ 21 when it becomes tractable. Unblocked §7 Exp 2, §7 Exp 3, and §6.E.
+1. ~~**Bug 1 fixed** (Scheme A pool-mirror recheck).~~ **DONE 2026-04-22; generalized 2026-05-01.** The canonical-pool recheck (`CanonPool` in `scheme_a::recheck`) mirrors the generated basis operator and shared Sub/Exp/Ln/Add/Mul/Recip rewrites including commutative child canonicalization and i8-range overflow parity, and the EML K=17 set-identity test passes with 0 kept collisions. The within-layer dedup (bug 2) and cross-layer WitnessLocator scan (bug 4) have been wired in the same landing so the Scheme A path is correct at K ≥ 21 when it becomes tractable. Unblocked §7 Exp 2, §7 Exp 3, and §6.E.
 2. ~~**K=19 pinned** — either through 128 GB RAM upgrade or the drop-prior-layers streaming-driver path (§2.3 in this doc).~~ **DONE 2026-04-27.** The bounded-retention 128-bit run on the 94 GB host completed successfully: \|R_19\| = **1,065,066,193**, K=19 layer wall = **62.4 s**, full build wall = **66.96 s**, max RSS = **78.4 GB**.
 3. **radix E6 decided** — either Candidate A (partitioned) or Candidate-Ext (Graefe) is chosen based on the side-by-side K=17 comparison.
 4. **K=21 pilot run** (once K=19 is tractable, K=21 becomes a matter of scaling the chosen design).
@@ -128,13 +128,12 @@ After those four, the remaining experiments (nvCOMP bandwidth, mmap vs Vec uploa
 
 ### 2026-04-22 — bugs 1, 2, 3 all closed (RTX 4090, sm_89)
 
-**Bug 1 (Scheme A witness-byte recheck).** Replaced the byte-level
+**Bug 1 (Scheme A canonical-pool recheck).** Replaced the byte-level
 `witness_pools_match` in `crates/gpu-search/src/scheme_a/recheck.rs`
-with a CPU pool machine (`CanonPool`) that mirrors the kernel's EML
-rewrite theory rule-for-rule: Sub (all 16 rules from
-`ProgramFor<Sub>`), Exp, Ln, Add, Mul, Recip, plus the commutative
-child-canonicalization invariant from `syntax::eml::KindPriority` +
-`commutative_needs_swap`. Verified end-to-end by
+with a CPU pool machine (`CanonPool`). The current implementation interprets
+`OP_BASIS` through the generated basis registry and mirrors the shared kernel
+rewrite vocabulary: Sub, Exp, Ln, Add, Mul, Recip, plus commutative
+child-canonicalization. Verified end-to-end by
 `scheme_a_set_identity_k17` (previously `#[should_panic]` for inflation
 of ~687K forms; now passes strict set-identity with 0 kept collisions
 out of 1,186,429 rechecks fired).
@@ -181,7 +180,7 @@ kept collisions, 1.19M rechecks fired).
 `tests/scheme_a_integration.rs` asserted process-global counter deltas
 around `recheck_collision` calls (`RECHECK_FIRED_COUNT - fired_before`
 must equal 1, etc.). Those counters are shared across parallel-test
-threads, so any concurrent test invoking `recheck_collision(_, _, trace=true)`
+threads, so any concurrent test invoking `recheck_collision_for_basis(_, _, _, trace=true)`
 would fail the delta assertion. The outcome assertions
 (`KeepCollision` / `DropDuplicate`) are the load-bearing checks and
 are deterministic; reverted the trace flag to false on the direct
@@ -258,7 +257,7 @@ The K=7 scaffold tests (in `src/scheme_a/tests.rs` and
 `tests/scheme_a_integration.rs`) feed the recheck two byte-distinct
 malformed K=7 bytecodes (interior structure leaves 3 items on the
 evaluator stack). `recheck_collision` returns `KeepCollision` because
-the bytes-match fast-path fails AND `pool_canonical_match` returns
+the bytes-match fast-path fails AND `pool_canonical_match_for_basis` returns
 `false` on the malformed input. The intended semantic — "two
 canonically-distinct well-formed K=7 witnesses with a contrived fp
 collision must both survive" — is not actually exercised by these

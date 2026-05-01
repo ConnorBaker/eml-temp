@@ -244,8 +244,8 @@ Duration, IPC, Memory Throughput, L1/L2 hit rates, Warp Cycles Per
 Instruction, Active Threads Per Warp, Registers Per Thread, and Occupancy.
 
 `tree-search bench` supports `--base eml` and `--base tt` for
-`search`, `pilot`, and `frontier`. The Scheme A diagnostic kernel is
-EML-only; use `--base eml --kernel frontier-scheme-a`.
+`search`, `pilot`, `frontier`, and, with `--features scheme-a`,
+`frontier-scheme-a`.
 
 **Scatter experiments are separate.** `tree-search bench` only knows
 about `search`, `pilot`, `frontier`, and `frontier-scheme-a`. The
@@ -259,8 +259,8 @@ local-memory / output-bandwidth diff between the 128-bit baseline
 frontier kernel and the Scheme A 64-bit variant, then classifies
 the outcome (A/B/C/D/E per `docs/research/smaller_fingerprints.md`
 §7 Exp 3). Requires the `scheme-a` feature everywhere in the build
-chain because the Scheme A frontier kernel (`frontier_join_kernel_binary_scheme_a`)
-only exists in `--features scheme-a` kernel images.
+chain because the fp64 frontier entry points are generated only in
+`--features scheme-a` kernel images.
 
 ```bash
 # 1. Collect the 128-bit baseline — default features (no scheme-a).
@@ -275,12 +275,9 @@ target/release/tree-search bench mul --max-k 17 --runs 3 \
     --baseline /tmp/baseline_frontier.ncu-rep \
     --report /tmp/scheme_a_frontier
 
-# (Optional) profile the pilot kernel under Scheme A to separate
-# the pilot 2× / frontier 28% recovery claims. The pilot kernel
-# name does not change under scheme-a; the feature flag alone
-# switches the kernel's internal SCHEME_A conditional path.
-target/release/tree-search bench mul --max-k 17 --runs 3 --kernel pilot \
-    --baseline /tmp/baseline_pilot.ncu-rep --report /tmp/scheme_a_pilot
+# TT uses the same diagnostic kernel selector with a different base.
+target/release/tree-search bench mul --base tt --max-k 13 --runs 3 \
+    --kernel frontier-scheme-a --report /tmp/tt_scheme_a_frontier
 ```
 
 The diagnostic table reports `launch__registers_per_thread`,

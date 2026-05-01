@@ -1,7 +1,7 @@
 //! recheck-bench — smaller_fingerprints §7 Experiment 2.
 //!
 //! Measures wall-clock cost per collision of the Scheme A CPU-side
-//! witness recheck (`recheck_collision`) on the target host. Two
+//! witness recheck (`recheck_collision_for_basis`) on the target host. Two
 //! axes of variation:
 //!
 //! * **Parallelism.** rayon par-iter (production-like) vs. a
@@ -11,16 +11,11 @@
 //!   stream; second one is timed) vs. cold (a ~128 MiB scratch
 //!   memset evicts L2/L3 before the timed pass).
 //!
-//! K=17 uses witnesses drawn from the real frontier dump at
-//! `/tmp/eml_k17_dump/arena_k17_stride17.bin` (written by
-//! `cargo test --release -p gpu-search --test dump_k17_frontier --
-//! --ignored`, 91,392,648 × 17 B ≈ 1.55 GiB). K=19 builds synthetic
-//! 19-byte witnesses by concatenating two random K=17 witnesses with
-//! a trailing `OP_BASIS_WITNESS` byte — this exercises the pool
-//! machine on a 19-byte bytecode at full cost (real K=19 witnesses
-//! would share interned substructure more aggressively, so these
-//! synthetic witnesses OVERESTIMATE the actual K=19 rebuild cost;
-//! we note the conservatism in the output).
+//! The dump-backed workload uses witnesses drawn from the selected basis's
+//! profile layer, for example `/tmp/eml_k17_dump/arena_k17_stride17.bin`.
+//! The synthetic-next workload builds one layer above that by appending
+//! `arity - 1` leaves plus one `OP_BASIS_WITNESS` byte, so the same harness
+//! can exercise binary EML, ternary TT, or a generated experiment basis.
 //!
 //! The harness mirrors the batching/xorshift convention used by
 //! `encoding-bench`. See `docs/research/smaller_fingerprints.md`
@@ -36,16 +31,16 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, ValueEnum};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
+use expr_dag::kernel_syntax::KernelBasis;
 use gpu_search::scheme_a::recheck::{
-    RecheckOutcome, recheck_collision, recheck_counters, reset_recheck_counters,
+    RecheckOutcome, recheck_collision_for_basis, recheck_counters, reset_recheck_counters,
 };
 
-/// Byte opcode that the EML search basis emits for the `eml(x,y)`
-/// combine step. Mirrors `OP_BASIS_WITNESS` in
-/// `crates/gpu-search/src/launch_frontier.rs` (private to that crate,
-/// so the constant is reproduced verbatim here). A drift check is
-/// cheap: any change to the kernel's OP byte would break the K=17
-/// dump's arena layout and the `recheck.rs` tests in the same commit.
+/// Byte opcode emitted for a basis-combine witness step. Mirrors
+/// `OP_BASIS_WITNESS` in `crates/gpu-search/src/launch_frontier.rs`
+/// (private to that crate, so the constant is reproduced verbatim here).
+/// A drift check is cheap: any change to the kernel's OP byte would break
+/// frontier dump arena layout and the `recheck.rs` tests in the same commit.
 const OP_BASIS_WITNESS: u8 = 255;
 
 /// xorshift64 — matches `encoding_bench::bench::xorshift64` so pair
@@ -81,12 +76,11 @@ enum Mode {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
-enum Kind {
-    /// K=17 (load witnesses from the arena dump).
-    K17,
-    /// K=19 (synthetic: pair two random K=17 witnesses with a
-    /// trailing OP_BASIS byte — overestimates real K=19 rebuild cost).
-    K19,
+enum Workload {
+    /// Use the selected basis's profile-layer arena dump directly.
+    ProfileDump,
+    /// Synthesize the next valid layer from the profile dump plus leaves.
+    SyntheticNext,
 }
 
 #[derive(Parser, Debug)]
@@ -99,15 +93,18 @@ struct Args {
     #[arg(long, default_value_t = 1_000_000)]
     probes: usize,
 
-    /// Directory containing `arena_k17_stride17.bin` (produced by
-    /// `cargo test --release -p gpu-search --test dump_k17_frontier
-    /// -- --ignored`).
-    #[arg(long, default_value = "/tmp/eml_k17_dump")]
-    dump_dir: PathBuf,
+    /// Basis used to interpret OP_BASIS in the witness bytecode.
+    #[arg(long, default_value = "eml", value_parser = KernelBasis::parse_name)]
+    basis: KernelBasis,
 
-    /// Witness layer to exercise: 17 (dump-backed) or 19 (synthetic).
-    #[arg(long, value_enum, default_value_t = Kind::K17)]
-    k: Kind,
+    /// Directory containing `arena_k{profile_k}_stride{profile_k}.bin`.
+    /// Defaults to `/tmp/{basis}_k{profile_k}_dump`.
+    #[arg(long)]
+    dump_dir: Option<PathBuf>,
+
+    /// Witness workload to exercise.
+    #[arg(long, value_enum, default_value_t = Workload::ProfileDump)]
+    workload: Workload,
 
     /// Which {warm, cold} × {rayon, serial} mode to run. `all` runs
     /// all four and emits the full table.
@@ -116,9 +113,9 @@ struct Args {
 }
 
 /// A flat witness arena — stride-N bytes per form, packed contiguously.
-/// For K=17 we load the dump as-is; for K=19 we synthesize a fresh
-/// arena with `OP_BASIS_WITNESS` appended to each 17-byte pair's
-/// concatenation (length 19).
+/// The dump workload loads a profile-layer arena as-is; the synthetic
+/// workload creates the next valid layer by applying the selected basis
+/// operator to one dumped form and `arity - 1` leaf forms.
 struct Arena {
     stride: usize,
     bytes: Vec<u8>,
@@ -135,11 +132,19 @@ impl Arena {
     }
 }
 
-/// Load the K=17 arena from the dump directory.
-fn load_k17(dump_dir: &PathBuf) -> Result<Arena> {
-    let path = dump_dir.join("arena_k17_stride17.bin");
+fn default_dump_dir(basis: KernelBasis) -> PathBuf {
+    PathBuf::from(format!(
+        "/tmp/{}_k{}_dump",
+        basis.as_str(),
+        basis.profile_k()
+    ))
+}
+
+/// Load the selected basis's profile-layer arena from the dump directory.
+fn load_profile_dump(basis: KernelBasis, dump_dir: &PathBuf) -> Result<Arena> {
+    let stride = basis.profile_k() as usize;
+    let path = dump_dir.join(format!("arena_k{stride}_stride{stride}.bin"));
     let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    let stride = 17usize;
     if bytes.len() % stride != 0 {
         bail!(
             "arena {} length {} is not a multiple of stride {}",
@@ -151,42 +156,43 @@ fn load_k17(dump_dir: &PathBuf) -> Result<Arena> {
     Ok(Arena { stride, bytes })
 }
 
-/// Build a synthetic K=19 arena. For each target form, pick a random
-/// K=17 witness `wa` and a random leaf byte (from the first byte of
-/// another K=17 witness, which is guaranteed to be a valid leaf) and
-/// emit the 19-byte bytecode `[wa (17 bytes), leaf, OP_BASIS]` —
-/// representing `eml(form_a, leaf)`.
+/// Build a synthetic next-layer arena. For each target form, pick a random
+/// profile-layer witness `wa` and `arity - 1` random leaf bytes (from the
+/// first byte of other dumped witnesses, guaranteed valid leaves), then emit
+/// `[wa, leaf_1, ..., leaf_{arity-1}, OP_BASIS]`.
 ///
 /// Stack discipline (critical — earlier drafts got the byte ORDER
 /// wrong and produced an underflowing bytecode that `evaluate_witness`
-/// rejects on the first post-K=17 byte):
+/// rejects on the first post-profile byte):
 ///
-/// - After the 17-byte K=17 witness: stack = `[form_a]`.
-/// - Push `leaf`: stack = `[form_a, form_leaf]`.
-/// - `OP_BASIS_WITNESS` pops 2, pushes `eml(form_a, form_leaf)`:
-///   stack = `[form_k19]`.
+/// - After the profile witness: stack = `[form_a]`.
+/// - Push `arity - 1` leaves.
+/// - `OP_BASIS_WITNESS` pops `arity`, pushes `basis(form_a, leaves...)`.
 /// - End-of-witness stack size = 1 ⇒ valid bytecode.
 ///
-/// Note that this is conservatively representative: a real K=19
-/// form's witness shares substructure with its parents via interning
-/// (`pool.leaf(byte)` returns the already-interned id on second use),
-/// so a real K=19 rebuild does slightly less work than an independent
-/// K=17+leaf+eml composition. The measurement therefore very mildly
-/// OVERESTIMATES K=19 cost; a "pass" verdict extrapolates cleanly.
-fn build_synthetic_k19(k17: &Arena, num_forms: usize) -> Arena {
-    let stride = 19usize;
+/// Note that this is conservatively representative: a real next-layer form's
+/// witness shares substructure with its parents via interning
+/// (`pool.leaf(byte)` returns the already-interned id on second use), so a
+/// real rebuild does slightly less work than an independent profile+leaves
+/// composition. The measurement therefore very mildly overestimates cost.
+fn build_synthetic_next(basis: KernelBasis, profile: &Arena, num_forms: usize) -> Arena {
+    let arity = basis.arity() as usize;
+    assert!(arity >= 2, "basis {} must have arity >= 2", basis.as_str());
+    let stride = profile.stride + arity;
     let mut bytes = Vec::with_capacity(num_forms * stride);
     let mut state = RNG_SEED ^ 0xBADD_CAFE_DEAD_BEEF;
-    let modulus = k17.num_forms() as u64;
+    let modulus = profile.num_forms() as u64;
     for _ in 0..num_forms {
         let ia = (xorshift64(&mut state) % modulus) as usize;
-        let ib = (xorshift64(&mut state) % modulus) as usize;
-        let wa = k17.witness(ia);
-        let wb = k17.witness(ib);
-        // Byte order: [wa (17), leaf, OP_BASIS] — NOT [wa, OP_BASIS, leaf]
+        let wa = profile.witness(ia);
+        // Byte order: [wa, leaves..., OP_BASIS] — NOT [wa, OP_BASIS, leaves...]
         // (which underflows the evaluator stack and returns None).
         bytes.extend_from_slice(wa);
-        bytes.push(wb[0]);
+        for _ in 1..arity {
+            let ib = (xorshift64(&mut state) % modulus) as usize;
+            let wb = profile.witness(ib);
+            bytes.push(wb[0]);
+        }
         bytes.push(OP_BASIS_WITNESS);
     }
     Arena { stride, bytes }
@@ -206,7 +212,7 @@ fn gen_pairs(n: usize, num_forms: usize) -> Vec<(u32, u32)> {
             // Degenerate case — rotate by 1 to avoid i==j. Rejection
             // sampling loop would introduce RNG-state dependence on
             // num_forms, making the pair stream non-deterministic
-            // across K=17 and K=19.
+            // across dump-backed and synthetic workloads.
             b = ((a as usize + 1) % num_forms) as u32;
         }
         out.push((a, b));
@@ -245,23 +251,25 @@ fn flush_caches() -> u64 {
 /// One pass over `pairs` that simply invokes the recheck and prevents
 /// DCE. Used to warm the allocator freelist + the arena's L2/L3
 /// residence before a warm measurement.
-fn warmup_rayon(arena: &Arena, pairs: &[(u32, u32)]) -> u64 {
+fn warmup_rayon(basis: KernelBasis, arena: &Arena, pairs: &[(u32, u32)]) -> u64 {
     pairs
         .into_par_iter()
         .map(|&(i, j)| {
             let wa = arena.witness(i as usize);
             let wb = arena.witness(j as usize);
-            (recheck_collision(wa, wb, false) == RecheckOutcome::KeepCollision) as u64
+            (recheck_collision_for_basis(basis, wa, wb, false) == RecheckOutcome::KeepCollision)
+                as u64
         })
         .sum()
 }
 
-fn warmup_serial(arena: &Arena, pairs: &[(u32, u32)]) -> u64 {
+fn warmup_serial(basis: KernelBasis, arena: &Arena, pairs: &[(u32, u32)]) -> u64 {
     let mut s: u64 = 0;
     for &(i, j) in pairs {
         let wa = arena.witness(i as usize);
         let wb = arena.witness(j as usize);
-        s += (recheck_collision(wa, wb, false) == RecheckOutcome::KeepCollision) as u64;
+        s += (recheck_collision_for_basis(basis, wa, wb, false) == RecheckOutcome::KeepCollision)
+            as u64;
     }
     s
 }
@@ -283,13 +291,16 @@ impl BlockResult {
     }
 }
 
-fn print_block(r: &BlockResult, kind: Kind) {
-    let k_label = match kind {
-        Kind::K17 => "K=17",
-        Kind::K19 => "K=19 (synthetic)",
+fn print_block(r: &BlockResult, basis: KernelBasis, workload: Workload, stride: usize) {
+    let workload_label = match workload {
+        Workload::ProfileDump => "profile dump",
+        Workload::SyntheticNext => "synthetic next",
     };
     println!(
-        "== Exp 2 — Scheme A per-collision recheck cost ({k_label}, {}) ==",
+        "== Exp 2 — Scheme A per-collision recheck cost (basis={}, K={}, {}, {}) ==",
+        basis.as_str(),
+        stride,
+        workload_label,
         r.label
     );
     println!("N           = {}", r.probes);
@@ -316,20 +327,21 @@ fn print_block(r: &BlockResult, kind: Kind) {
 /// 24+-thread pool the resulting cache-line ping-pong dominates the
 /// per-call cost we want to measure. After the timed pass we do a
 /// small validation pass (4 096 pairs) with `trace=true` to
-/// sanity-check that `fired == 4096` and `kept == 4096` at K=17
-/// (distinct random forms should never canonicalize to the same
-/// id — any drop would indicate a recheck soundness hole).
+/// sanity-check that `fired == 4096` and `kept == 4096` for the
+/// sampled pair stream. Distinct random forms should rarely canonicalize
+/// to the same id; any drop would indicate a recheck soundness hole.
 fn run_block(
     label: &'static str,
     cold: bool,
     parallel: bool,
+    basis: KernelBasis,
     arena: &Arena,
     pairs: &[(u32, u32)],
 ) -> BlockResult {
     if parallel {
-        warmup_rayon(arena, pairs);
+        warmup_rayon(basis, arena, pairs);
     } else {
-        warmup_serial(arena, pairs);
+        warmup_serial(basis, arena, pairs);
     }
 
     if cold {
@@ -338,9 +350,9 @@ fn run_block(
 
     // Timed pass: trace=false (no atomic contention).
     let (elapsed_ns, keeps) = if parallel {
-        time_pass_rayon(arena, pairs)
+        time_pass_rayon(basis, arena, pairs)
     } else {
-        time_pass_serial(arena, pairs)
+        time_pass_serial(basis, arena, pairs)
     };
 
     // Validation pass: trace=true on a small slice to confirm the
@@ -355,7 +367,7 @@ fn run_block(
             .map(|&(i, j)| {
                 let wa = arena.witness(i as usize);
                 let wb = arena.witness(j as usize);
-                match recheck_collision(wa, wb, true) {
+                match recheck_collision_for_basis(basis, wa, wb, true) {
                     RecheckOutcome::DropDuplicate => 0u64,
                     RecheckOutcome::KeepCollision => 1u64,
                 }
@@ -366,7 +378,7 @@ fn run_block(
         for &(i, j) in &pairs[..sample] {
             let wa = arena.witness(i as usize);
             let wb = arena.witness(j as usize);
-            if recheck_collision(wa, wb, true) == RecheckOutcome::KeepCollision {
+            if recheck_collision_for_basis(basis, wa, wb, true) == RecheckOutcome::KeepCollision {
                 s += 1;
             }
         }
@@ -388,14 +400,14 @@ fn run_block(
 
 /// Timed pass — `trace=false`. Atomic counters stay untouched so the
 /// hot loop's cost is the pure recheck-per-call cost.
-fn time_pass_rayon(arena: &Arena, pairs: &[(u32, u32)]) -> (u128, u64) {
+fn time_pass_rayon(basis: KernelBasis, arena: &Arena, pairs: &[(u32, u32)]) -> (u128, u64) {
     let start = Instant::now();
     let keeps: u64 = pairs
         .into_par_iter()
         .map(|&(i, j)| {
             let wa = arena.witness(i as usize);
             let wb = arena.witness(j as usize);
-            match recheck_collision(wa, wb, false) {
+            match recheck_collision_for_basis(basis, wa, wb, false) {
                 RecheckOutcome::DropDuplicate => 0u64,
                 RecheckOutcome::KeepCollision => 1u64,
             }
@@ -406,13 +418,13 @@ fn time_pass_rayon(arena: &Arena, pairs: &[(u32, u32)]) -> (u128, u64) {
     (elapsed, keeps)
 }
 
-fn time_pass_serial(arena: &Arena, pairs: &[(u32, u32)]) -> (u128, u64) {
+fn time_pass_serial(basis: KernelBasis, arena: &Arena, pairs: &[(u32, u32)]) -> (u128, u64) {
     let start = Instant::now();
     let mut keeps: u64 = 0;
     for &(i, j) in pairs {
         let wa = arena.witness(i as usize);
         let wb = arena.witness(j as usize);
-        match recheck_collision(wa, wb, false) {
+        match recheck_collision_for_basis(basis, wa, wb, false) {
             RecheckOutcome::DropDuplicate => {}
             RecheckOutcome::KeepCollision => keeps += 1,
         }
@@ -445,38 +457,51 @@ fn main() -> Result<()> {
     let args = Args::parse();
 
     eprintln!(
-        "recheck-bench: probes={} kind={:?} mode={:?}",
-        args.probes, args.k, args.mode
+        "recheck-bench: probes={} basis={} workload={:?} mode={:?}",
+        args.probes,
+        args.basis.as_str(),
+        args.workload,
+        args.mode
     );
     eprintln!(
         "recheck-bench: rayon threads = {}",
         rayon::current_num_threads()
     );
 
+    let dump_dir = args
+        .dump_dir
+        .clone()
+        .unwrap_or_else(|| default_dump_dir(args.basis));
     let load_start = Instant::now();
-    let k17 = load_k17(&args.dump_dir)?;
+    let profile = load_profile_dump(args.basis, &dump_dir)?;
     eprintln!(
-        "recheck-bench: K=17 arena loaded in {} ms — {} forms × 17 B = {:.2} GB",
+        "recheck-bench: basis={} profile K={} arena loaded from {} in {} ms — {} forms × {} B = {:.2} GB",
+        args.basis.as_str(),
+        profile.stride,
+        dump_dir.display(),
         load_start.elapsed().as_millis(),
-        k17.num_forms(),
-        k17.bytes.len() as f64 / 1e9
+        profile.num_forms(),
+        profile.stride,
+        profile.bytes.len() as f64 / 1e9
     );
 
-    // Build the working arena (either K=17 direct, or synthetic K=19).
-    let arena = match args.k {
-        Kind::K17 => k17,
-        Kind::K19 => {
+    // Build the working arena (either profile-layer direct, or synthetic next-layer).
+    let arena = match args.workload {
+        Workload::ProfileDump => profile,
+        Workload::SyntheticNext => {
             // Size the synthetic arena to 2× probes so the pair stream
             // can draw from a distinct population (pair_i selects
-            // distinct 19-byte forms). 2M synthetic forms is ~38 MB,
-            // trivial.
+            // distinct synthetic forms).
             let num = args.probes.saturating_mul(2).max(4);
+            let synthetic_stride = profile.stride + args.basis.arity() as usize;
             eprintln!(
-                "recheck-bench: synthesising K=19 arena ({} forms × 19 B = {:.2} MB)…",
+                "recheck-bench: synthesising K={} arena ({} forms × {} B = {:.2} MB)...",
+                synthetic_stride,
                 num,
-                (num * 19) as f64 / 1e6
+                synthetic_stride,
+                (num * synthetic_stride) as f64 / 1e6
             );
-            build_synthetic_k19(&k17, num)
+            build_synthetic_next(args.basis, &profile, num)
         }
     };
 
@@ -492,21 +517,49 @@ fn main() -> Result<()> {
     reset_recheck_counters();
 
     let blocks: Vec<BlockResult> = match args.mode {
-        Mode::WarmRayon => vec![run_block("warm, rayon", false, true, &arena, &pairs)],
-        Mode::ColdRayon => vec![run_block("cold, rayon", true, true, &arena, &pairs)],
-        Mode::WarmSerial => vec![run_block("warm, serial", false, false, &arena, &pairs)],
-        Mode::ColdSerial => vec![run_block("cold, serial", true, false, &arena, &pairs)],
+        Mode::WarmRayon => vec![run_block(
+            "warm, rayon",
+            false,
+            true,
+            args.basis,
+            &arena,
+            &pairs,
+        )],
+        Mode::ColdRayon => vec![run_block(
+            "cold, rayon",
+            true,
+            true,
+            args.basis,
+            &arena,
+            &pairs,
+        )],
+        Mode::WarmSerial => vec![run_block(
+            "warm, serial",
+            false,
+            false,
+            args.basis,
+            &arena,
+            &pairs,
+        )],
+        Mode::ColdSerial => vec![run_block(
+            "cold, serial",
+            true,
+            false,
+            args.basis,
+            &arena,
+            &pairs,
+        )],
         Mode::All => vec![
-            run_block("warm, rayon", false, true, &arena, &pairs),
-            run_block("cold, rayon", true, true, &arena, &pairs),
-            run_block("warm, serial", false, false, &arena, &pairs),
-            run_block("cold, serial", true, false, &arena, &pairs),
+            run_block("warm, rayon", false, true, args.basis, &arena, &pairs),
+            run_block("cold, rayon", true, true, args.basis, &arena, &pairs),
+            run_block("warm, serial", false, false, args.basis, &arena, &pairs),
+            run_block("cold, serial", true, false, args.basis, &arena, &pairs),
         ],
     };
 
     println!();
     for r in &blocks {
-        print_block(r, args.k);
+        print_block(r, args.basis, args.workload, arena.stride);
     }
     emit_verdict(&blocks);
 

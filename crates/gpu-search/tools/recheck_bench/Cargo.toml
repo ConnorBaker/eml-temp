@@ -6,15 +6,14 @@ publish = false
 
 # Standalone microbench for smaller_fingerprints §7 Experiment 2:
 # wall-clock cost per collision of Scheme A's CPU-side witness recheck
-# (`gpu_search::scheme_a::recheck::recheck_collision`). Produces a
+# (`gpu_search::scheme_a::recheck::recheck_collision_for_basis`). Produces a
 # compact table of per-collision µs for {warm, cold} × {rayon, serial}
-# over N=10⁶ pairs drawn from the K=17 dump, plus a synthetic K=19
-# mode where witnesses are built by suffixing two K=17 witnesses with
-# OP_EML (conservative overestimate — real K=19 witnesses share
-# substructure).
+# over N=10⁶ pairs drawn from the selected basis's profile-layer dump, plus a
+# synthetic next-layer mode where witnesses are built by suffixing a profile
+# witness with `arity - 1` leaves and OP_BASIS.
 #
 # The `scheme-a` feature on the gpu-search dep is always enabled
-# because `recheck_collision` lives behind `#[cfg(feature = "scheme-a")]`
+# because the recheck machinery lives behind `#[cfg(feature = "scheme-a")]`
 # and the binary has no meaning without it. Build + run with:
 #
 #   cargo run --release -p recheck-bench -- [args]
@@ -25,6 +24,7 @@ path = "src/main.rs"
 
 [dependencies]
 gpu-search = { path = "../..", features = ["scheme-a"] }
+expr-dag = { path = "../../../dag" }
 rayon = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

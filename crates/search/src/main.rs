@@ -891,26 +891,25 @@ fn main() {
             #[cfg(all(feature = "gpu", feature = "scheme-a"))]
             if driver == "scheme-a" {
                 let target_vars = gpu_target_vars_or_exit(&target);
-                if basis != SearchBasis::Eml {
+                let kernel_basis = basis.kernel_basis();
+                let target_fp = gpu_search::scheme_a::scheme_a_target_fingerprint_for_basis(
+                    kernel_basis,
+                    &target,
+                )
+                .unwrap_or_else(|| {
                     eprintln!(
-                        "--driver scheme-a currently has only the EML 64-bit recheck kernel; \
-                         use --driver memory for base '{}'",
-                        basis.as_str()
+                        "unknown target '{target}'; supported: {}",
+                        supported_gpu_targets()
                     );
                     std::process::exit(1);
-                }
-                let target_fp = gpu_search::scheme_a::scheme_a_target_fingerprint(&target)
-                    .unwrap_or_else(|| {
-                        eprintln!(
-                            "unknown target '{target}'; supported: {}",
-                            supported_gpu_targets()
-                        );
-                        std::process::exit(1);
-                    });
-                let seeds =
-                    gpu_search::scheme_a::default_frontier_seeds_scheme_a_for_vars(target_vars);
+                });
+                let seeds = gpu_search::scheme_a::default_frontier_seeds_scheme_a_for_basis(
+                    kernel_basis,
+                    target_vars,
+                );
                 let start = std::time::Instant::now();
                 match gpu_search::launch_frontier::run_frontier_search_scheme_a(
+                    kernel_basis,
                     &seeds,
                     Some(target_fp),
                     max_k,

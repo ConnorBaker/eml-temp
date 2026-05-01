@@ -34,10 +34,12 @@ use gpu_search::launch_frontier::{
     FrontierWorkspace, default_frontier_seeds_for_basis, fp128, run_frontier_search_for_basis_with,
     target_fingerprint_for_basis,
 };
-use gpu_search::scheme_a::recheck::{RecheckOutcome, recheck_collision, recheck_counters};
+use gpu_search::scheme_a::recheck::{
+    RecheckOutcome, recheck_collision_for_basis, recheck_counters,
+};
 use gpu_search::scheme_a::{
-    SchemeAConfig, SchemeAFingerprint, default_frontier_seeds_scheme_a_for_vars,
-    scheme_a_target_fingerprint,
+    SchemeAConfig, SchemeAFingerprint, default_frontier_seeds_scheme_a_for_basis,
+    scheme_a_target_fingerprint_for_basis,
 };
 
 enum GpuState {
@@ -63,19 +65,17 @@ fn probe_gpu() -> GpuState {
 }
 
 /// Set-identity at K=7 — narrow scope: uses a *forced* collision to
-/// exercise the two recheck behaviours (enabled vs disabled). No GPU
-/// end-to-end run is done here; the full K=17 path is covered by the
-/// second test. This test validates the recheck *decision* path end
-/// to end: the function that the dedup hot path calls must behave
-/// correctly under both `SchemeAConfig` settings.
+/// exercise the recheck decision path. No GPU end-to-end run is done
+/// here; the full K=17 path is covered by the second test. This test
+/// validates the function that the dedup hot path calls.
 ///
 /// Expected outcome table, in the presence of two known-distinct
 /// witnesses W1 and W2 that collide on their 64-bit fp:
 ///
-/// | Config                     | |S_A| vs |S_128| | recheck calls |
-/// |----------------------------|------------------|---------------|
-/// | recheck_enabled=false      | |S_A| < |S_128|  | 0             |
-/// | recheck_enabled=true       | |S_A| == |S_128| | 1             |
+/// | Recheck result       | Driver action |
+/// |----------------------|---------------|
+/// | `DropDuplicate`      | candidate is discarded |
+/// | `KeepCollision`      | candidate survives |
 ///
 /// The table is modelled — the test asserts the recheck function
 /// behaves per the table. Deterministic and requires no GPU.
@@ -90,39 +90,28 @@ fn scheme_a_set_identity_k7() {
     let w2: [u8; 7] = [2, 1, OP, 1, 1, 2, OP];
     assert_ne!(w1, w2);
 
-    // ---- recheck_enabled=false: naive 64-bit baseline ----
-    //
-    // The hot-path gate in `launch_frontier.rs` is:
-    //   if !config.recheck_enabled { continue; }
-    // so the candidate is silently dropped. This branch is a
-    // compile-time assertion of the config struct's shape; the
-    // driver path behaviour is covered by the K=17 test below.
-    let cfg_naive = SchemeAConfig {
-        recheck_enabled: false,
-        trace_collisions: true,
-    };
-    assert!(!cfg_naive.recheck_enabled);
-
-    // ---- recheck_enabled=true: recovers the lost form ----
-    //
     // Pass `trace=false` so the assertion outcomes are independent
     // of the process-global recheck counters — concurrent tests
-    // calling `recheck_collision(_, _, trace=true)` bump those
+    // calling `recheck_collision_for_basis(_, _, _, trace=true)` bump those
     // counters, and asserting exact deltas was a source of
     // test-harness flakiness.
-    let cfg_enabled = SchemeAConfig {
-        recheck_enabled: true,
-        trace_collisions: true,
-    };
-    assert!(cfg_enabled.recheck_enabled);
-
-    let outcome_distinct = recheck_collision(&w1, &w2, /*trace=*/ false);
+    let outcome_distinct = recheck_collision_for_basis(
+        expr_dag::kernel_syntax::KernelBasis::Eml,
+        &w1,
+        &w2,
+        /*trace=*/ false,
+    );
     assert_eq!(
         outcome_distinct,
         RecheckOutcome::KeepCollision,
         "byte-distinct witnesses must be kept as a real collision"
     );
-    let outcome_equal = recheck_collision(&w1, &w1, /*trace=*/ false);
+    let outcome_equal = recheck_collision_for_basis(
+        expr_dag::kernel_syntax::KernelBasis::Eml,
+        &w1,
+        &w1,
+        /*trace=*/ false,
+    );
     assert_eq!(
         outcome_equal,
         RecheckOutcome::DropDuplicate,
@@ -163,15 +152,12 @@ fn scheme_a_set_identity_k7() {
 ///
 /// # Historical note
 ///
-/// Before the canonical-pool recheck landed this test was
-/// `#[should_panic]` with `"|all_fps| must agree between the two
-/// paths"`: the byte-level recheck retained ~687,021 duplicate
-/// witnesses that canonicalize to the same `R_k` element via
-/// distinct rewrite paths. The pool-based recheck
-/// (`scheme_a::recheck::pool_canonical_match`) drops those
-/// duplicates; the test should now pass strict set-identity. If it
-/// regresses, the diagnostic path is still the layer-size diff
-/// below plus `total_kept_collisions`.
+/// This test is the guardrail for distinct witness paths that
+/// canonicalize to the same `R_k` element. The pool-based recheck
+/// (`scheme_a::recheck::pool_canonical_match_for_basis`) must drop
+/// those duplicates so the 64-bit path preserves strict set-identity.
+/// If it regresses, the diagnostic path is the layer-size diff below
+/// plus `total_kept_collisions`.
 #[test]
 #[ignore = "scheme-a K=17 set-identity requires a GPU and ~10s wall-clock"]
 fn scheme_a_set_identity_k17() {
@@ -191,7 +177,7 @@ fn scheme_a_set_identity_k17() {
     const MAX_K: u32 = 17;
     let basis = expr_dag::kernel_syntax::KernelBasis::Eml;
     let mul_target_128 = target_fingerprint_for_basis(basis, "mul");
-    let mul_target_a = scheme_a_target_fingerprint("mul");
+    let mul_target_a = scheme_a_target_fingerprint_for_basis(basis, "mul");
 
     // Run the 128-bit path.
     let seeds_128 = default_frontier_seeds_for_basis(basis, 2);
@@ -206,10 +192,10 @@ fn scheme_a_set_identity_k17() {
     );
 
     // Run the Scheme A path.
-    let seeds_a = default_frontier_seeds_scheme_a_for_vars(2);
+    let seeds_a = default_frontier_seeds_scheme_a_for_basis(basis, 2);
     let mut ws_a = FrontierWorkspaceSchemeA::default();
     ws_a.config.trace_collisions = true;
-    let r_a = run_frontier_search_scheme_a_with(&seeds_a, mul_target_a, MAX_K, &mut ws_a)
+    let r_a = run_frontier_search_scheme_a_with(basis, &seeds_a, mul_target_a, MAX_K, &mut ws_a)
         .expect("scheme-a frontier search");
     eprintln!(
         "scheme-a: |all_fps|={}, per_level_sizes={:?}, rechecks={}/{}",
@@ -291,10 +277,8 @@ fn scheme_a_set_identity_k17() {
 ///     iteration — a realistic-to-pessimistic collision count).
 ///   * Warm-cache figure: total wall-clock / 10⁶.
 ///
-/// Reference values from the research doc for the FULL rebuild-
-/// based recheck: ~2 µs warm / ~17 µs cold per collision. The
-/// byte-level recheck scaffolded here is strictly cheaper; expect
-/// sub-microsecond per-iteration warm.
+/// Reference values from the research doc for the canonical-pool
+/// recheck: ~2 µs warm / ~17 µs cold per collision.
 #[test]
 #[ignore = "scheme-a recheck microbench (10^6 iterations)"]
 fn scheme_a_recheck_cost_bench() {
@@ -316,9 +300,16 @@ fn scheme_a_recheck_cost_bench() {
     // recheck calls as dead.
     let keeps: u64 = (0..N)
         .into_par_iter()
-        .map(|_| match recheck_collision(&w1, &w2, false) {
-            RecheckOutcome::DropDuplicate => 0,
-            RecheckOutcome::KeepCollision => 1,
+        .map(|_| {
+            match recheck_collision_for_basis(
+                expr_dag::kernel_syntax::KernelBasis::Eml,
+                &w1,
+                &w2,
+                false,
+            ) {
+                RecheckOutcome::DropDuplicate => 0,
+                RecheckOutcome::KeepCollision => 1,
+            }
         })
         .sum();
     let elapsed = start.elapsed();
@@ -330,8 +321,8 @@ fn scheme_a_recheck_cost_bench() {
     let per_iter_ns = elapsed.as_nanos() as f64 / (N as f64);
     eprintln!(
         "scheme_a_recheck_cost_bench: {N} iter in {:?} → {:.2} ns/iter \
-         (research doc predicts ~2 µs warm / ~17 µs cold for the full \
-          pool-rebuild recheck; byte-level should be ~10-100 ns/iter)",
+         (research doc predicts ~2 µs warm / ~17 µs cold for the \
+          canonical-pool recheck)",
         elapsed, per_iter_ns,
     );
     // Sanity guard — fail if per-iter is wildly off from the
@@ -353,7 +344,7 @@ fn scheme_a_recheck_cost_bench() {
 fn scheme_a_types_reachable() {
     let fp = SchemeAFingerprint::from_fp128_lo(fp128(0xdead_beef, 0));
     assert_eq!(fp.get(), 0xdead_beef);
-    let _ = default_frontier_seeds_scheme_a_for_vars(2);
+    let _ = default_frontier_seeds_scheme_a_for_basis(expr_dag::kernel_syntax::KernelBasis::Eml, 2);
     let cfg = SchemeAConfig::default();
-    assert!(cfg.recheck_enabled);
+    assert!(!cfg.trace_collisions);
 }

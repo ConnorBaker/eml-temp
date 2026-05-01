@@ -306,6 +306,13 @@ fn generated_frontier_src_name(basis: KernelBasis) -> String {
     format!("generated_kernel_{}_frontier.cu", basis_code_ident(basis))
 }
 
+fn generated_frontier_fp64_src_name(basis: KernelBasis) -> String {
+    format!(
+        "generated_kernel_{}_frontier_fp64.cu",
+        basis_code_ident(basis)
+    )
+}
+
 fn kernel_image_stem(basis: KernelBasis, workload: KernelWorkloadSpec) -> String {
     format!(
         "kernel_{}_{}",
@@ -329,6 +336,17 @@ fn frontier_entry_name(basis: KernelBasis) -> Option<String> {
     ))
 }
 
+fn frontier_fp64_entry_name(basis: KernelBasis) -> Option<String> {
+    if basis.arity() < 2 {
+        return None;
+    }
+    Some(format!(
+        "frontier_join_kernel_{}_arity{}_fp64",
+        basis_code_ident(basis),
+        basis.arity()
+    ))
+}
+
 fn frontier_kernel_const_ident(basis: KernelBasis) -> Option<String> {
     if basis.arity() < 2 {
         return None;
@@ -340,16 +358,40 @@ fn frontier_kernel_const_ident(basis: KernelBasis) -> Option<String> {
     ))
 }
 
+fn frontier_fp64_kernel_const_ident(basis: KernelBasis) -> Option<String> {
+    if basis.arity() < 2 {
+        return None;
+    }
+    Some(format!(
+        "{}_FRONTIER_ARITY{}_FP64",
+        basis_const_prefix(basis),
+        basis.arity()
+    ))
+}
+
 fn frontier_kernel_image_stem(basis: KernelBasis) -> Option<String> {
     frontier_entry_name(basis).map(|_| format!("kernel_{}_frontier", basis_code_ident(basis)))
+}
+
+fn frontier_fp64_kernel_image_stem(basis: KernelBasis) -> Option<String> {
+    frontier_fp64_entry_name(basis)
+        .map(|_| format!("kernel_{}_frontier_fp64", basis_code_ident(basis)))
 }
 
 fn frontier_module_ident_for(basis: KernelBasis) -> Option<String> {
     frontier_entry_name(basis).map(|_| format!("{}_FRONTIER", basis_const_prefix(basis)))
 }
 
+fn frontier_fp64_module_ident_for(basis: KernelBasis) -> Option<String> {
+    frontier_fp64_entry_name(basis).map(|_| format!("{}_FRONTIER_FP64", basis_const_prefix(basis)))
+}
+
 fn frontier_module_name(basis: KernelBasis) -> Option<String> {
     frontier_entry_name(basis).map(|_| format!("{}-frontier", basis.as_str()))
+}
+
+fn frontier_fp64_module_name(basis: KernelBasis) -> Option<String> {
+    frontier_fp64_entry_name(basis).map(|_| format!("{}-frontier-fp64", basis.as_str()))
 }
 
 fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
@@ -368,7 +410,27 @@ fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
                 ptx_name: format!("{stem}.ptx"),
                 cubin_name: format!("{stem}.cubin"),
                 env_suffix: frontier_module_ident_for(basis)?,
-                scheme_a: false,
+            })
+        })
+        .collect()
+}
+
+fn frontier_fp64_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
+    KernelBasis::ALL
+        .iter()
+        .copied()
+        .filter_map(|basis| {
+            let stem = frontier_fp64_kernel_image_stem(basis)?;
+            Some(KernelBuildSpec {
+                module_ident: frontier_fp64_module_ident_for(basis)?,
+                module_name: frontier_fp64_module_name(basis)?,
+                src: std::path::Path::new(out_dir)
+                    .join(generated_frontier_fp64_src_name(basis))
+                    .display()
+                    .to_string(),
+                ptx_name: format!("{stem}.ptx"),
+                cubin_name: format!("{stem}.cubin"),
+                env_suffix: frontier_fp64_module_ident_for(basis)?,
             })
         })
         .collect()
@@ -393,7 +455,6 @@ fn rewrite_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
                         ptx_name: format!("{stem}.ptx"),
                         cubin_name: format!("{stem}.cubin"),
                         env_suffix: module_ident_for(basis, workload),
-                        scheme_a: false,
                     }
                 })
         })
@@ -2072,16 +2133,19 @@ fn write_generated_kernel_names(out_dir: &str) {
         ) {
             lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
         }
+        if let (Some(const_ident), Some(entry_name)) = (
+            frontier_fp64_kernel_const_ident(basis),
+            frontier_fp64_entry_name(basis),
+        ) {
+            lines.push("#[cfg(feature = \"scheme-a\")]".to_string());
+            lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
+        }
     }
     lines.extend([
         "pub const SCATTER_NAIVE: &str = \"scatter_kernel_naive\";".to_string(),
         "pub const SCATTER_WARP_AGGREGATED: &str = \"scatter_kernel_warp_aggregated\";".to_string(),
         "pub const SCATTER_COUNT_ONLY: &str = \"scatter_kernel_count_only\";".to_string(),
         "pub const SCATTER_SCATTER_OFFSETS: &str = \"scatter_kernel_scatter_offsets\";".to_string(),
-        "/// Scheme A 64-bit-fingerprint frontier kernel entry point.".to_string(),
-        "#[cfg(feature = \"scheme-a\")]".to_string(),
-        "pub const FRONTIER_BINARY_SCHEME_A: &str = \"frontier_join_kernel_binary_scheme_a\";"
-            .to_string(),
     ]);
     std::fs::write(&path, format!("{}\n", lines.join("\n")))
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", path.display()));
@@ -2115,6 +2179,7 @@ fn write_generated_kernel_entrypoint_sources(out_dir: &str) {
             write_generated_kernel_entrypoint_source(out_dir, basis, workload);
         }
         write_generated_frontier_entrypoint_source(out_dir, basis);
+        write_generated_frontier_fp64_entrypoint_source(out_dir, basis);
     }
 }
 
@@ -2192,6 +2257,26 @@ fn write_generated_frontier_entrypoint_source(out_dir: &str, basis: KernelBasis)
     write_file(out_dir, source_name, contents);
 }
 
+fn write_generated_frontier_fp64_entrypoint_source(out_dir: &str, basis: KernelBasis) {
+    let Some(entry_name) = frontier_fp64_entry_name(basis) else {
+        return;
+    };
+    let ns = basis_code_ident(basis);
+    let basis_ty = basis_search_ty(basis);
+    let source_name = generated_frontier_fp64_src_name(basis);
+    let body = render_frontier_fp64_entrypoint(&entry_name, &basis_ty, basis.arity() as usize);
+    let contents = format!(
+        "// Generated by build.rs from expr_dag::kernel_syntax::BasisSpec; do not edit.\n\
+         \n\
+         #include \"generated_search_basis_{ns}.cuh\"\n\
+         #include \"kernel_pilot_fingerprint.cuh\"\n\
+         #include \"kernel_frontier.cuh\"\n\
+         \n\
+         {body}\n"
+    );
+    write_file(out_dir, source_name, contents);
+}
+
 fn render_frontier_entrypoint(entry_name: &str, basis_ty: &str, arity: usize) -> String {
     let child_params = (0..arity)
         .map(|idx| {
@@ -2231,6 +2316,48 @@ fn render_frontier_entrypoint(entry_name: &str, basis_ty: &str, arity: usize) ->
          \x20\x20\x20\x20\x20\x20\x20\x20witnesses, witness_lens, counts,\n\
          \x20\x20\x20\x20\x20\x20\x20\x20fingerprints_lo_out, fingerprints_hi_out,\n\
          \x20\x20\x20\x20\x20\x20\x20\x20valid_out, form_class_out, overflow_count);\n\
+         }}"
+    )
+}
+
+fn render_frontier_fp64_entrypoint(entry_name: &str, basis_ty: &str, arity: usize) -> String {
+    let child_params = (0..arity)
+        .map(|idx| {
+            format!(
+                "    const uint8_t* __restrict__ witnesses_{idx},\n\
+                 \x20\x20\x20\x20uint32_t       witness_len_{idx},\n\
+                 \x20\x20\x20\x20uint32_t       num_{idx}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    let witnesses = (0..arity)
+        .map(|idx| format!("witnesses_{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let witness_lens = (0..arity)
+        .map(|idx| format!("witness_len_{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let counts = (0..arity)
+        .map(|idx| format!("num_{idx}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "extern \"C\" __global__ void {entry_name}(\n\
+{child_params},\n\
+         \x20\x20\x20\x20uint64_t*      fingerprints_out,\n\
+         \x20\x20\x20\x20uint8_t*       valid_out,\n\
+         \x20\x20\x20\x20uint8_t*       form_class_out,\n\
+         \x20\x20\x20\x20uint32_t*      overflow_count\n\
+         ) {{\n\
+         \x20\x20\x20\x20const uint8_t* const witnesses[{arity}] = {{ {witnesses} }};\n\
+         \x20\x20\x20\x20const uint32_t witness_lens[{arity}] = {{ {witness_lens} }};\n\
+         \x20\x20\x20\x20const uint32_t counts[{arity}] = {{ {counts} }};\n\
+         \x20\x20\x20\x20frontier_join_kernel_fp64_impl<{basis_ty}>(\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20witnesses, witness_lens, counts,\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20fingerprints_out, valid_out,\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20form_class_out, overflow_count);\n\
          }}"
     )
 }
@@ -2326,7 +2453,6 @@ struct KernelBuildSpec {
     ptx_name: String,
     cubin_name: String,
     env_suffix: String,
-    scheme_a: bool,
 }
 
 impl KernelBuildSpec {
@@ -2400,6 +2526,21 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let frontier_fp64_routes = KernelBasis::ALL
+        .iter()
+        .copied()
+        .filter_map(|basis| {
+            let module_ident = frontier_fp64_module_ident_for(basis)?;
+            let kernel_const_ident = frontier_fp64_kernel_const_ident(basis)?;
+            Some(format!(
+                "        {:?} => Some((&{}, crate::kernels::{})),",
+                basis.as_str(),
+                module_ident,
+                kernel_const_ident
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let contents = format!(
         "{modules}\n\
          pub(crate) fn rewrite_module_for_base(\n\
@@ -2416,6 +2557,15 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
          ) -> Option<(&'static KernelModuleSpec, &'static str)> {{\n\
              match base_name {{\n\
 {frontier_routes}\n\
+                 _ => None,\n\
+             }}\n\
+         }}\n\
+         #[cfg(feature = \"scheme-a\")]\n\
+         pub(crate) fn frontier_fp64_module_for_base(\n\
+             base_name: &str,\n\
+         ) -> Option<(&'static KernelModuleSpec, &'static str)> {{\n\
+             match base_name {{\n\
+{frontier_fp64_routes}\n\
                  _ => None,\n\
              }}\n\
          }}\n"
@@ -2496,14 +2646,11 @@ fn main() {
     // file for the three scatter strategies compared by experiment E2.
     // Kept separate from the frontier TU so it can compile without
     // dragging in the frontier kernel's template instantiations.
-    //
-    // `scheme-a` feature adds a conditional extra: a 64-bit fingerprint
-    // variant of the frontier kernel (see
-    // `docs/research/smaller_fingerprints.md` §2A). Compiled with
-    // `-DSCHEME_A` so `kernel_pilot_fingerprint.cuh` exposes its
-    // `pool_subtree_hash_fp64` helper.
     let mut kernel_sources = rewrite_kernel_build_specs(&out_dir);
     kernel_sources.extend(frontier_kernel_build_specs(&out_dir));
+    if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
+        kernel_sources.extend(frontier_fp64_kernel_build_specs(&out_dir));
+    }
     kernel_sources.extend([KernelBuildSpec {
         module_ident: "SCATTER".to_string(),
         module_name: "scatter".to_string(),
@@ -2511,19 +2658,7 @@ fn main() {
         ptx_name: "kernel_scatter.ptx".to_string(),
         cubin_name: "kernel_scatter.cubin".to_string(),
         env_suffix: "SCATTER".to_string(),
-        scheme_a: false,
     }]);
-    if std::env::var("CARGO_FEATURE_SCHEME_A").is_ok() {
-        kernel_sources.push(KernelBuildSpec {
-            module_ident: "SCHEME_A".to_string(),
-            module_name: "scheme-a".to_string(),
-            src: "src/kernel_scheme_a.cu".to_string(),
-            ptx_name: "kernel_scheme_a.ptx".to_string(),
-            cubin_name: "kernel_scheme_a.cubin".to_string(),
-            env_suffix: "SCHEME_A".to_string(),
-            scheme_a: true,
-        });
-    }
     write_generated_kernel_modules(&out_dir, &kernel_sources);
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_SCHEME_A");
     // Integration tests read the PTX paths via rustc-env vars
@@ -2559,7 +2694,6 @@ fn main() {
                 &ptxas,
                 rule_tracing,
                 &max_hits_flag,
-                kernel.scheme_a,
             );
         }
     } else {
@@ -2584,7 +2718,6 @@ fn main() {
                         ptxas_ref,
                         rule_tracing,
                         max_hits_flag_ref,
-                        kernel.scheme_a,
                     );
                 }));
             }
@@ -2651,7 +2784,6 @@ fn compile_kernel(
     ptxas: &str,
     rule_tracing: bool,
     max_hits_flag: &str,
-    scheme_a: bool,
 ) {
     let compiler_name = std::path::Path::new(compiler)
         .file_name()
@@ -2665,9 +2797,6 @@ fn compile_kernel(
         let mut cmd = std::process::Command::new(compiler);
         if rule_tracing {
             cmd.arg("-DKERNEL_TRACE_RULES");
-        }
-        if scheme_a {
-            cmd.arg("-DSCHEME_A");
         }
         cmd.arg(&max_hits_flag);
         cmd.arg("-I").arg("src");
@@ -2769,9 +2898,6 @@ fn compile_kernel(
         let mut cmd = std::process::Command::new(compiler);
         if rule_tracing {
             cmd.arg("-DKERNEL_TRACE_RULES");
-        }
-        if scheme_a {
-            cmd.arg("-DSCHEME_A");
         }
         cmd.arg(&max_hits_flag);
         cmd.arg("-I").arg("src");
