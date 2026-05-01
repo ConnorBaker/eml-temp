@@ -68,8 +68,9 @@ undef_propagates_left
 profile_k
 ```
 
-Exploration code constructs the operator as `BasisExpr` values. The emitted
-AOT registry source uses the compact operator DSL, for example
+Exploration code constructs the operator as owned `OwnedBasisExpr` values (or
+static `BasisExpr` values for checked-in registries). The emitted AOT registry
+source uses the compact operator DSL, for example
 `operator: (Sub (Exp (Arg 0)) (Ln (Arg 1)))`. The same AST renders generated
 CPU DAG evaluation, CUDA `combine`, C headers/templates for the standalone
 benchmark harness, and kernel-vocabulary S-expressions.
@@ -213,9 +214,10 @@ Current generalization status:
   consume a generated Rust registry file through `KERNEL_BASIS_REGISTRY_RS`.
 - `expr_dag::kernel_syntax::render_basis_registry` is the supported
   programmatic emission API for exploration code. Candidate generators construct
-  `BasisSpecDraft` values and emit the exact Rust source consumed by the AOT
-  build; the declared `rust_ident` is also used by generated Rust/CUDA/search
-  code so identifiers do not drift from display names.
+  `BasisSpecDraft` values with owned or static operator trees and emit the
+  exact Rust source consumed by the AOT build; the declared `rust_ident` is also
+  used by generated Rust/CUDA/search code so identifiers do not drift from
+  display names.
 - `KernelBasis` is an indexed registry handle rather than a closed enum. Its
   associated constants (`KernelBasis::Eml`, `KernelBasis::Tt`, and any generated
   experiment constants) are emitted from the active registry.

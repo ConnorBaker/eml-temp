@@ -47,6 +47,153 @@ pub enum BasisExpr {
     Mul(&'static BasisExpr, &'static BasisExpr),
 }
 
+pub trait BasisExprSource: std::fmt::Debug {
+    fn max_arg(&self) -> Option<u8>;
+    fn to_registry_dsl(&self) -> String;
+}
+
+/// Owned basis-expression tree for programmatic basis exploration.
+///
+/// Checked-in/AOT registries still compile to [`BasisExpr`] values with
+/// static children. Exploration code can build candidate operators with this
+/// owned form, pass references to [`BasisSpecDraft`], and emit registry source
+/// without leaking temporary AST nodes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OwnedBasisExpr {
+    Arg(u8),
+    Rat(i8),
+    NegInf,
+    PosInf,
+    Undef,
+    Exp(Box<OwnedBasisExpr>),
+    Ln(Box<OwnedBasisExpr>),
+    Recip(Box<OwnedBasisExpr>),
+    Add(Box<OwnedBasisExpr>, Box<OwnedBasisExpr>),
+    Sub(Box<OwnedBasisExpr>, Box<OwnedBasisExpr>),
+    Mul(Box<OwnedBasisExpr>, Box<OwnedBasisExpr>),
+}
+
+impl OwnedBasisExpr {
+    pub fn arg(idx: u8) -> Self {
+        Self::Arg(idx)
+    }
+
+    pub fn rat(value: i8) -> Self {
+        Self::Rat(value)
+    }
+
+    pub fn neginf() -> Self {
+        Self::NegInf
+    }
+
+    pub fn posinf() -> Self {
+        Self::PosInf
+    }
+
+    pub fn undef() -> Self {
+        Self::Undef
+    }
+
+    pub fn exp(child: Self) -> Self {
+        Self::Exp(Box::new(child))
+    }
+
+    pub fn ln(child: Self) -> Self {
+        Self::Ln(Box::new(child))
+    }
+
+    pub fn recip(child: Self) -> Self {
+        Self::Recip(Box::new(child))
+    }
+
+    pub fn add(left: Self, right: Self) -> Self {
+        Self::Add(Box::new(left), Box::new(right))
+    }
+
+    pub fn sub(left: Self, right: Self) -> Self {
+        Self::Sub(Box::new(left), Box::new(right))
+    }
+
+    pub fn mul(left: Self, right: Self) -> Self {
+        Self::Mul(Box::new(left), Box::new(right))
+    }
+}
+
+impl From<BasisExpr> for OwnedBasisExpr {
+    fn from(expr: BasisExpr) -> Self {
+        match expr {
+            BasisExpr::Arg(idx) => Self::Arg(idx),
+            BasisExpr::Rat(value) => Self::Rat(value),
+            BasisExpr::NegInf => Self::NegInf,
+            BasisExpr::PosInf => Self::PosInf,
+            BasisExpr::Undef => Self::Undef,
+            BasisExpr::Exp(child) => Self::exp((*child).into()),
+            BasisExpr::Ln(child) => Self::ln((*child).into()),
+            BasisExpr::Recip(child) => Self::recip((*child).into()),
+            BasisExpr::Add(left, right) => Self::add((*left).into(), (*right).into()),
+            BasisExpr::Sub(left, right) => Self::sub((*left).into(), (*right).into()),
+            BasisExpr::Mul(left, right) => Self::mul((*left).into(), (*right).into()),
+        }
+    }
+}
+
+impl BasisExprSource for BasisExpr {
+    fn max_arg(&self) -> Option<u8> {
+        (*self).max_arg()
+    }
+
+    fn to_registry_dsl(&self) -> String {
+        (*self).to_registry_dsl()
+    }
+}
+
+impl BasisExprSource for OwnedBasisExpr {
+    fn max_arg(&self) -> Option<u8> {
+        match self {
+            Self::Arg(idx) => Some(*idx),
+            Self::Rat(_) | Self::NegInf | Self::PosInf | Self::Undef => None,
+            Self::Exp(child) | Self::Ln(child) | Self::Recip(child) => child.max_arg(),
+            Self::Add(left, right) | Self::Sub(left, right) | Self::Mul(left, right) => {
+                max_optional_arg(left.max_arg(), right.max_arg())
+            }
+        }
+    }
+
+    fn to_registry_dsl(&self) -> String {
+        match self {
+            Self::Arg(idx) => format!("(Arg {idx})"),
+            Self::Rat(value) => format!("(Rat {value})"),
+            Self::NegInf => "(NegInf)".to_string(),
+            Self::PosInf => "(PosInf)".to_string(),
+            Self::Undef => "(Undef)".to_string(),
+            Self::Exp(child) => format!("(Exp {})", child.to_registry_dsl()),
+            Self::Ln(child) => format!("(Ln {})", child.to_registry_dsl()),
+            Self::Recip(child) => format!("(Recip {})", child.to_registry_dsl()),
+            Self::Add(left, right) => {
+                format!(
+                    "(Add {} {})",
+                    left.to_registry_dsl(),
+                    right.to_registry_dsl()
+                )
+            }
+            Self::Sub(left, right) => {
+                format!(
+                    "(Sub {} {})",
+                    left.to_registry_dsl(),
+                    right.to_registry_dsl()
+                )
+            }
+            Self::Mul(left, right) => {
+                format!(
+                    "(Mul {} {})",
+                    left.to_registry_dsl(),
+                    right.to_registry_dsl()
+                )
+            }
+        }
+    }
+}
+
 /// Evaluator backend for [`BasisExpr`].
 ///
 /// The AST traversal lives in [`BasisExpr::eval_with`]; each consumer supplies
@@ -320,7 +467,8 @@ impl BasisSpec {
 /// This is deliberately Rust data, not a config-file schema. Exploration code
 /// can enumerate, filter, and rank candidate [`BasisExpr`] values using normal
 /// Rust, then call [`render_basis_registry`] to produce the source file consumed
-/// by `expr-dag`'s build script.
+/// by `expr-dag`'s build script. Use [`OwnedBasisExpr`] when the candidate
+/// operator is assembled dynamically.
 #[derive(Clone, Copy, Debug)]
 pub struct BasisSpecDraft<'a> {
     pub rust_ident: &'a str,
@@ -330,7 +478,7 @@ pub struct BasisSpecDraft<'a> {
     pub max_vars: usize,
     pub search_kernel_target_vars: &'a [usize],
     pub pilot_kernel_target_vars: &'a [usize],
-    pub operator: &'a BasisExpr,
+    pub operator: &'a dyn BasisExprSource,
     pub undef_propagates_left: bool,
     pub profile_k: u32,
 }
@@ -1282,6 +1430,30 @@ mod tests {
         assert!(registry.contains("Trial,"));
         assert!(registry.contains("operator: (Sub (Exp (Arg 0)) (Ln (Arg 1)))"));
         assert!(registry.contains("profile_k: 9"));
+    }
+
+    #[test]
+    fn programmatic_registry_renderer_accepts_owned_candidate_operator() {
+        let static_template = BasisExpr::Mul(
+            &BasisExpr::Exp(&BasisExpr::Arg(0)),
+            &BasisExpr::Recip(&BasisExpr::Ln(&BasisExpr::Arg(1))),
+        );
+        let op = OwnedBasisExpr::from(static_template);
+        let registry = render_basis_registry(&[BasisSpecDraft {
+            rust_ident: "OwnedTrial",
+            name: "owned_trial",
+            sexp_tag: "OwnedTrial",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: &[1, 2],
+            pilot_kernel_target_vars: &[1, 2],
+            operator: &op,
+            undef_propagates_left: false,
+            profile_k: 9,
+        }])
+        .unwrap();
+        assert!(registry.contains("OwnedTrial,"));
+        assert!(registry.contains("operator: (Mul (Exp (Arg 0)) (Recip (Ln (Arg 1))))"));
     }
 
     #[test]
