@@ -148,7 +148,7 @@ fn eml_witness_expands_to_kernel_vocabulary() {
     let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
         &w,
         KernelBasis::Eml,
-        gpu_search::witness::WitnessSyntax::Eml,
+        gpu_search::witness::WitnessSyntax::for_basis(KernelBasis::Eml),
     );
     assert_eq!(sexp, "(Sub (Exp (Var0)) (Ln (Var1)))");
     assert!(!sexp.contains("(EML "));
@@ -161,7 +161,7 @@ fn tt_witness_expands_to_kernel_vocabulary() {
     let w = vec![
         LEAF_VAR0,
         LEAF_VAR1,
-        gpu_search::witness::WitnessSyntax::Tt
+        gpu_search::witness::WitnessSyntax::for_basis(KernelBasis::Tt)
             .var_to_leaf(2)
             .unwrap(),
         gpu_search::launch_frontier::OP_BASIS_WITNESS,
@@ -169,7 +169,7 @@ fn tt_witness_expands_to_kernel_vocabulary() {
     let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
         &w,
         KernelBasis::Tt,
-        gpu_search::witness::WitnessSyntax::Tt,
+        gpu_search::witness::WitnessSyntax::for_basis(KernelBasis::Tt),
     );
     assert_eq!(
         sexp,
@@ -194,7 +194,7 @@ fn eml_kernel_reducer_simplifies_small_expansions() {
     let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
         &eml_x_one,
         KernelBasis::Eml,
-        gpu_search::witness::WitnessSyntax::Eml,
+        gpu_search::witness::WitnessSyntax::for_basis(KernelBasis::Eml),
     );
     let reduced =
         expr_dag::egglog_runner::reduce_kernel(&preamble, &sexp, true).expect("reduce EML(x,1)");
@@ -220,7 +220,7 @@ fn tt_kernel_reducer_simplifies_small_expansions() {
     let sexp = gpu_search::witness_to_kernel_sexp_for_basis(
         &t_xxx,
         KernelBasis::Tt,
-        gpu_search::witness::WitnessSyntax::Tt,
+        gpu_search::witness::WitnessSyntax::for_basis(KernelBasis::Tt),
     );
     let reduced =
         expr_dag::egglog_runner::reduce_kernel(&preamble, &sexp, true).expect("reduce T(x,x,x)");

@@ -2406,11 +2406,16 @@ mod hook_tests {
         assert_eq!(leaves, vec![LEAF_ONE, LEAF_VAR0, LEAF_VAR1, LEAF_NEGINF]);
         assert_eq!(seeds[0].1, rat_fingerprint_with_disc(4, 1));
         assert_eq!(
-            classify_seed_leaf(WitnessSyntax::Tt, LEAF_NEGINF),
+            classify_seed_leaf(WitnessSyntax::for_basis(KernelBasis::Tt), LEAF_NEGINF),
             FORM_CLASS_NEGINF
         );
         assert_eq!(
-            classify_seed_leaf(WitnessSyntax::Tt, WitnessSyntax::Tt.var_to_leaf(2).unwrap()),
+            classify_seed_leaf(
+                WitnessSyntax::for_basis(KernelBasis::Tt),
+                WitnessSyntax::for_basis(KernelBasis::Tt)
+                    .var_to_leaf(2)
+                    .unwrap()
+            ),
             FORM_CLASS_COMPOUND
         );
     }
@@ -2432,7 +2437,9 @@ mod hook_tests {
                 LEAF_ONE,
                 LEAF_VAR0,
                 LEAF_VAR1,
-                WitnessSyntax::Tt.var_to_leaf(2).unwrap(),
+                WitnessSyntax::for_basis(KernelBasis::Tt)
+                    .var_to_leaf(2)
+                    .unwrap(),
                 LEAF_NEGINF
             ]
         );

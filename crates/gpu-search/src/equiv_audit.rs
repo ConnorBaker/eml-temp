@@ -574,16 +574,17 @@ mod tests {
             LEAF_VAR1,
         ] {
             let w = vec![leaf];
-            let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::Eml);
-            let w2 = sexp_to_witness_for_syntax(&sexp, WitnessSyntax::Eml).expect("roundtrip");
+            let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::for_basis(KernelBasis::Eml));
+            let w2 = sexp_to_witness_for_syntax(&sexp, WitnessSyntax::for_basis(KernelBasis::Eml))
+                .expect("roundtrip");
             assert_eq!(w, w2, "leaf {leaf} failed: sexp={sexp}");
         }
         // K=3: eml(One, Var0)
         let w = vec![LEAF_ONE, LEAF_VAR0, OP_BASIS_WITNESS];
-        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::Eml);
+        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::for_basis(KernelBasis::Eml));
         assert_eq!(sexp, "(EML (One) (Var 0))");
         assert_eq!(
-            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::Eml).unwrap(),
+            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::for_basis(KernelBasis::Eml)).unwrap(),
             w
         );
 
@@ -595,10 +596,10 @@ mod tests {
             LEAF_NEGINF,
             OP_BASIS_WITNESS,
         ];
-        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::Eml);
+        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::for_basis(KernelBasis::Eml));
         assert_eq!(sexp, "(EML (EML (Var 0) (Var 1)) (NegInf))");
         assert_eq!(
-            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::Eml).unwrap(),
+            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::for_basis(KernelBasis::Eml)).unwrap(),
             w
         );
 
@@ -612,41 +613,53 @@ mod tests {
             LEAF_NEGINF,
             OP_BASIS_WITNESS, // eml(..., NegInf)
         ];
-        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::Eml);
-        let w2 = sexp_to_witness_for_syntax(&sexp, WitnessSyntax::Eml).unwrap();
+        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::for_basis(KernelBasis::Eml));
+        let w2 =
+            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::for_basis(KernelBasis::Eml)).unwrap();
         assert_eq!(w, w2);
     }
 
     #[test]
     fn witness_to_sexp_uses_selected_leaf_alphabet_and_arity() {
         let w = vec![LEAF_VAR0, LEAF_VAR1, LEAF_NEGINF, OP_BASIS_WITNESS];
-        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::Tt);
+        let sexp = witness_to_sexp_for_syntax(&w, WitnessSyntax::for_basis(KernelBasis::Tt));
         assert_eq!(sexp, "(T (Var 0) (Var 1) (NegInf))");
         assert_eq!(
-            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::Tt).unwrap(),
+            sexp_to_witness_for_syntax(&sexp, WitnessSyntax::for_basis(KernelBasis::Tt)).unwrap(),
             w
         );
 
-        let tt_var2 = WitnessSyntax::Tt.var_to_leaf(2).unwrap();
+        let tt_var2 = WitnessSyntax::for_basis(KernelBasis::Tt)
+            .var_to_leaf(2)
+            .unwrap();
         assert_eq!(
-            witness_to_sexp_for_syntax(&[tt_var2], WitnessSyntax::Tt),
+            witness_to_sexp_for_syntax(&[tt_var2], WitnessSyntax::for_basis(KernelBasis::Tt)),
             "(Var 2)"
         );
         assert_eq!(
-            sexp_to_witness_for_syntax("(Var 2)", WitnessSyntax::Tt).unwrap(),
+            sexp_to_witness_for_syntax("(Var 2)", WitnessSyntax::for_basis(KernelBasis::Tt))
+                .unwrap(),
             vec![tt_var2]
         );
         assert_eq!(
-            sexp_to_witness_for_syntax("(NegInf)", WitnessSyntax::Tt).unwrap(),
+            sexp_to_witness_for_syntax("(NegInf)", WitnessSyntax::for_basis(KernelBasis::Tt))
+                .unwrap(),
             vec![LEAF_NEGINF]
         );
-        assert!(sexp_to_witness_for_syntax("(Var 2)", WitnessSyntax::Eml).is_none());
+        assert!(
+            sexp_to_witness_for_syntax("(Var 2)", WitnessSyntax::for_basis(KernelBasis::Eml))
+                .is_none()
+        );
     }
 
     #[test]
     fn witness_to_kernel_sexp_expands_selected_search_operator() {
         let w = vec![LEAF_VAR0, LEAF_VAR1, OP_BASIS_WITNESS];
-        let sexp = witness_to_kernel_sexp_for_basis(&w, KernelBasis::Eml, WitnessSyntax::Eml);
+        let sexp = witness_to_kernel_sexp_for_basis(
+            &w,
+            KernelBasis::Eml,
+            WitnessSyntax::for_basis(KernelBasis::Eml),
+        );
         assert_eq!(sexp, "(Sub (Exp (Var0)) (Ln (Var1)))");
         assert!(!sexp.contains("(EML "));
         assert!(!sexp.contains("(One)"));
@@ -727,7 +740,11 @@ mod tests {
         let mut fp_to_canonicals: HashMap<u64, Vec<(Vec<u8>, String)>> = HashMap::new();
         for w in &witnesses {
             let fp = fnv1a(w);
-            let sexp = witness_to_kernel_sexp_for_basis(w, KernelBasis::Eml, WitnessSyntax::Eml);
+            let sexp = witness_to_kernel_sexp_for_basis(
+                w,
+                KernelBasis::Eml,
+                WitnessSyntax::for_basis(KernelBasis::Eml),
+            );
             let canonical = reduce_kernel(&preamble, &sexp, true).expect("reduce");
             fp_to_canonicals
                 .entry(fp)

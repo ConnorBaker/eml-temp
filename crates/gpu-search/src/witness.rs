@@ -43,15 +43,6 @@ pub struct WitnessAlphabet {
 }
 
 impl WitnessSyntax {
-    #[allow(non_upper_case_globals)]
-    pub const Eml: Self = Self {
-        basis: KernelBasis::Eml,
-    };
-    #[allow(non_upper_case_globals)]
-    pub const Tt: Self = Self {
-        basis: KernelBasis::Tt,
-    };
-
     pub const fn for_basis(basis: KernelBasis) -> Self {
         Self { basis }
     }
@@ -147,25 +138,18 @@ mod tests {
 
     #[test]
     fn generated_wire_alphabet_is_basis_independent() {
-        assert_eq!(WitnessSyntax::Eml.var_to_leaf(0), Some(LEAF_VAR0));
-        assert_eq!(WitnessSyntax::Eml.var_to_leaf(1), Some(LEAF_VAR1));
-        assert_eq!(WitnessSyntax::Eml.var_to_leaf(2), None);
-        assert_eq!(WitnessSyntax::Eml.neginf_leaf(), LEAF_NEGINF);
+        let eml = WitnessSyntax::for_basis(KernelBasis::Eml);
+        let tt = WitnessSyntax::for_basis(KernelBasis::Tt);
+        assert_eq!(eml.var_to_leaf(0), Some(LEAF_VAR0));
+        assert_eq!(eml.var_to_leaf(1), Some(LEAF_VAR1));
+        assert_eq!(eml.var_to_leaf(2), None);
+        assert_eq!(eml.neginf_leaf(), LEAF_NEGINF);
 
-        let tt_var2 = WitnessSyntax::Tt.var_to_leaf(2).unwrap();
+        let tt_var2 = tt.var_to_leaf(2).unwrap();
         assert_eq!(tt_var2, LEAF_VAR0 + 2);
-        assert_eq!(WitnessSyntax::Tt.neginf_leaf(), LEAF_NEGINF);
-        assert_eq!(
-            WitnessSyntax::Tt.decode_leaf(tt_var2),
-            Some(WitnessLeaf::Var(2))
-        );
-        assert_eq!(
-            WitnessSyntax::Tt.decode_leaf(LEAF_ZERO),
-            Some(WitnessLeaf::Zero)
-        );
-        assert_eq!(
-            WitnessSyntax::Tt.decode_leaf(LEAF_POSINF),
-            Some(WitnessLeaf::PosInf)
-        );
+        assert_eq!(tt.neginf_leaf(), LEAF_NEGINF);
+        assert_eq!(tt.decode_leaf(tt_var2), Some(WitnessLeaf::Var(2)));
+        assert_eq!(tt.decode_leaf(LEAF_ZERO), Some(WitnessLeaf::Zero));
+        assert_eq!(tt.decode_leaf(LEAF_POSINF), Some(WitnessLeaf::PosInf));
     }
 }

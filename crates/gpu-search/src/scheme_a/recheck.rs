@@ -1120,7 +1120,9 @@ mod tests {
 
     #[test]
     fn tt_recheck_accepts_ternary_witnesses_and_var2() {
-        let v2 = WitnessSyntax::Tt.var_to_leaf(2).unwrap();
+        let v2 = WitnessSyntax::for_basis(KernelBasis::Tt)
+            .var_to_leaf(2)
+            .unwrap();
         let w = [LEAF_VAR0, LEAF_VAR1, v2, OP_BASIS_WITNESS];
         assert!(pool_canonical_match_for_basis(KernelBasis::Tt, &w, &w));
     }
