@@ -190,7 +190,7 @@ impl BasisSpec {
 }
 
 /// Programmatic basis declaration used by exploration tools that emit an AOT
-/// registry for `EML_BASIS_REGISTRY_RS`.
+/// registry for `KERNEL_BASIS_REGISTRY_RS`.
 ///
 /// This is deliberately Rust data, not a config-file schema. Exploration code
 /// can enumerate, filter, and rank candidate [`BasisExpr`] values using normal

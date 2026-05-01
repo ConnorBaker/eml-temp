@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use expr_dag::kernel_syntax::KernelBasis;
 
 fn main() {
+    println!("cargo:rerun-if-env-changed=KERNEL_BASIS_REGISTRY_RS");
     println!("cargo:rerun-if-env-changed=EML_BASIS_REGISTRY_RS");
 
     let mut generated = String::new();

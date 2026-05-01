@@ -200,14 +200,14 @@ bases:
 
 The deliberate boundary is still AOT specialization. New bases are generated as
 Rust `basis_registry!` entries, pointed at the build with
-`EML_BASIS_REGISTRY_RS`, and compiled before benchmarking; runtime-loaded
+`KERNEL_BASIS_REGISTRY_RS`, and compiled before benchmarking; runtime-loaded
 TOML/JSON basis interpretation remains out of scope because it would put dynamic
 dispatch into hot search paths.
 
 Current generalization status:
 
 - `expr-dag`'s build script emits the default EML/TT registry and can instead
-  consume a generated Rust registry file through `EML_BASIS_REGISTRY_RS`.
+  consume a generated Rust registry file through `KERNEL_BASIS_REGISTRY_RS`.
 - `expr_dag::kernel_syntax::render_basis_registry` is the supported
   programmatic emission API for exploration code. Candidate generators construct
   `BasisSpecDraft` values and emit the exact Rust source consumed by the AOT
