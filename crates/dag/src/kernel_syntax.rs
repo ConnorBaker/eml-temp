@@ -198,13 +198,13 @@ impl BasisExpr {
         }
     }
 
-    pub fn max_arg(self) -> Option<u8> {
+    pub const fn max_arg(self) -> Option<u8> {
         match self {
             Self::Arg(idx) => Some(idx),
             Self::Rat(_) | Self::NegInf | Self::PosInf | Self::Undef => None,
-            Self::Exp(child) | Self::Ln(child) | Self::Recip(child) => child.max_arg(),
+            Self::Exp(child) | Self::Ln(child) | Self::Recip(child) => (*child).max_arg(),
             Self::Add(left, right) | Self::Sub(left, right) | Self::Mul(left, right) => {
-                left.max_arg().max(right.max_arg())
+                max_optional_arg((*left).max_arg(), (*right).max_arg())
             }
         }
     }
@@ -235,6 +235,21 @@ impl BasisExpr {
                 right.to_registry_rust()
             ),
         }
+    }
+}
+
+const fn max_optional_arg(left: Option<u8>, right: Option<u8>) -> Option<u8> {
+    match (left, right) {
+        (Some(left), Some(right)) => {
+            if left >= right {
+                Some(left)
+            } else {
+                Some(right)
+            }
+        }
+        (Some(left), None) => Some(left),
+        (None, Some(right)) => Some(right),
+        (None, None) => None,
     }
 }
 
@@ -492,10 +507,38 @@ macro_rules! basis_registry {
         const _: () = {
             $(
                 assert!($arity >= 2, "basis arity must be at least 2");
+                assert!($max_vars >= $arity, "basis max_vars must be at least arity");
                 assert!(
                     $max_vars <= WITNESS_MAX_VAR_COUNT,
                     "basis max_vars exceeds concrete witness alphabet limit"
                 );
+                match $operator.max_arg() {
+                    Some(max_arg) => assert!(
+                        max_arg < $arity,
+                        "basis operator references an argument beyond arity"
+                    ),
+                    None => {}
+                }
+                $(
+                    assert!(
+                        $search_kernel_target_var > 0,
+                        "basis search target-var count must be nonzero"
+                    );
+                    assert!(
+                        $search_kernel_target_var <= $max_vars,
+                        "basis search target-var count exceeds max_vars"
+                    );
+                )*
+                $(
+                    assert!(
+                        $pilot_kernel_target_var > 0,
+                        "basis pilot target-var count must be nonzero"
+                    );
+                    assert!(
+                        $pilot_kernel_target_var <= $max_vars,
+                        "basis pilot target-var count exceeds max_vars"
+                    );
+                )*
             )+
         };
 
