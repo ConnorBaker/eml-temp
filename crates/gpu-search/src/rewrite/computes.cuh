@@ -20,13 +20,10 @@
 #include <tuple>
 #include <type_traits>
 
-#include "syntax/eml/kinds.cuh"
 #include "errors.cuh"
 // Note: `input_kinds` / `output_kind` member aliases name syntax-layer
-// Kind tags (`syntax::eml::Rat`). This is a SYNTAX coupling, inherent
-// in the vocabulary — kind identity is syntax's job — and distinct
-// from the backend coupling we decouple below. Removing the syntax
-// coupling would require per-theory kind universes, out of scope here.
+// Kind tags supplied by the consuming theory. Kind identity is syntax's
+// job; runtime bodies stay backend- and basis-polymorphic.
 
 namespace rewrite::computes {
 
@@ -290,7 +287,7 @@ template <class T> struct is_compose : std::false_type {};
 template <class O, class... Is> struct is_compose<Compose<O, Is...>> : std::true_type {};
 
 // Central list of library-owned Compute primitives, keyed at
-// library-parse time to the EML Rat kind as a canonical representative.
+// library-parse time to a local Rat marker as a canonical representative.
 // The theory-independent properties declared in `properties_of`
 // (`CommutativeIn`, `InverseOf`, `Involution`) are polymorphic in Rat,
 // so any concrete instantiation suffices to audit their structural
@@ -304,11 +301,13 @@ template <class O, class... Is> struct is_compose<Compose<O, Is...>> : std::true
 //     (`tests/compute_primitives.rs`, fed via
 //     `build.rs::library_primitive_count`).
 // Keep all three in sync.
+struct AuditRatKind;
+
 using library_primitives = std::tuple<
-    RatAdd_<syntax::eml::Rat>,
-    RatSub_<syntax::eml::Rat>,
-    RatMul_<syntax::eml::Rat>,
-    RatNeg_<syntax::eml::Rat>>;
+    RatAdd_<AuditRatKind>,
+    RatSub_<AuditRatKind>,
+    RatMul_<AuditRatKind>,
+    RatNeg_<AuditRatKind>>;
 
 template <class F, class Tuple> struct tuple_contains_type;
 template <class F>

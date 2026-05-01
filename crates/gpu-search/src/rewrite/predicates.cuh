@@ -9,9 +9,6 @@
 #include <cstdint>
 #include <type_traits>
 
-#include "syntax/eml/kinds.cuh"
-#include "syntax/eml/expr.cuh"
-
 namespace rewrite::predicates {
 
 template <class K>            struct KindEquals   {};
