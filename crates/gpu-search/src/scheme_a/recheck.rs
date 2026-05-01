@@ -57,7 +57,7 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use expr_dag::kernel_syntax::{BasisExpr, KernelBasis, WITNESS_MAX_VAR_COUNT};
+use expr_dag::kernel_syntax::{BasisExpr, BasisExprEvaluator, KernelBasis, WITNESS_MAX_VAR_COUNT};
 
 use crate::witness::{OP_BASIS_WITNESS, WitnessLeaf, WitnessSyntax};
 
@@ -756,40 +756,11 @@ impl CanonPool {
     }
 
     fn eval_basis_expr(&mut self, expr: BasisExpr, children: &[CanonId]) -> Option<CanonId> {
-        match expr {
-            BasisExpr::Arg(idx) => children.get(idx as usize).copied(),
-            BasisExpr::Rat(value) => Some(self.rat(value as i64, 1)),
-            BasisExpr::NegInf => Some(self.neginf()),
-            BasisExpr::PosInf => Some(self.posinf()),
-            BasisExpr::Undef => Some(self.undef()),
-            BasisExpr::Exp(child) => {
-                let child = self.eval_basis_expr(*child, children)?;
-                Some(self.exp(child))
-            }
-            BasisExpr::Ln(child) => {
-                let child = self.eval_basis_expr(*child, children)?;
-                Some(self.ln(child))
-            }
-            BasisExpr::Recip(child) => {
-                let child = self.eval_basis_expr(*child, children)?;
-                Some(self.recip(child))
-            }
-            BasisExpr::Add(left, right) => {
-                let left = self.eval_basis_expr(*left, children)?;
-                let right = self.eval_basis_expr(*right, children)?;
-                Some(self.add(left, right))
-            }
-            BasisExpr::Sub(left, right) => {
-                let left = self.eval_basis_expr(*left, children)?;
-                let right = self.eval_basis_expr(*right, children)?;
-                Some(self.sub(left, right))
-            }
-            BasisExpr::Mul(left, right) => {
-                let left = self.eval_basis_expr(*left, children)?;
-                let right = self.eval_basis_expr(*right, children)?;
-                Some(self.mul(left, right))
-            }
-        }
+        expr.eval_with(&mut CanonBasisExprEvaluator {
+            pool: self,
+            children,
+        })
+        .ok()
     }
 
     /// Stack-evaluate a witness bytecode, returning the root
@@ -821,6 +792,62 @@ impl CanonPool {
             return None;
         }
         Some(stack[0])
+    }
+}
+
+struct CanonBasisExprEvaluator<'a, 'b> {
+    pool: &'a mut CanonPool,
+    children: &'b [CanonId],
+}
+
+impl BasisExprEvaluator for CanonBasisExprEvaluator<'_, '_> {
+    type Output = CanonId;
+
+    fn arg(&mut self, idx: u8) -> Result<Self::Output, String> {
+        self.children
+            .get(idx as usize)
+            .copied()
+            .ok_or_else(|| format!("basis operator referenced missing Arg{idx}"))
+    }
+
+    fn rat(&mut self, value: i8) -> Result<Self::Output, String> {
+        Ok(self.pool.rat(value as i64, 1))
+    }
+
+    fn neginf(&mut self) -> Result<Self::Output, String> {
+        Ok(self.pool.neginf())
+    }
+
+    fn posinf(&mut self) -> Result<Self::Output, String> {
+        Ok(self.pool.posinf())
+    }
+
+    fn undef(&mut self) -> Result<Self::Output, String> {
+        Ok(self.pool.undef())
+    }
+
+    fn exp(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.pool.exp(child))
+    }
+
+    fn ln(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.pool.ln(child))
+    }
+
+    fn recip(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.pool.recip(child))
+    }
+
+    fn add(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.pool.add(left, right))
+    }
+
+    fn sub(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.pool.sub(left, right))
+    }
+
+    fn mul(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.pool.mul(left, right))
     }
 }
 

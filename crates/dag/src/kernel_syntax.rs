@@ -47,45 +47,124 @@ pub enum BasisExpr {
     Mul(&'static BasisExpr, &'static BasisExpr),
 }
 
+/// Evaluator backend for [`BasisExpr`].
+///
+/// The AST traversal lives in [`BasisExpr::eval_with`]; each consumer supplies
+/// only the primitive operations for its canonical pool/DAG. This keeps
+/// generated-basis operator handling in one place while still letting hot paths
+/// use their own specialized storage.
+pub trait BasisExprEvaluator {
+    type Output: Copy;
+
+    fn arg(&mut self, idx: u8) -> Result<Self::Output, String>;
+    fn rat(&mut self, value: i8) -> Result<Self::Output, String>;
+    fn neginf(&mut self) -> Result<Self::Output, String>;
+    fn posinf(&mut self) -> Result<Self::Output, String>;
+    fn undef(&mut self) -> Result<Self::Output, String>;
+    fn exp(&mut self, child: Self::Output) -> Result<Self::Output, String>;
+    fn ln(&mut self, child: Self::Output) -> Result<Self::Output, String>;
+    fn recip(&mut self, child: Self::Output) -> Result<Self::Output, String>;
+    fn add(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String>;
+    fn sub(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String>;
+    fn mul(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String>;
+}
+
+struct DagBasisExprEvaluator<'a, D: DagOps + ?Sized> {
+    dag: &'a mut D,
+    args: &'a [NodeId],
+}
+
+impl<D: DagOps + ?Sized> BasisExprEvaluator for DagBasisExprEvaluator<'_, D> {
+    type Output = NodeId;
+
+    fn arg(&mut self, idx: u8) -> Result<Self::Output, String> {
+        self.args
+            .get(idx as usize)
+            .copied()
+            .ok_or_else(|| format!("basis operator referenced missing Arg{idx}"))
+    }
+
+    fn rat(&mut self, value: i8) -> Result<Self::Output, String> {
+        Ok(self.dag.rat(value as i64, 1))
+    }
+
+    fn neginf(&mut self) -> Result<Self::Output, String> {
+        Ok(self.dag.neginf())
+    }
+
+    fn posinf(&mut self) -> Result<Self::Output, String> {
+        Ok(self.dag.posinf())
+    }
+
+    fn undef(&mut self) -> Result<Self::Output, String> {
+        Ok(self.dag.undef())
+    }
+
+    fn exp(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.dag.exp(child))
+    }
+
+    fn ln(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.dag.ln(child))
+    }
+
+    fn recip(&mut self, child: Self::Output) -> Result<Self::Output, String> {
+        Ok(target_catalog::kernel_recip(self.dag, child))
+    }
+
+    fn add(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(target_catalog::kernel_add(self.dag, left, right))
+    }
+
+    fn sub(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(self.dag.sub(left, right))
+    }
+
+    fn mul(&mut self, left: Self::Output, right: Self::Output) -> Result<Self::Output, String> {
+        Ok(target_catalog::kernel_mul(self.dag, left, right))
+    }
+}
+
 impl BasisExpr {
-    pub fn eval<D: DagOps + ?Sized>(self, dag: &mut D, args: &[NodeId]) -> Result<NodeId, String> {
+    pub fn eval_with<E: BasisExprEvaluator>(self, evaluator: &mut E) -> Result<E::Output, String> {
         match self {
-            Self::Arg(idx) => args
-                .get(idx as usize)
-                .copied()
-                .ok_or_else(|| format!("basis operator referenced missing Arg{idx}")),
-            Self::Rat(value) => Ok(dag.rat(value as i64, 1)),
-            Self::NegInf => Ok(dag.neginf()),
-            Self::PosInf => Ok(dag.posinf()),
-            Self::Undef => Ok(dag.undef()),
+            Self::Arg(idx) => evaluator.arg(idx),
+            Self::Rat(value) => evaluator.rat(value),
+            Self::NegInf => evaluator.neginf(),
+            Self::PosInf => evaluator.posinf(),
+            Self::Undef => evaluator.undef(),
             Self::Exp(child) => {
-                let child = child.eval(dag, args)?;
-                Ok(dag.exp(child))
+                let child = child.eval_with(evaluator)?;
+                evaluator.exp(child)
             }
             Self::Ln(child) => {
-                let child = child.eval(dag, args)?;
-                Ok(dag.ln(child))
+                let child = child.eval_with(evaluator)?;
+                evaluator.ln(child)
             }
             Self::Recip(child) => {
-                let child = child.eval(dag, args)?;
-                Ok(target_catalog::kernel_recip(dag, child))
+                let child = child.eval_with(evaluator)?;
+                evaluator.recip(child)
             }
             Self::Add(left, right) => {
-                let left = left.eval(dag, args)?;
-                let right = right.eval(dag, args)?;
-                Ok(target_catalog::kernel_add(dag, left, right))
+                let left = left.eval_with(evaluator)?;
+                let right = right.eval_with(evaluator)?;
+                evaluator.add(left, right)
             }
             Self::Sub(left, right) => {
-                let left = left.eval(dag, args)?;
-                let right = right.eval(dag, args)?;
-                Ok(dag.sub(left, right))
+                let left = left.eval_with(evaluator)?;
+                let right = right.eval_with(evaluator)?;
+                evaluator.sub(left, right)
             }
             Self::Mul(left, right) => {
-                let left = left.eval(dag, args)?;
-                let right = right.eval(dag, args)?;
-                Ok(target_catalog::kernel_mul(dag, left, right))
+                let left = left.eval_with(evaluator)?;
+                let right = right.eval_with(evaluator)?;
+                evaluator.mul(left, right)
             }
         }
+    }
+
+    pub fn eval<D: DagOps + ?Sized>(self, dag: &mut D, args: &[NodeId]) -> Result<NodeId, String> {
+        self.eval_with(&mut DagBasisExprEvaluator { dag, args })
     }
 
     pub fn to_kernel_sexp(self, args: &[Sexp]) -> Result<Sexp, String> {
