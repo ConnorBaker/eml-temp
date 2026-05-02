@@ -47,6 +47,10 @@ cargo run --release -p tree-search -- generate \
     --base eml \
     --bench-dir bases/eml/bench_c \
     --reductions bases/eml/reductions.csv
+
+# Emit a programmatic basis registry and print the AOT build/profile workflow.
+nix develop --command cargo run -p rewrite-tools -- basis-explore \
+    --candidate cheap-ratio --out-dir target/basis-explore
 ```
 
 The `generate` command caches results in `reductions.csv`. Existing entries
@@ -55,6 +59,13 @@ mode. Cache files carry `mode,basis,rule_hash` columns so generated rule and
 conversion changes are detected structurally. Files missing those metadata
 columns are ignored and recomputed. To force a full re-search, delete
 `reductions.csv`.
+
+Programmatic exploration stays ahead-of-time: `rewrite-tools basis-explore`
+constructs `OwnedBasisExpr` candidates in Rust, writes a registry consumed
+through `KERNEL_BASIS_REGISTRY_RS`, and uses an isolated `CARGO_TARGET_DIR`.
+Search targets use the same registry pattern via `KERNEL_TARGET_REGISTRY_RS`;
+both registries generate static Rust/CUDA code rather than runtime
+interpreters.
 
 ## GPU search pipeline
 

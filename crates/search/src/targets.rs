@@ -5,23 +5,11 @@
 
 use std::borrow::Cow;
 
-use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind};
+use expr_dag::target_catalog::{self, KernelTargetExpr, TargetKind, TargetSpec};
 use expr_dag::{Expr, ExprDag};
 
 type RatPoint = (i64, u64);
 type EvalPoint = Vec<RatPoint>;
-
-const UNARY_KERNEL_POINTS: &[RatPoint] = &[(2, 1), (3, 1), (5, 1)];
-const HALF_POINTS: &[RatPoint] = &[(4, 1), (6, 1), (10, 1)];
-const SQRT_POINTS: &[RatPoint] = &[(4, 1), (9, 1), (25, 1)];
-const ADD_MUL_POINTS: &[(RatPoint, RatPoint)] =
-    &[((2, 1), (3, 1)), ((3, 1), (5, 1)), ((5, 1), (7, 1))];
-const SUB_POINTS: &[(RatPoint, RatPoint)] =
-    &[((5, 1), (3, 1)), ((7, 1), (2, 1)), ((11, 1), (4, 1))];
-const DIV_POINTS: &[(RatPoint, RatPoint)] =
-    &[((6, 1), (3, 1)), ((15, 1), (5, 1)), ((35, 1), (7, 1))];
-const HALF_TARGETS: &[RatPoint] = &[(2, 1), (3, 1), (5, 1)];
-const SQRT_TARGETS: &[RatPoint] = &[(2, 1), (3, 1), (5, 1)];
 
 #[derive(Clone, Copy)]
 pub enum TargetMatch {
@@ -62,14 +50,6 @@ pub fn c_args_for_vars(target_vars: usize) -> String {
         .join(", ")
 }
 
-fn points1(points: &[RatPoint]) -> Vec<EvalPoint> {
-    points.iter().map(|&x| vec![x]).collect()
-}
-
-fn points2(points: &[(RatPoint, RatPoint)]) -> Vec<EvalPoint> {
-    points.iter().map(|&(x, y)| vec![x, y]).collect()
-}
-
 fn rats(values: &[RatPoint]) -> Vec<TargetMatch> {
     values
         .iter()
@@ -77,51 +57,35 @@ fn rats(values: &[RatPoint]) -> Vec<TargetMatch> {
         .collect()
 }
 
-fn eval_points(kind: TargetKind) -> Vec<EvalPoint> {
-    match kind {
-        TargetKind::Add | TargetKind::Mul => points2(ADD_MUL_POINTS),
-        TargetKind::Sub => points2(SUB_POINTS),
-        TargetKind::Div => points2(DIV_POINTS),
-        TargetKind::Neg
-        | TargetKind::Recip
-        | TargetKind::Sqr
-        | TargetKind::Exp
-        | TargetKind::Ln => points1(UNARY_KERNEL_POINTS),
-        TargetKind::Half => points1(HALF_POINTS),
-        TargetKind::Sqrt => points1(SQRT_POINTS),
-    }
+fn eval_points(spec: &TargetSpec) -> Vec<EvalPoint> {
+    spec.eval_points
+        .iter()
+        .map(|point| point.to_vec())
+        .collect()
 }
 
-fn cpu_target_matches(kind: TargetKind) -> Option<Vec<TargetMatch>> {
-    match kind {
-        TargetKind::Half => Some(rats(HALF_TARGETS)),
-        TargetKind::Sqrt => Some(rats(SQRT_TARGETS)),
-        _ => None,
-    }
-}
-
-fn target(kind: TargetKind, eval_points: Vec<EvalPoint>, targets: Vec<TargetMatch>) -> TargetDef {
-    let target_vars = kind.target_vars();
+fn target(spec: &TargetSpec, eval_points: Vec<EvalPoint>, targets: Vec<TargetMatch>) -> TargetDef {
+    let target_vars = spec.target_vars;
     assert!(
         target_vars > 0,
         "target '{}' must have at least one variable",
-        kind.desc()
+        spec.desc
     );
     assert_eq!(
         eval_points.len(),
         targets.len(),
         "target '{}' must provide one expected value per eval point",
-        kind.desc()
+        spec.desc
     );
     assert!(
         eval_points.iter().all(|point| point.len() == target_vars),
         "target '{}' eval-point arity must match target_vars={target_vars}",
-        kind.desc()
+        spec.desc
     );
     TargetDef {
-        kind,
-        desc: kind.desc(),
-        c_expr: kind.c_expr(),
+        kind: spec.kind,
+        desc: spec.desc,
+        c_expr: spec.c_expr,
         target_vars,
         eval_points,
         targets,
@@ -156,12 +120,14 @@ pub fn get_target(name: &str) -> Result<TargetDef, String> {
             target_catalog::names_csv()
         )
     })?;
-    let eval_points = eval_points(kind);
-    let targets = match cpu_target_matches(kind) {
-        Some(targets) => targets,
-        None => kernel_target_matches(kind, &eval_points),
+    let spec = kind.spec();
+    let eval_points = eval_points(spec);
+    let targets = if !spec.expected_rats.is_empty() {
+        rats(spec.expected_rats)
+    } else {
+        kernel_target_matches(kind, &eval_points)
     };
-    Ok(target(kind, eval_points, targets))
+    Ok(target(spec, eval_points, targets))
 }
 
 #[cfg(test)]

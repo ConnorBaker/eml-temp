@@ -2654,7 +2654,11 @@ fn emit_expr_dag_rerun_inputs() {
     // dependency explicit so incremental gpu-search builds refresh
     // generated outputs when the shared catalog changes.
     println!("cargo:rerun-if-changed=../dag/src/target_catalog.rs");
+    println!("cargo:rerun-if-changed=../dag/src/target_registry.rs");
     println!("cargo:rerun-if-changed=../dag/src/kernel_syntax.rs");
+    println!("cargo:rerun-if-changed=../dag/src/basis_registry.rs");
+    println!("cargo:rerun-if-env-changed=KERNEL_BASIS_REGISTRY_RS");
+    println!("cargo:rerun-if-env-changed=KERNEL_TARGET_REGISTRY_RS");
 }
 
 #[derive(Clone)]

@@ -1371,6 +1371,15 @@ mod tests {
     #[test]
     fn checked_in_basis_metadata_is_specific() {
         assert_eq!(KernelBasis::ALL, &[KernelBasis::Eml, KernelBasis::Tt]);
+        assert_eq!(
+            KernelBasis::EXPECTED,
+            KernelBasis::ALL
+                .iter()
+                .copied()
+                .map(KernelBasis::as_str)
+                .collect::<Vec<_>>()
+                .join(" | ")
+        );
         assert_eq!(KernelBasis::Eml.arity(), 2);
         assert_eq!(KernelBasis::Tt.arity(), 3);
         assert_eq!(KernelBasis::Eml.sexp_tag(), "EML");

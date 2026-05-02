@@ -380,29 +380,25 @@ where
             }
         };
     }
-    macro_rules! try_static_point_counts {
-        ($invoke:ident, $($args:tt),+) => {
-            match target.eval_points.len() {
-                1 => $invoke!($($args),+, 1),
-                2 => $invoke!($($args),+, 2),
-                3 => $invoke!($($args),+, 3),
-                4 => $invoke!($($args),+, 4),
-                5 => $invoke!($($args),+, 5),
-                6 => $invoke!($($args),+, 6),
-                7 => $invoke!($($args),+, 7),
-                8 => $invoke!($($args),+, 8),
-                _ => {}
-            }
-        };
-    }
     macro_rules! try_static_rat_targets_for_vars {
         ($target_vars:literal) => {
-            try_static_point_counts!(try_static_rat_target, $target_vars)
+            dispatch_static_target_points!(
+                target.eval_points.len(),
+                try_static_rat_target,
+                {},
+                $target_vars
+            )
         };
     }
     macro_rules! try_static_kernel_targets_for_vars {
         ($marker:ty, $target_vars:literal) => {
-            try_static_point_counts!(try_static_kernel_target, $marker, $target_vars)
+            dispatch_static_target_points!(
+                target.eval_points.len(),
+                try_static_kernel_target,
+                {},
+                $marker,
+                $target_vars
+            )
         };
     }
 
@@ -1040,6 +1036,34 @@ mod tests {
         assert_eq!(
             dispatch_static_target_vars!(STATIC_TARGET_VAR_LIMIT + 1, echo_vars, 0),
             0
+        );
+    }
+
+    #[test]
+    fn static_target_point_dispatch_matches_catalog_limit() {
+        macro_rules! echo_points {
+            ($target_vars:expr, $points:literal) => {
+                ($target_vars, $points)
+            };
+        }
+
+        assert_eq!(
+            dispatch_static_target_points!(
+                STATIC_TARGET_POINT_LIMIT,
+                echo_points,
+                (0, 0),
+                STATIC_TARGET_VAR_LIMIT
+            ),
+            (STATIC_TARGET_VAR_LIMIT, STATIC_TARGET_POINT_LIMIT)
+        );
+        assert_eq!(
+            dispatch_static_target_points!(
+                STATIC_TARGET_POINT_LIMIT + 1,
+                echo_points,
+                (0, 0),
+                STATIC_TARGET_VAR_LIMIT
+            ),
+            (0, 0)
         );
     }
 }

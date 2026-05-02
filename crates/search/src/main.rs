@@ -88,6 +88,35 @@ fn recommended_profile_k(basis: KernelBasis) -> u32 {
     basis.profile_k()
 }
 
+fn current_tree_search_command() -> String {
+    if let Ok(path) = std::env::var("TREE_SEARCH_BENCH_BIN") {
+        return path;
+    }
+    if let Ok(path) = std::env::current_exe() {
+        if path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .is_some_and(|name| name == "release")
+        {
+            return path
+                .parent()
+                .unwrap()
+                .join(tree_search_exe_name())
+                .display()
+                .to_string();
+        }
+    }
+    "target/release/tree-search".to_string()
+}
+
+fn tree_search_exe_name() -> &'static str {
+    if cfg!(windows) {
+        "tree-search.exe"
+    } else {
+        "tree-search"
+    }
+}
+
 fn print_basis_registry(bases: &[KernelBasis]) {
     println!(
         "name,sexp_tag,arity,max_vars,search_target_vars,pilot_target_vars,default_ops,default_leaves,kernel_rules,c_template"
@@ -110,6 +139,7 @@ fn print_basis_registry(bases: &[KernelBasis]) {
 }
 
 fn print_basis_benchmark_commands(bases: &[KernelBasis]) {
+    let bin = current_tree_search_command();
     println!("# Build exact-arch AOT CUDA images and the benchmark CLI");
     println!("nix develop .#cuda --command cargo build --release -p tree-search --features gpu");
     println!();
@@ -127,17 +157,17 @@ fn print_basis_benchmark_commands(bases: &[KernelBasis]) {
             basis.max_vars()
         );
         println!(
-            "target/release/tree-search bench mul --base {} --kernel search --max-k {k} --runs 3",
+            "{bin} bench mul --base {} --kernel search --max-k {k} --runs 3",
             basis.as_str()
         );
         for &target_vars in basis.pilot_kernel_target_vars() {
             println!(
-                "target/release/tree-search bench mul --base {} --kernel pilot --target-vars {target_vars} --max-k {k} --runs 3",
+                "{bin} bench mul --base {} --kernel pilot --target-vars {target_vars} --max-k {k} --runs 3",
                 basis.as_str()
             );
         }
         println!(
-            "target/release/tree-search bench mul --base {} --kernel frontier --max-k {k} --runs 3",
+            "{bin} bench mul --base {} --kernel frontier --max-k {k} --runs 3",
             basis.as_str()
         );
     }

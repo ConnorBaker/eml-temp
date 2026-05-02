@@ -6,8 +6,11 @@ use expr_dag::target_catalog::{self, KernelTargetExpr};
 
 fn main() {
     println!("cargo:rerun-if-env-changed=KERNEL_BASIS_REGISTRY_RS");
+    println!("cargo:rerun-if-env-changed=KERNEL_TARGET_REGISTRY_RS");
     println!("cargo:rerun-if-changed=../dag/src/kernel_syntax.rs");
     println!("cargo:rerun-if-changed=../dag/src/target_catalog.rs");
+    println!("cargo:rerun-if-changed=../dag/src/basis_registry.rs");
+    println!("cargo:rerun-if-changed=../dag/src/target_registry.rs");
 
     write_search_basis_items();
     write_static_kernel_targets();
@@ -52,6 +55,11 @@ fn write_static_kernel_targets() {
         .map(|target| target.target_vars())
         .max()
         .unwrap_or(1);
+    let max_eval_points = target_catalog::TARGET_CATALOG
+        .iter()
+        .map(|target| target.eval_points().len())
+        .max()
+        .unwrap_or(1);
 
     writeln!(
         &mut generated,
@@ -59,6 +67,12 @@ fn write_static_kernel_targets() {
     )
     .unwrap();
     write_static_target_var_dispatch(&mut generated, max_target_vars);
+    writeln!(
+        &mut generated,
+        "#[allow(dead_code)]\nconst STATIC_TARGET_POINT_LIMIT: usize = {max_eval_points};\n"
+    )
+    .unwrap();
+    write_static_target_point_dispatch(&mut generated, max_eval_points);
 
     for target in target_catalog::gpu_rewrite_targets() {
         let marker = generated_target_ident(target.name());
@@ -86,7 +100,7 @@ fn write_static_kernel_targets() {
         routes.push(format!(
             "            target_catalog::TargetKind::{variant} => \
              $invoke!({marker}, {target_vars}),",
-            variant = format!("{target:?}"),
+            variant = target.rust_ident(),
         ));
     }
 
@@ -121,6 +135,31 @@ fn write_static_target_var_dispatch(generated: &mut String, max_target_vars: usi
         writeln!(
             generated,
             "            {target_vars} => $with_vars!({target_vars}),"
+        )
+        .unwrap();
+    }
+    writeln!(
+        generated,
+        "            _ => $unsupported,\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20}}\n\
+         \x20\x20\x20\x20}};\n\
+         }}\n"
+    )
+    .unwrap();
+}
+
+fn write_static_target_point_dispatch(generated: &mut String, max_eval_points: usize) {
+    writeln!(
+        generated,
+        "macro_rules! dispatch_static_target_points {{\n\
+         \x20\x20\x20\x20($point_count:expr, $invoke:ident, $unsupported:expr, $($args:tt),+) => {{\n\
+         \x20\x20\x20\x20\x20\x20\x20\x20match $point_count {{"
+    )
+    .unwrap();
+    for points in 1..=max_eval_points {
+        writeln!(
+            generated,
+            "            {points} => $invoke!($($args),+, {points}),"
         )
         .unwrap();
     }

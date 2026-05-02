@@ -218,6 +218,13 @@ Current generalization status:
   exact Rust source consumed by the AOT build; the declared `rust_ident` is also
   used by generated Rust/CUDA/search code so identifiers do not drift from
   display names.
+- `expr-dag` now uses the same build-time registry pattern for search targets.
+  The checked-in target registry can be overridden with
+  `KERNEL_TARGET_REGISTRY_RS`; `render_target_registry` and
+  `OwnedKernelTargetExpr` provide the programmatic emission API. CPU target
+  evaluation remains monomorphized through generated static target plans, and
+  CUDA target builders are still emitted at build time from the kernel target
+  AST.
 - `KernelBasis` is an indexed registry handle rather than a closed enum. Its
   associated constants (`KernelBasis::Eml`, `KernelBasis::Tt`, and any generated
   experiment constants) are emitted from the active registry.
@@ -227,3 +234,8 @@ Current generalization status:
 - Frontier, witness, fingerprint, audit, Candidate-Ext, and Scheme A fp64
   frontier host APIs now have basis-generic entry points. Scheme A fp64 CUDA
   entry points are generated per active basis from the same registry metadata.
+- `rewrite-tools basis-explore` is the AOT exploration harness. It constructs
+  candidate bases as Rust `OwnedBasisExpr` values, emits a registry file,
+  builds with an isolated `CARGO_TARGET_DIR` plus `KERNEL_BASIS_REGISTRY_RS`,
+  and can run the existing `tree-search bench` NCU workflow for the generated
+  search and pilot kernels.

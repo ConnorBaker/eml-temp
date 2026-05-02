@@ -18,6 +18,7 @@ struct StoredCostModel {
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     write_basis_registry(&manifest_dir);
+    write_target_registry(&manifest_dir);
 
     let survey_path = manifest_dir.join("../../survey/cost_models.json");
     println!("cargo:rerun-if-changed={}", survey_path.display());
@@ -83,6 +84,34 @@ fn write_basis_registry(manifest_dir: &std::path::Path) {
     let registry = fs::read_to_string(&registry_path).unwrap_or_else(|err| {
         panic!(
             "failed to read checked-in basis registry {}: {err}",
+            registry_path.display()
+        );
+    });
+    fs::write(&out_path, registry)
+        .unwrap_or_else(|err| panic!("failed to write {}: {err}", out_path.display()));
+}
+
+fn write_target_registry(manifest_dir: &std::path::Path) {
+    let out_path =
+        PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("target_registry_generated.rs");
+
+    const REGISTRY_ENV: &str = "KERNEL_TARGET_REGISTRY_RS";
+    println!("cargo:rerun-if-env-changed={REGISTRY_ENV}");
+
+    if let Ok(path) = std::env::var(REGISTRY_ENV) {
+        println!("cargo:rerun-if-changed={path}");
+        let registry = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read target registry {path}: {err}"));
+        fs::write(&out_path, registry)
+            .unwrap_or_else(|err| panic!("failed to write {}: {err}", out_path.display()));
+        return;
+    }
+
+    let registry_path = manifest_dir.join("src/target_registry.rs");
+    println!("cargo:rerun-if-changed={}", registry_path.display());
+    let registry = fs::read_to_string(&registry_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read checked-in target registry {}: {err}",
             registry_path.display()
         );
     });
