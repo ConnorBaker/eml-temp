@@ -2905,12 +2905,15 @@ fn main() {
     // Parallelize nvcc: each kernel TU is a ~2 min single-threaded
     // template instantiation, so running them concurrently is bounded
     // by the slowest TU instead of the sum of every TU. Each nvcc can
-    // reach ~2 GB RAM during instantiation; on a machine with
-    // <8 GB RAM, drop to serial by setting GPU_SEARCH_SERIAL_NVCC=1.
-    let serial = std::env::var("GPU_SEARCH_SERIAL_NVCC").is_ok();
+    // reach ~2 GB RAM during instantiation, so unbounded fan-out OOMs
+    // hosts when the registry has many bases. Cap concurrency to
+    // `GPU_SEARCH_NVCC_JOBS` (default: min(num_cpus, available_ram_gb / 2)).
+    // `GPU_SEARCH_SERIAL_NVCC=1` forces serial as a safety hatch.
     println!("cargo:rerun-if-env-changed=GPU_SEARCH_SERIAL_NVCC");
+    println!("cargo:rerun-if-env-changed=GPU_SEARCH_NVCC_JOBS");
     let ptxas = find_ptxas();
-    if serial {
+    let jobs = resolve_nvcc_jobs(kernel_sources.len());
+    if jobs <= 1 {
         for kernel in &kernel_sources {
             let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
             let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
@@ -2927,33 +2930,43 @@ fn main() {
             );
         }
     } else {
+        let queue = std::sync::Mutex::new(kernel_sources.iter().cloned().collect::<Vec<_>>());
         std::thread::scope(|scope| {
-            let mut handles = Vec::with_capacity(kernel_sources.len());
-            for kernel in kernel_sources.iter().cloned() {
-                let ptx_path = format!("{out_dir}/{}", kernel.ptx_name);
-                let cubin_path = format!("{out_dir}/{}", kernel.cubin_name);
+            let mut handles = Vec::with_capacity(jobs);
+            for _ in 0..jobs {
+                let queue_ref = &queue;
                 let arch_ref = &arch;
                 let compiler_ref = &compiler;
                 let ptxas_ref = &ptxas;
                 let generated_include_dir_ref = out_dir.as_str();
                 let max_hits_flag_ref = &max_hits_flag;
                 handles.push(scope.spawn(move || {
-                    compile_kernel(
-                        kernel.src.as_str(),
-                        &ptx_path,
-                        &cubin_path,
-                        generated_include_dir_ref,
-                        arch_ref,
-                        compiler_ref,
-                        ptxas_ref,
-                        rule_tracing,
-                        max_hits_flag_ref,
-                    );
+                    loop {
+                        let kernel = {
+                            let mut q = queue_ref.lock().expect("nvcc queue poisoned");
+                            match q.pop() {
+                                Some(k) => k,
+                                None => break,
+                            }
+                        };
+                        let ptx_path = format!("{generated_include_dir_ref}/{}", kernel.ptx_name);
+                        let cubin_path =
+                            format!("{generated_include_dir_ref}/{}", kernel.cubin_name);
+                        compile_kernel(
+                            kernel.src.as_str(),
+                            &ptx_path,
+                            &cubin_path,
+                            generated_include_dir_ref,
+                            arch_ref,
+                            compiler_ref,
+                            ptxas_ref,
+                            rule_tracing,
+                            max_hits_flag_ref,
+                        );
+                    }
                 }));
             }
             for h in handles {
-                // Surface a kernel-compile panic as a build.rs panic
-                // rather than silently ignoring it.
                 h.join().expect("parallel kernel compile panicked");
             }
         });
@@ -2989,6 +3002,44 @@ fn emit_cuda_rerun(dir: &std::path::Path) {
             }
         }
     }
+}
+
+/// Per-nvcc peak RSS, used to bound concurrency by available RAM.
+/// Template instantiation routinely reaches ~2 GB; pad to 2.5 GB so
+/// transient spikes (linker, ZFS ARC) don't OOM the host.
+const NVCC_RSS_BUDGET_BYTES: u64 = 2_500_000_000;
+
+fn resolve_nvcc_jobs(num_kernels: usize) -> usize {
+    if std::env::var("GPU_SEARCH_SERIAL_NVCC").is_ok() {
+        return 1;
+    }
+    if let Ok(raw) = std::env::var("GPU_SEARCH_NVCC_JOBS") {
+        let parsed: usize = raw.trim().parse().unwrap_or_else(|_| {
+            panic!("GPU_SEARCH_NVCC_JOBS must be a positive integer, got {raw:?}")
+        });
+        return parsed.max(1).min(num_kernels.max(1));
+    }
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let ram_cap = available_memory_bytes()
+        .map(|bytes| (bytes / NVCC_RSS_BUDGET_BYTES).max(1) as usize)
+        .unwrap_or(cpus);
+    cpus.min(ram_cap).min(num_kernels.max(1)).max(1)
+}
+
+/// Best-effort MemAvailable parse from /proc/meminfo. Returns None on
+/// non-Linux hosts or if the field is missing; callers fall back to a
+/// CPU-only bound.
+fn available_memory_bytes() -> Option<u64> {
+    let contents = std::fs::read_to_string("/proc/meminfo").ok()?;
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb * 1024);
+        }
+    }
+    None
 }
 
 fn find_ptxas() -> String {
