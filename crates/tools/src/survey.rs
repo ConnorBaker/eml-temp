@@ -3,11 +3,13 @@
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const SURVEY_SCHEMA_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum SurveyTarget {
@@ -28,7 +30,7 @@ struct SurveyArtifacts {
 impl Default for SurveyArtifacts {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: SURVEY_SCHEMA_VERSION,
             surveys: BTreeMap::new(),
             models: BTreeMap::new(),
         }
@@ -93,6 +95,12 @@ const CPU_SPECS: &[CpuSpec] = &[
         signature: "double a, double b",
     },
     CpuSpec {
+        function: "recip",
+        constructor: Some("Recip"),
+        expr: "1.0 / a",
+        signature: "double a",
+    },
+    CpuSpec {
         function: "neg",
         constructor: Some("Neg"),
         expr: "-a",
@@ -109,6 +117,12 @@ const CPU_SPECS: &[CpuSpec] = &[
         constructor: Some("Fabs"),
         expr: "fabs(a)",
         signature: "double a",
+    },
+    CpuSpec {
+        function: "copysign",
+        constructor: Some("Copysign"),
+        expr: "copysign(a, b)",
+        signature: "double a, double b",
     },
     CpuSpec {
         function: "fmin",
@@ -457,6 +471,33 @@ const GPU_SPECS: &[GpuSpec] = &[
         body: "return __fdividef(a, b);",
     },
     GpuSpec {
+        symbol: "d_recip",
+        function: "recip",
+        constructor: Some("Recip"),
+        precision: Precision::F64,
+        return_ty: "double",
+        params: "double a",
+        body: "return 1.0 / a;",
+    },
+    GpuSpec {
+        symbol: "f_recipf",
+        function: "recipf",
+        constructor: Some("Recip"),
+        precision: Precision::F32,
+        return_ty: "float",
+        params: "float a",
+        body: "return 1.0f / a;",
+    },
+    GpuSpec {
+        symbol: "f___recipf",
+        function: "recipf",
+        constructor: Some("Recip"),
+        precision: Precision::F32Fast,
+        return_ty: "float",
+        params: "float a",
+        body: "return __fdividef(1.0f, a);",
+    },
+    GpuSpec {
         symbol: "d_neg",
         function: "neg",
         constructor: Some("Neg"),
@@ -511,6 +552,24 @@ const GPU_SPECS: &[GpuSpec] = &[
         body: "return fabsf(a);",
     },
     GpuSpec {
+        symbol: "d_copysign",
+        function: "copysign",
+        constructor: Some("Copysign"),
+        precision: Precision::F64,
+        return_ty: "double",
+        params: "double a, double b",
+        body: "return copysign(a, b);",
+    },
+    GpuSpec {
+        symbol: "f_copysignf",
+        function: "copysignf",
+        constructor: Some("Copysign"),
+        precision: Precision::F32,
+        return_ty: "float",
+        params: "float a, float b",
+        body: "return copysignf(a, b);",
+    },
+    GpuSpec {
         symbol: "d_fmin",
         function: "fmin",
         constructor: Some("Fmin"),
@@ -545,6 +604,24 @@ const GPU_SPECS: &[GpuSpec] = &[
         return_ty: "float",
         params: "float a, float b",
         body: "return fmaxf(a, b);",
+    },
+    GpuSpec {
+        symbol: "d_remainder",
+        function: "remainder",
+        constructor: Some("Remainder"),
+        precision: Precision::F64,
+        return_ty: "double",
+        params: "double a, double b",
+        body: "return remainder(a, b);",
+    },
+    GpuSpec {
+        symbol: "f_remainderf",
+        function: "remainderf",
+        constructor: Some("Remainder"),
+        precision: Precision::F32,
+        return_ty: "float",
+        params: "float a, float b",
+        body: "return remainderf(a, b);",
     },
     GpuSpec {
         symbol: "d_ceil",
@@ -1243,35 +1320,18 @@ const GPU_SPECS: &[GpuSpec] = &[
 
 const CPU_ARITHMETIC: &[&str] = &["add", "sub", "mul", "div", "neg"];
 
-const GPU_HARDWARE_PATTERNS: &[&str] = &[
-    "ex2.approx",
-    "lg2.approx",
-    "sin.approx",
-    "cos.approx",
-    "rcp.approx",
-    "rsqrt.approx",
-    "sqrt.rn",
-    "sqrt.approx",
-    "fma.rn",
-    "abs.f",
-    "neg.f",
-    "min.f",
-    "min.s",
-    "min.u",
-    "max.f",
-    "max.s",
-    "max.u",
-    "cvt.rni",
-    "cvt.rmi",
-    "cvt.rpi",
-    "cvt.rzi",
-    "div.approx",
+const UNKNOWN_HARDWARE_COST: u32 = 1_000_000;
+
+const GPU_NUMERIC_SASS_OP_PREFIXES: &[&str] = &[
+    "DADD", "FADD", "DMUL", "FMUL", "DSET", "FSET", "DSETP", "FSETP", "DFMA", "FFMA", "DMNMX",
+    "FMNMX", "MUFU", "RRO", "FSEL", "DSEL", "F2F", "F2I", "I2F", "D2F", "F2D", "D2I", "I2D",
+    "LOP3",
 ];
 
 pub fn cmd_survey(target: SurveyTarget, out: &str, gpu_arch: &str) -> Result<()> {
     let out_path = Path::new(out);
     let mut artifacts = load_artifacts(out_path)?;
-    artifacts.schema_version = 1;
+    artifacts.schema_version = SURVEY_SCHEMA_VERSION;
     artifacts
         .models
         .insert("uniform".to_string(), uniform_model());
@@ -1318,10 +1378,10 @@ fn load_artifacts(path: &Path) -> Result<SurveyArtifacts> {
         return Ok(SurveyArtifacts::default());
     }
     let json = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut artifacts: SurveyArtifacts =
+    let artifacts: SurveyArtifacts =
         serde_json::from_str(&json).with_context(|| format!("parsing {}", path.display()))?;
-    if artifacts.schema_version == 0 {
-        artifacts.schema_version = 1;
+    if artifacts.schema_version != SURVEY_SCHEMA_VERSION {
+        return Ok(SurveyArtifacts::default());
     }
     Ok(artifacts)
 }
@@ -1395,6 +1455,10 @@ fn measure_cpu() -> Result<SurveyData> {
             .unwrap_or("unknown")
             .to_string(),
     );
+    metadata.insert(
+        "instruction_metric".to_string(),
+        "assembly_body_instructions_excluding_ret_and_padding".to_string(),
+    );
 
     Ok(SurveyData {
         metadata,
@@ -1404,45 +1468,58 @@ fn measure_cpu() -> Result<SurveyData> {
 
 fn measure_gpu(arch: &str) -> Result<SurveyData> {
     ensure_command("nvcc")?;
+    ensure_command("nvdisasm")?;
 
     let nvcc_version = command_stdout(Command::new("nvcc").arg("--version"), "nvcc --version")?;
+    let nvdisasm_version = command_stdout(
+        Command::new("nvdisasm").arg("--version"),
+        "nvdisasm --version",
+    )?;
     let tempdir = TempDir::new("gpu-survey")?;
     let cu_path = tempdir.path().join("gpu_math.cu");
-    let ptx_path = tempdir.path().join("gpu_math.ptx");
+    let cubin_path = tempdir.path().join("gpu_math.cubin");
 
     fs::write(&cu_path, render_gpu_source())
         .with_context(|| format!("writing {}", cu_path.display()))?;
     run_status(
         Command::new("nvcc")
-            .arg("-ptx")
+            .arg("--cubin")
             .arg("--device-c")
             .arg("-arch")
             .arg(arch)
             .arg("-o")
-            .arg(&ptx_path)
+            .arg(&cubin_path)
             .arg(&cu_path),
-        &format!("nvcc -ptx --device-c -arch {arch} {}", cu_path.display()),
+        &format!("nvcc --cubin --device-c -arch {arch} {}", cu_path.display()),
     )?;
 
-    let ptx =
-        fs::read_to_string(&ptx_path).with_context(|| format!("reading {}", ptx_path.display()))?;
+    let sass = command_stdout(
+        Command::new("nvdisasm").arg(&cubin_path),
+        &format!("nvdisasm {}", cubin_path.display()),
+    )?;
     let mut measurements = Vec::with_capacity(GPU_SPECS.len());
 
     for spec in GPU_SPECS {
-        let body = extract_ptx_body(&ptx, spec.symbol)
-            .with_context(|| format!("extracting PTX for {}", spec.symbol))?;
+        let (op_histogram, sass_calls) = sass_op_histogram_with_callees(&sass, spec.symbol)
+            .with_context(|| format!("extracting SASS for {}", spec.symbol))?;
+        let instructions = op_histogram.values().copied().sum();
         measurements.push(Measurement {
             function: spec.function.to_string(),
             constructor: spec.constructor.map(ToString::to_string),
             precision: spec.precision.as_str().to_string(),
-            instructions: count_ptx_instructions(&body),
-            hardware: classify_gpu_hardware(&body),
+            instructions,
+            hardware: classify_gpu_hardware(&op_histogram, !sass_calls.is_empty()),
         });
     }
 
     let mut metadata = BTreeMap::new();
     metadata.insert("nvcc_version".to_string(), first_line(nvcc_version));
+    metadata.insert("nvdisasm_version".to_string(), first_line(nvdisasm_version));
     metadata.insert("arch".to_string(), arch.to_string());
+    metadata.insert(
+        "instruction_metric".to_string(),
+        "recursive_sass_body_instructions_excluding_ret_and_padding".to_string(),
+    );
 
     Ok(SurveyData {
         metadata,
@@ -1450,435 +1527,128 @@ fn measure_gpu(arch: &str) -> Result<SurveyData> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct ModelEntrySpec {
+    constructor: &'static str,
+    function: &'static str,
+    precision: &'static str,
+}
+
+macro_rules! model_entry {
+    ($constructor:literal, $function:literal, $precision:literal) => {
+        ModelEntrySpec {
+            constructor: $constructor,
+            function: $function,
+            precision: $precision,
+        }
+    };
+}
+
+const F64_MODEL_ENTRIES: &[ModelEntrySpec] = &[
+    model_entry!("Add", "add", "f64"),
+    model_entry!("Sub", "sub", "f64"),
+    model_entry!("Mul", "mul", "f64"),
+    model_entry!("Div", "div", "f64"),
+    model_entry!("Recip", "recip", "f64"),
+    model_entry!("Neg", "neg", "f64"),
+    model_entry!("Fabs", "fabs", "f64"),
+    model_entry!("Copysign", "copysign", "f64"),
+    model_entry!("Sqrt", "sqrt", "f64"),
+    model_entry!("Fma", "fma", "f64"),
+    model_entry!("Exp", "exp", "f64"),
+    model_entry!("Ln", "log", "f64"),
+    model_entry!("Log", "log", "f64"),
+    model_entry!("Exp2", "exp2", "f64"),
+    model_entry!("Log2", "log2", "f64"),
+    model_entry!("Expm1", "expm1", "f64"),
+    model_entry!("Log1p", "log1p", "f64"),
+    model_entry!("Sin", "sin", "f64"),
+    model_entry!("Cos", "cos", "f64"),
+    model_entry!("Tan", "tan", "f64"),
+    model_entry!("Arcsin", "asin", "f64"),
+    model_entry!("Arccos", "acos", "f64"),
+    model_entry!("Arctan", "atan", "f64"),
+    model_entry!("Atan2", "atan2", "f64"),
+    model_entry!("Sinh", "sinh", "f64"),
+    model_entry!("Cosh", "cosh", "f64"),
+    model_entry!("Tanh", "tanh", "f64"),
+    model_entry!("Arcsinh", "asinh", "f64"),
+    model_entry!("Arccosh", "acosh", "f64"),
+    model_entry!("Arctanh", "atanh", "f64"),
+    model_entry!("Pow", "pow", "f64"),
+    model_entry!("Cbrt", "cbrt", "f64"),
+    model_entry!("Erf", "erf", "f64"),
+    model_entry!("Erfc", "erfc", "f64"),
+    model_entry!("Fmin", "fmin", "f64"),
+    model_entry!("Fmax", "fmax", "f64"),
+    model_entry!("Remainder", "remainder", "f64"),
+];
+
+const GPU_F32_FAST_MODEL_ENTRIES: &[ModelEntrySpec] = &[
+    model_entry!("Add", "addf", "f32"),
+    model_entry!("Sub", "subf", "f32"),
+    model_entry!("Mul", "mulf", "f32"),
+    model_entry!("Div", "divf", "f32_fast"),
+    model_entry!("Recip", "recipf", "f32_fast"),
+    model_entry!("Neg", "negf", "f32"),
+    model_entry!("Fabs", "fabsf", "f32"),
+    model_entry!("Copysign", "copysignf", "f32"),
+    model_entry!("Sqrt", "sqrtf", "f32"),
+    model_entry!("Fma", "fmaf", "f32"),
+    model_entry!("Exp", "expf", "f32_fast"),
+    model_entry!("Ln", "logf", "f32_fast"),
+    model_entry!("Log", "logf", "f32_fast"),
+    model_entry!("Exp2", "exp2f", "f32"),
+    model_entry!("Log2", "log2f", "f32"),
+    model_entry!("Expm1", "expm1f", "f32"),
+    model_entry!("Log1p", "log1pf", "f32"),
+    model_entry!("Sin", "sinf", "f32_fast"),
+    model_entry!("Cos", "cosf", "f32_fast"),
+    model_entry!("Tan", "tanf", "f32_fast"),
+    model_entry!("Arcsin", "asinf", "f32"),
+    model_entry!("Arccos", "acosf", "f32"),
+    model_entry!("Arctan", "atanf", "f32"),
+    model_entry!("Atan2", "atan2f", "f32"),
+    model_entry!("Sinh", "sinhf", "f32"),
+    model_entry!("Cosh", "coshf", "f32"),
+    model_entry!("Tanh", "tanhf", "f32"),
+    model_entry!("Arcsinh", "asinhf", "f32"),
+    model_entry!("Arccosh", "acoshf", "f32"),
+    model_entry!("Arctanh", "atanhf", "f32"),
+    model_entry!("Pow", "powf", "f32_fast"),
+    model_entry!("Cbrt", "cbrtf", "f32"),
+    model_entry!("Erf", "erff", "f32"),
+    model_entry!("Erfc", "erfcf", "f32"),
+    model_entry!("Fmin", "fminf", "f32"),
+    model_entry!("Fmax", "fmaxf", "f32"),
+    model_entry!("Remainder", "remainderf", "f32"),
+];
+
 fn build_cpu_model(measurements: &[Measurement]) -> Result<StoredCostModel> {
-    let mut entries = BTreeMap::new();
-    insert_constants(&mut entries, true);
-    insert_entry(
-        &mut entries,
-        "Add",
-        measurement_cost(measurements, "add", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sub",
-        measurement_cost(measurements, "sub", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Mul",
-        measurement_cost(measurements, "mul", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Div",
-        measurement_cost(measurements, "div", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Neg",
-        measurement_cost(measurements, "neg", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fabs",
-        measurement_cost(measurements, "fabs", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sqrt",
-        measurement_cost(measurements, "sqrt", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fma",
-        measurement_cost(measurements, "fma", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Exp",
-        measurement_cost(measurements, "exp", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log",
-        measurement_cost(measurements, "log", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Exp2",
-        measurement_cost(measurements, "exp2", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log2",
-        measurement_cost(measurements, "log2", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Expm1",
-        measurement_cost(measurements, "expm1", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log1p",
-        measurement_cost(measurements, "log1p", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sin",
-        measurement_cost(measurements, "sin", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cos",
-        measurement_cost(measurements, "cos", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Tan",
-        measurement_cost(measurements, "tan", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arcsin",
-        measurement_cost(measurements, "asin", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arccos",
-        measurement_cost(measurements, "acos", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arctan",
-        measurement_cost(measurements, "atan", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Atan2",
-        measurement_cost(measurements, "atan2", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sinh",
-        measurement_cost(measurements, "sinh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cosh",
-        measurement_cost(measurements, "cosh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Tanh",
-        measurement_cost(measurements, "tanh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arcsinh",
-        measurement_cost(measurements, "asinh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arccosh",
-        measurement_cost(measurements, "acosh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arctanh",
-        measurement_cost(measurements, "atanh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Pow",
-        measurement_cost(measurements, "pow", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cbrt",
-        measurement_cost(measurements, "cbrt", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Erf",
-        measurement_cost(measurements, "erf", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Erfc",
-        measurement_cost(measurements, "erfc", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fmin",
-        measurement_cost(measurements, "fmin", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fmax",
-        measurement_cost(measurements, "fmax", "f64")?,
-    );
-    insert_entry(&mut entries, "Copysign", 2);
-    insert_entry(
-        &mut entries,
-        "Remainder",
-        measurement_cost(measurements, "remainder", "f64")?,
-    );
-    insert_entry(&mut entries, "Lift", 0);
-    Ok(StoredCostModel {
-        default: 1,
-        entries,
-    })
+    build_model(measurements, F64_MODEL_ENTRIES)
 }
 
 fn build_gpu_f64_model(measurements: &[Measurement]) -> Result<StoredCostModel> {
-    let mut entries = BTreeMap::new();
-    insert_constants(&mut entries, true);
-    insert_entry(
-        &mut entries,
-        "Add",
-        measurement_cost(measurements, "add", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sub",
-        measurement_cost(measurements, "sub", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Mul",
-        measurement_cost(measurements, "mul", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Div",
-        measurement_cost(measurements, "div", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Neg",
-        measurement_cost(measurements, "neg", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fabs",
-        measurement_cost(measurements, "fabs", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sqrt",
-        measurement_cost(measurements, "sqrt", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fma",
-        measurement_cost(measurements, "fma", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Exp",
-        measurement_cost(measurements, "exp", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log",
-        measurement_cost(measurements, "log", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Exp2",
-        measurement_cost(measurements, "exp2", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log2",
-        measurement_cost(measurements, "log2", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Expm1",
-        measurement_cost(measurements, "expm1", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log1p",
-        measurement_cost(measurements, "log1p", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sin",
-        measurement_cost(measurements, "sin", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cos",
-        measurement_cost(measurements, "cos", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Tan",
-        measurement_cost(measurements, "tan", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arcsin",
-        measurement_cost(measurements, "asin", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arccos",
-        measurement_cost(measurements, "acos", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arctan",
-        measurement_cost(measurements, "atan", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Atan2",
-        measurement_cost(measurements, "atan2", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sinh",
-        measurement_cost(measurements, "sinh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cosh",
-        measurement_cost(measurements, "cosh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Tanh",
-        measurement_cost(measurements, "tanh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arcsinh",
-        measurement_cost(measurements, "asinh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arccosh",
-        measurement_cost(measurements, "acosh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Arctanh",
-        measurement_cost(measurements, "atanh", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Pow",
-        measurement_cost(measurements, "pow", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cbrt",
-        measurement_cost(measurements, "cbrt", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Erf",
-        measurement_cost(measurements, "erf", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Erfc",
-        measurement_cost(measurements, "erfc", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fmin",
-        measurement_cost(measurements, "fmin", "f64")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fmax",
-        measurement_cost(measurements, "fmax", "f64")?,
-    );
-    insert_entry(&mut entries, "Lift", 0);
-    Ok(StoredCostModel {
-        default: 1,
-        entries,
-    })
+    build_model(measurements, F64_MODEL_ENTRIES)
 }
 
 fn build_gpu_f32_fast_model(measurements: &[Measurement]) -> Result<StoredCostModel> {
+    build_model(measurements, GPU_F32_FAST_MODEL_ENTRIES)
+}
+
+fn build_model(measurements: &[Measurement], specs: &[ModelEntrySpec]) -> Result<StoredCostModel> {
     let mut entries = BTreeMap::new();
-    entries.insert("One".to_string(), 0);
-    entries.insert("Var".to_string(), 0);
-    entries.insert("Num".to_string(), 0);
-    insert_entry(
-        &mut entries,
-        "Add",
-        measurement_cost(measurements, "addf", "f32")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sub",
-        measurement_cost(measurements, "subf", "f32")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Mul",
-        measurement_cost(measurements, "mulf", "f32")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Div",
-        measurement_cost(measurements, "divf", "f32_fast")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Neg",
-        measurement_cost(measurements, "negf", "f32")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sqrt",
-        measurement_cost(measurements, "sqrtf", "f32")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Fma",
-        measurement_cost(measurements, "fmaf", "f32")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Exp",
-        measurement_cost(measurements, "expf", "f32_fast")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Log",
-        measurement_cost(measurements, "logf", "f32_fast")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Sin",
-        measurement_cost(measurements, "sinf", "f32_fast")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Cos",
-        measurement_cost(measurements, "cosf", "f32_fast")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Tan",
-        measurement_cost(measurements, "tanf", "f32_fast")?,
-    );
-    insert_entry(
-        &mut entries,
-        "Pow",
-        measurement_cost(measurements, "powf", "f32_fast")?,
-    );
+    insert_constants(&mut entries, true);
+    for spec in specs {
+        insert_entry(
+            &mut entries,
+            spec.constructor,
+            measurement_cost(measurements, spec.function, spec.precision)?,
+        );
+    }
     insert_entry(&mut entries, "Lift", 0);
     Ok(StoredCostModel {
-        default: 1,
+        default: UNKNOWN_HARDWARE_COST,
         entries,
     })
 }
@@ -1901,9 +1671,14 @@ fn measurement_cost(measurements: &[Measurement], function: &str, precision: &st
 }
 
 fn insert_constants(entries: &mut BTreeMap<String, u32>, include_named_constants: bool) {
+    entries.insert("NegInf".to_string(), 0);
+    entries.insert("PosInf".to_string(), 0);
+    entries.insert("Undef".to_string(), 0);
+    entries.insert("Zero".to_string(), 0);
     entries.insert("One".to_string(), 0);
     entries.insert("Var".to_string(), 0);
     entries.insert("Num".to_string(), 0);
+    entries.insert("Rat".to_string(), 0);
     if include_named_constants {
         entries.insert("E".to_string(), 0);
         entries.insert("PI".to_string(), 0);
@@ -1959,7 +1734,7 @@ fn parse_objdump_symbol_counts(disasm: &str) -> BTreeMap<String, u32> {
                     counts.insert(prev, current_count);
                 }
                 current_count = 0;
-            } else if is_objdump_instruction_line(line) {
+            } else if is_counted_objdump_instruction_line(line) {
                 current_count += 1;
             }
         }
@@ -1979,13 +1754,27 @@ fn parse_objdump_header(line: &str) -> Option<String> {
     Some(rest[..end].to_string())
 }
 
-fn is_objdump_instruction_line(line: &str) -> bool {
+fn is_counted_objdump_instruction_line(line: &str) -> bool {
+    objdump_instruction_mnemonic(line).is_some_and(is_counted_cpu_instruction)
+}
+
+fn objdump_instruction_mnemonic(line: &str) -> Option<&str> {
     let trimmed = line.trim_start();
     let token = trimmed.split_whitespace().next().unwrap_or("");
-    let Some(hex) = token.strip_suffix(':') else {
-        return false;
-    };
-    !hex.is_empty() && hex.chars().all(|ch| ch.is_ascii_hexdigit())
+    let hex = token.strip_suffix(':')?;
+    if hex.is_empty() || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    let after_addr = trimmed.split_once(':')?.1.trim_start();
+    after_addr
+        .split_whitespace()
+        .skip_while(|part| is_objdump_byte(part))
+        .next()
+        .map(|part| part.trim_end_matches(','))
+}
+
+fn is_objdump_byte(part: &str) -> bool {
+    part.len() == 2 && part.chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
 fn count_libm_instructions(symbol_counts: &BTreeMap<String, u32>, func: &str) -> Option<u32> {
@@ -2048,16 +1837,28 @@ fn extract_asm_body(asm: &str, label: &str) -> Result<String> {
 
 fn count_asm_instructions(body: &str) -> u32 {
     body.lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            line.starts_with('\t')
-                && trimmed
-                    .chars()
-                    .next()
-                    .map(|ch| ch.is_ascii_alphabetic())
-                    .unwrap_or(false)
-        })
+        .filter_map(gcc_asm_mnemonic)
+        .filter(|mnemonic| is_counted_cpu_instruction(mnemonic))
         .count() as u32
+}
+
+fn gcc_asm_mnemonic(line: &str) -> Option<&str> {
+    if !line.starts_with('\t') {
+        return None;
+    }
+    let mnemonic = line.trim_start().split_whitespace().next()?;
+    mnemonic
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphabetic())
+        .then_some(mnemonic.trim_end_matches(','))
+}
+
+fn is_counted_cpu_instruction(mnemonic: &str) -> bool {
+    !matches!(
+        mnemonic,
+        "ret" | "retq" | "nop" | "nopl" | "nopw" | "endbr64" | "int3" | "hlt"
+    )
 }
 
 fn classify_cpu_hardware(body: &str) -> String {
@@ -2101,74 +1902,164 @@ fn render_gpu_source() -> String {
     out
 }
 
-fn extract_ptx_body(ptx: &str, symbol: &str) -> Result<String> {
-    let start_pattern = format!(" {symbol}(");
+fn extract_sass_body(disasm: &str, symbol: &str) -> Result<String> {
+    let text_label = format!(".text.{symbol}:");
     let mut found = false;
-    let mut saw_open = false;
-    let mut depth = 0i32;
     let mut lines = Vec::new();
 
-    for line in ptx.lines() {
+    for line in disasm.lines() {
         if !found {
-            if line.contains(".visible") && line.contains(".func") && line.contains(&start_pattern)
-            {
+            if line.trim() == text_label {
                 found = true;
-            } else {
-                continue;
             }
+            continue;
         }
 
+        if line.starts_with("//---------------------") {
+            break;
+        }
         lines.push(line.to_string());
-        let opens = line.matches('{').count() as i32;
-        let closes = line.matches('}').count() as i32;
-        if opens > 0 {
-            saw_open = true;
-        }
-        depth += opens - closes;
-        if saw_open && depth <= 0 {
-            return Ok(lines.join("\n"));
-        }
     }
 
-    bail!("PTX body for {symbol} not found")
-}
-
-fn count_ptx_instructions(body: &str) -> u32 {
-    body.lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            if trimmed.is_empty()
-                || trimmed.starts_with('.')
-                || trimmed.starts_with('{')
-                || trimmed.starts_with('}')
-                || trimmed.starts_with('$')
-            {
-                return false;
-            }
-
-            trimmed
-                .chars()
-                .next()
-                .map(|ch| ch.is_ascii_lowercase() || ch == '@')
-                .unwrap_or(false)
-        })
-        .count() as u32
-}
-
-fn classify_gpu_hardware(body: &str) -> String {
-    let mut ops = Vec::new();
-    for pattern in GPU_HARDWARE_PATTERNS {
-        if body.contains(pattern) {
-            ops.push(*pattern);
-        }
-    }
-
-    if !ops.is_empty() {
-        format!("yes:{}", ops.join(";"))
-    } else if body.contains("call.uni") {
-        "no:call".to_string()
+    if found {
+        Ok(lines.join("\n"))
     } else {
+        bail!("SASS body for {symbol} not found")
+    }
+}
+
+fn sass_op_histogram(body: &str) -> BTreeMap<String, u32> {
+    let mut ops = BTreeMap::new();
+    for line in body.lines() {
+        let Some(op) = parse_sass_mnemonic(line) else {
+            continue;
+        };
+        if op.starts_with("RET") {
+            break;
+        }
+        if op == "NOP" {
+            continue;
+        }
+        *ops.entry(op).or_insert(0) += 1;
+    }
+    ops
+}
+
+fn sass_op_histogram_with_callees(
+    disasm: &str,
+    symbol: &str,
+) -> Result<(BTreeMap<String, u32>, BTreeSet<String>)> {
+    let mut stack = BTreeSet::new();
+    let mut memo = BTreeMap::new();
+    let mut calls = BTreeSet::new();
+    let ops =
+        sass_op_histogram_with_callees_inner(disasm, symbol, &mut stack, &mut memo, &mut calls)?;
+    Ok((ops, calls))
+}
+
+fn sass_op_histogram_with_callees_inner(
+    disasm: &str,
+    symbol: &str,
+    stack: &mut BTreeSet<String>,
+    memo: &mut BTreeMap<String, BTreeMap<String, u32>>,
+    calls: &mut BTreeSet<String>,
+) -> Result<BTreeMap<String, u32>> {
+    if let Some(cached) = memo.get(symbol) {
+        return Ok(cached.clone());
+    }
+    if !stack.insert(symbol.to_string()) {
+        return Ok(BTreeMap::new());
+    }
+    let result: Result<BTreeMap<String, u32>> = (|| {
+        let body = extract_sass_body(disasm, symbol)?;
+        let mut ops = sass_op_histogram(&body);
+        for target in sass_call_targets(&body) {
+            calls.insert(target.clone());
+            let callee = sass_op_histogram_with_callees_inner(disasm, &target, stack, memo, calls)?;
+            merge_histogram(&mut ops, callee);
+        }
+        Ok(ops)
+    })();
+    stack.remove(symbol);
+
+    let ops = result?;
+    memo.insert(symbol.to_string(), ops.clone());
+    Ok(ops)
+}
+
+fn sass_call_targets(body: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    for line in body.lines() {
+        let Some(op) = parse_sass_mnemonic(line) else {
+            continue;
+        };
+        if op.starts_with("RET") {
+            break;
+        }
+        if !op.starts_with("CALL") {
+            continue;
+        }
+        if let Some(target) = parse_sass_call_target(line) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+fn parse_sass_call_target(line: &str) -> Option<String> {
+    let (_, after_tick) = line.split_once('`')?;
+    let start = after_tick.find('(')?;
+    let rest = &after_tick[start + 1..];
+    let end = rest.find(')')?;
+    Some(rest[..end].to_string())
+}
+
+fn merge_histogram(into: &mut BTreeMap<String, u32>, from: BTreeMap<String, u32>) {
+    for (op, count) in from {
+        *into.entry(op).or_insert(0) += count;
+    }
+}
+
+fn parse_sass_mnemonic(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once("*/")?;
+    let mut rest = rest.trim_start();
+    while let Some(after_predicate) = rest.strip_prefix('@') {
+        let (_, after_token) = after_predicate.split_once(char::is_whitespace)?;
+        rest = after_token.trim_start();
+    }
+    let mnemonic = rest.split_whitespace().next()?;
+    if mnemonic.starts_with('.') || mnemonic.ends_with(':') {
+        return None;
+    }
+    Some(mnemonic.trim_end_matches(';').to_string())
+}
+
+fn classify_gpu_hardware(op_histogram: &BTreeMap<String, u32>, has_call: bool) -> String {
+    if op_histogram.is_empty() {
         "no".to_string()
+    } else {
+        let ops = op_histogram
+            .keys()
+            .filter(|op| {
+                GPU_NUMERIC_SASS_OP_PREFIXES
+                    .iter()
+                    .any(|prefix| op.starts_with(prefix))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let prefix = if has_call {
+            "yes:sass+call:"
+        } else {
+            "yes:sass:"
+        };
+        if ops.is_empty() {
+            format!(
+                "{prefix}{}",
+                op_histogram.keys().cloned().collect::<Vec<_>>().join(";")
+            )
+        } else {
+            format!("{prefix}{}", ops.join(";"))
+        }
     }
 }
 
@@ -2264,5 +2155,107 @@ impl TempDir {
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sass_histogram_counts_body_instructions_before_ret_and_padding() {
+        let body = "\
+        /*0000*/                   DADD R4, R4, R6 ;\n\
+        /*0010*/              @!P0 BRA `(.L_x_1) ;\n\
+        /*0020*/                   RET.ABS.NODEC R20 0x0 ;\n\
+        /*0030*/                   BRA `(.L_x_2) ;\n\
+        /*0040*/                   NOP;\n";
+        let ops = sass_op_histogram(body);
+        assert_eq!(ops.get("DADD"), Some(&1));
+        assert_eq!(ops.get("BRA"), Some(&1));
+        assert!(!ops.contains_key("RET.ABS.NODEC"));
+        assert!(!ops.contains_key("NOP"));
+    }
+
+    #[test]
+    fn cpu_instruction_count_excludes_return_and_padding() {
+        let body = "\
+test:\n\
+\tvaddsd\t%xmm1, %xmm0, %xmm0\n\
+\tret\n\
+\tnop\n\
+\tendbr64\n";
+        assert_eq!(count_asm_instructions(body), 1);
+
+        assert!(is_counted_objdump_instruction_line(
+            "  10:\tc5 fb 58 c1          \tvaddsd %xmm1,%xmm0,%xmm0"
+        ));
+        assert!(!is_counted_objdump_instruction_line(
+            "  15:\tc3                   \tret"
+        ));
+        assert!(!is_counted_objdump_instruction_line(
+            "  16:\t0f 1f 40 00          \tnopl   0x0(%rax)"
+        ));
+    }
+
+    #[test]
+    fn stale_schema_artifacts_are_not_preserved() {
+        let tempdir = TempDir::new("survey-test").unwrap();
+        let path = tempdir.path().join("cost_models.json");
+        fs::write(
+            &path,
+            r#"{
+              "schema_version": 1,
+              "surveys": {"gpu": {"measurements": []}},
+              "models": {"gpu_f64": {"default": 1, "entries": {"Add": 1}}}
+            }"#,
+        )
+        .unwrap();
+
+        let artifacts = load_artifacts(&path).unwrap();
+        assert_eq!(artifacts.schema_version, SURVEY_SCHEMA_VERSION);
+        assert!(artifacts.surveys.is_empty());
+        assert!(artifacts.models.is_empty());
+    }
+
+    #[test]
+    fn gpu_hardware_classifier_uses_sass_histogram() {
+        let mut ops = BTreeMap::new();
+        ops.insert("DADD".to_string(), 1);
+        assert_eq!(classify_gpu_hardware(&ops, false), "yes:sass:DADD");
+
+        ops.insert("CALL.REL.NOINC".to_string(), 1);
+        assert_eq!(classify_gpu_hardware(&ops, true), "yes:sass+call:DADD");
+
+        let mut move_only = BTreeMap::new();
+        move_only.insert("MOV".to_string(), 1);
+        assert_eq!(classify_gpu_hardware(&move_only, false), "yes:sass:MOV");
+    }
+
+    #[test]
+    fn sass_call_targets_extracts_direct_callees_before_ret() {
+        let body = "\
+        /*0000*/                   CALL.ABS.NOINC `(__cuda_div) ;\n\
+        /*0010*/                   RET.ABS.NODEC R20 0x0 ;\n\
+        /*0020*/                   CALL.ABS.NOINC `(__cuda_padding) ;\n";
+        assert_eq!(sass_call_targets(body), vec!["__cuda_div"]);
+    }
+
+    #[test]
+    fn recursive_sass_histogram_counts_repeated_calls_with_multiplicity() {
+        let disasm = "\
+.text.entry:\n\
+        /*0000*/                   CALL.ABS.NOINC `(helper) ;\n\
+        /*0010*/                   CALL.ABS.NOINC `(helper) ;\n\
+        /*0020*/                   RET.ABS.NODEC R20 0x0 ;\n\
+//--------------------- .text.helper --------------------------\n\
+.text.helper:\n\
+        /*0000*/                   DADD R4, R4, R6 ;\n\
+        /*0010*/                   RET.ABS.NODEC R20 0x0 ;\n\
+//--------------------- done --------------------------\n";
+        let (ops, calls) = sass_op_histogram_with_callees(disasm, "entry").unwrap();
+        assert_eq!(calls, BTreeSet::from(["helper".to_string()]));
+        assert_eq!(ops.get("CALL.ABS.NOINC"), Some(&2));
+        assert_eq!(ops.get("DADD"), Some(&2));
     }
 }

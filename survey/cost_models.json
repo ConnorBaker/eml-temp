@@ -1,9 +1,10 @@
 {
-  "schema_version": 1,
+  "schema_version": 4,
   "surveys": {
     "cpu": {
       "metadata": {
         "gcc_version": "gcc (GCC) 15.2.0",
+        "instruction_metric": "assembly_body_instructions_excluding_ret_and_padding",
         "libm": "libm.so.6"
       },
       "measurements": [
@@ -11,26 +12,33 @@
           "function": "add",
           "constructor": "Add",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:arith"
         },
         {
           "function": "sub",
           "constructor": "Sub",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:arith"
         },
         {
           "function": "mul",
           "constructor": "Mul",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:arith"
         },
         {
           "function": "div",
           "constructor": "Div",
+          "precision": "f64",
+          "instructions": 1,
+          "hardware": "yes:arith"
+        },
+        {
+          "function": "recip",
+          "constructor": "Recip",
           "precision": "f64",
           "instructions": 2,
           "hardware": "yes:arith"
@@ -39,282 +47,289 @@
           "function": "neg",
           "constructor": "Neg",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:bitop"
         },
         {
           "function": "fma",
           "constructor": "Fma",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:fma"
         },
         {
           "function": "fabs",
           "constructor": "Fabs",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
+          "hardware": "yes:bitop"
+        },
+        {
+          "function": "copysign",
+          "constructor": "Copysign",
+          "precision": "f64",
+          "instructions": 4,
           "hardware": "yes:bitop"
         },
         {
           "function": "fmin",
           "constructor": "Fmin",
           "precision": "f64",
-          "instructions": 23,
+          "instructions": 17,
           "hardware": "no:call"
         },
         {
           "function": "fmax",
           "constructor": "Fmax",
           "precision": "f64",
-          "instructions": 23,
+          "instructions": 17,
           "hardware": "no:call"
         },
         {
           "function": "fdim",
           "precision": "f64",
-          "instructions": 30,
+          "instructions": 21,
           "hardware": "no:call"
         },
         {
           "function": "remainder",
           "constructor": "Remainder",
           "precision": "f64",
-          "instructions": 25,
+          "instructions": 24,
           "hardware": "no:call"
         },
         {
           "function": "fmod",
           "precision": "f64",
-          "instructions": 26,
+          "instructions": 21,
           "hardware": "no:call"
         },
         {
           "function": "ceil",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:round"
         },
         {
           "function": "floor",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:round"
         },
         {
           "function": "round",
           "precision": "f64",
-          "instructions": 47,
+          "instructions": 39,
           "hardware": "no:call"
         },
         {
           "function": "trunc",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:round"
         },
         {
           "function": "rint",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:round"
         },
         {
           "function": "nearbyint",
           "precision": "f64",
-          "instructions": 2,
+          "instructions": 1,
           "hardware": "yes:round"
         },
         {
           "function": "sqrt",
           "constructor": "Sqrt",
           "precision": "f64",
-          "instructions": 6,
+          "instructions": 5,
           "hardware": "yes:sqrt"
         },
         {
           "function": "exp",
           "constructor": "Exp",
           "precision": "f64",
-          "instructions": 136,
+          "instructions": 105,
           "hardware": "no:call"
         },
         {
           "function": "exp2",
           "constructor": "Exp2",
           "precision": "f64",
-          "instructions": 42,
+          "instructions": 34,
           "hardware": "no:call"
         },
         {
           "function": "expm1",
           "constructor": "Expm1",
           "precision": "f64",
-          "instructions": 278,
+          "instructions": 210,
           "hardware": "no:call"
         },
         {
           "function": "log",
           "constructor": "Log",
           "precision": "f64",
-          "instructions": 157,
+          "instructions": 116,
           "hardware": "no:call"
         },
         {
           "function": "log2",
           "constructor": "Log2",
           "precision": "f64",
-          "instructions": 161,
+          "instructions": 118,
           "hardware": "no:call"
         },
         {
           "function": "log10",
           "precision": "f64",
-          "instructions": 33,
+          "instructions": 29,
           "hardware": "no:call"
         },
         {
           "function": "log1p",
           "constructor": "Log1p",
           "precision": "f64",
-          "instructions": 219,
+          "instructions": 171,
           "hardware": "no:call"
         },
         {
           "function": "sin",
           "constructor": "Sin",
           "precision": "f64",
-          "instructions": 462,
+          "instructions": 368,
           "hardware": "no:call"
         },
         {
           "function": "cos",
           "constructor": "Cos",
           "precision": "f64",
-          "instructions": 467,
+          "instructions": 371,
           "hardware": "no:call"
         },
         {
           "function": "tan",
           "constructor": "Tan",
           "precision": "f64",
-          "instructions": 487,
+          "instructions": 378,
           "hardware": "no:call"
         },
         {
           "function": "asin",
           "constructor": "Arcsin",
           "precision": "f64",
-          "instructions": 468,
+          "instructions": 413,
           "hardware": "no:call"
         },
         {
           "function": "acos",
           "constructor": "Arccos",
           "precision": "f64",
-          "instructions": 469,
+          "instructions": 409,
           "hardware": "no:call"
         },
         {
           "function": "atan",
           "constructor": "Arctan",
           "precision": "f64",
-          "instructions": 236,
+          "instructions": 180,
           "hardware": "no:call"
         },
         {
           "function": "atan2",
           "constructor": "Atan2",
           "precision": "f64",
-          "instructions": 647,
+          "instructions": 530,
           "hardware": "no:call"
         },
         {
           "function": "sinh",
           "constructor": "Sinh",
           "precision": "f64",
-          "instructions": 127,
+          "instructions": 97,
           "hardware": "no:call"
         },
         {
           "function": "cosh",
           "constructor": "Cosh",
           "precision": "f64",
-          "instructions": 36,
+          "instructions": 28,
           "hardware": "no:call"
         },
         {
           "function": "tanh",
           "constructor": "Tanh",
           "precision": "f64",
-          "instructions": 110,
+          "instructions": 81,
           "hardware": "no:call"
         },
         {
           "function": "asinh",
           "constructor": "Arcsinh",
           "precision": "f64",
-          "instructions": 102,
+          "instructions": 82,
           "hardware": "no:call"
         },
         {
           "function": "acosh",
           "constructor": "Arccosh",
           "precision": "f64",
-          "instructions": 15,
+          "instructions": 10,
           "hardware": "no:call"
         },
         {
           "function": "atanh",
           "constructor": "Arctanh",
           "precision": "f64",
-          "instructions": 76,
+          "instructions": 55,
           "hardware": "no:call"
         },
         {
           "function": "pow",
           "constructor": "Pow",
           "precision": "f64",
-          "instructions": 454,
+          "instructions": 381,
           "hardware": "no:call"
         },
         {
           "function": "cbrt",
           "constructor": "Cbrt",
           "precision": "f64",
-          "instructions": 102,
+          "instructions": 84,
           "hardware": "no:call"
         },
         {
           "function": "hypot",
           "precision": "f64",
-          "instructions": 41,
+          "instructions": 33,
           "hardware": "no:call"
         },
         {
           "function": "erf",
           "constructor": "Erf",
           "precision": "f64",
-          "instructions": 372,
+          "instructions": 271,
           "hardware": "no:call"
         },
         {
           "function": "erfc",
           "constructor": "Erfc",
           "precision": "f64",
-          "instructions": 407,
+          "instructions": 310,
           "hardware": "no:call"
         },
         {
           "function": "tgamma",
           "precision": "f64",
-          "instructions": 141,
+          "instructions": 121,
           "hardware": "no:call"
         },
         {
           "function": "lgamma",
           "precision": "f64",
-          "instructions": 67,
+          "instructions": 56,
           "hardware": "no:call"
         }
       ]
@@ -322,772 +337,870 @@
     "gpu": {
       "metadata": {
         "arch": "sm_89",
-        "nvcc_version": "nvcc: NVIDIA (R) Cuda compiler driver"
+        "instruction_metric": "recursive_sass_body_instructions_excluding_ret_and_padding",
+        "nvcc_version": "nvcc: NVIDIA (R) Cuda compiler driver",
+        "nvdisasm_version": "nvdisasm: NVIDIA (R) CUDA disassembler"
       },
       "measurements": [
         {
           "function": "add",
           "constructor": "Add",
           "precision": "f64",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 1,
+          "hardware": "yes:sass:DADD"
         },
         {
           "function": "addf",
           "constructor": "Add",
           "precision": "f32",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 1,
+          "hardware": "yes:sass:FADD"
         },
         {
           "function": "sub",
           "constructor": "Sub",
           "precision": "f64",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 1,
+          "hardware": "yes:sass:DADD"
         },
         {
           "function": "subf",
           "constructor": "Sub",
           "precision": "f32",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 1,
+          "hardware": "yes:sass:FADD"
         },
         {
           "function": "mul",
           "constructor": "Mul",
           "precision": "f64",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 1,
+          "hardware": "yes:sass:DMUL"
         },
         {
           "function": "mulf",
           "constructor": "Mul",
           "precision": "f32",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 1,
+          "hardware": "yes:sass:FMUL"
         },
         {
           "function": "div",
           "constructor": "Div",
           "precision": "f64",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 140,
+          "hardware": "yes:sass+call:DFMA;DMUL;DMUL.RP;DSETP.NAN.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "divf",
           "constructor": "Div",
           "precision": "f32",
-          "instructions": 5,
-          "hardware": "no"
+          "instructions": 121,
+          "hardware": "yes:sass+call:FADD.FTZ;FFMA;FFMA.RM;FFMA.RP;FFMA.RZ;FSETP.GTU.FTZ.AND;FSETP.NEU.FTZ.AND;LOP3.LUT;MUFU.RCP;MUFU.RSQ"
         },
         {
           "function": "divf",
           "constructor": "Div",
           "precision": "f32_fast",
           "instructions": 5,
-          "hardware": "yes:div.approx"
+          "hardware": "yes:sass:FMUL;FSETP.GEU.AND;MUFU.RCP"
+        },
+        {
+          "function": "recip",
+          "constructor": "Recip",
+          "precision": "f64",
+          "instructions": 64,
+          "hardware": "yes:sass+call:DFMA;DMUL;DSETP.GTU.AND;FSETP.GEU.AND;LOP3.LUT;MUFU.RCP64H"
+        },
+        {
+          "function": "recipf",
+          "constructor": "Recip",
+          "precision": "f32",
+          "instructions": 69,
+          "hardware": "yes:sass+call:FADD.FTZ;FFMA;FFMA.RM;FFMA.RP;FSETP.NEU.FTZ.AND;LOP3.LUT;MUFU.RCP"
+        },
+        {
+          "function": "recipf",
+          "constructor": "Recip",
+          "precision": "f32_fast",
+          "instructions": 6,
+          "hardware": "yes:sass:FMUL;FSEL;FSETP.GEU.AND;MUFU.RCP"
         },
         {
           "function": "neg",
           "constructor": "Neg",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:neg.f"
+          "instructions": 1,
+          "hardware": "yes:sass:DADD"
         },
         {
           "function": "negf",
           "constructor": "Neg",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:neg.f"
+          "instructions": 1,
+          "hardware": "yes:sass:FADD"
         },
         {
           "function": "fma",
           "constructor": "Fma",
           "precision": "f64",
-          "instructions": 6,
-          "hardware": "yes:fma.rn"
+          "instructions": 1,
+          "hardware": "yes:sass:DFMA"
         },
         {
           "function": "fmaf",
           "constructor": "Fma",
           "precision": "f32",
-          "instructions": 6,
-          "hardware": "yes:fma.rn"
+          "instructions": 1,
+          "hardware": "yes:sass:FFMA"
         },
         {
           "function": "fabs",
           "constructor": "Fabs",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:abs.f"
+          "instructions": 1,
+          "hardware": "yes:sass:DADD"
         },
         {
           "function": "fabsf",
           "constructor": "Fabs",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:abs.f"
+          "instructions": 1,
+          "hardware": "yes:sass:FADD"
+        },
+        {
+          "function": "copysign",
+          "constructor": "Copysign",
+          "precision": "f64",
+          "instructions": 1,
+          "hardware": "yes:sass:LOP3.LUT"
+        },
+        {
+          "function": "copysignf",
+          "constructor": "Copysign",
+          "precision": "f32",
+          "instructions": 1,
+          "hardware": "yes:sass:LOP3.LUT"
         },
         {
           "function": "fmin",
           "constructor": "Fmin",
           "precision": "f64",
-          "instructions": 5,
-          "hardware": "yes:min.f"
+          "instructions": 7,
+          "hardware": "yes:sass:DSETP.MIN.AND;FSEL;LOP3.LUT"
         },
         {
           "function": "fminf",
           "constructor": "Fmin",
           "precision": "f32",
-          "instructions": 5,
-          "hardware": "yes:min.f"
+          "instructions": 1,
+          "hardware": "yes:sass:FMNMX"
         },
         {
           "function": "fmax",
           "constructor": "Fmax",
           "precision": "f64",
-          "instructions": 5,
-          "hardware": "yes:max.f"
+          "instructions": 7,
+          "hardware": "yes:sass:DSETP.MAX.AND;FSEL;LOP3.LUT"
         },
         {
           "function": "fmaxf",
           "constructor": "Fmax",
           "precision": "f32",
-          "instructions": 5,
-          "hardware": "yes:max.f"
+          "instructions": 1,
+          "hardware": "yes:sass:FMNMX"
+        },
+        {
+          "function": "remainder",
+          "constructor": "Remainder",
+          "precision": "f64",
+          "instructions": 264,
+          "hardware": "yes:sass:DADD;DMUL;DSETP.GE.AND;DSETP.GTU.AND;DSETP.LE.AND;DSETP.LEU.AND;DSETP.NEU.AND;DSETP.NEU.OR;FSEL;LOP3.LUT"
+        },
+        {
+          "function": "remainderf",
+          "constructor": "Remainder",
+          "precision": "f32",
+          "instructions": 93,
+          "hardware": "yes:sass:F2I.U32.TRUNC.NTZ;FADD;FFMA;FFMA.RZ;FMUL;FSEL;FSETP.GE.AND;FSETP.GEU.AND;FSETP.GTU.AND;FSETP.LEU.AND;FSETP.LEU.OR;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP"
         },
         {
           "function": "ceil",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:cvt.rpi"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.F64.CEIL"
         },
         {
           "function": "ceilf",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:cvt.rpi"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.CEIL"
         },
         {
           "function": "floor",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:cvt.rmi"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.F64.FLOOR"
         },
         {
           "function": "floorf",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:cvt.rmi"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.FLOOR"
         },
         {
           "function": "round",
           "precision": "f64",
-          "instructions": 7,
-          "hardware": "yes:cvt.rzi"
+          "instructions": 5,
+          "hardware": "yes:sass:DADD.RZ;LOP3.LUT"
         },
         {
           "function": "roundf",
           "precision": "f32",
-          "instructions": 7,
-          "hardware": "yes:cvt.rzi"
+          "instructions": 4,
+          "hardware": "yes:sass:FADD.RZ;LOP3.LUT"
         },
         {
           "function": "trunc",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:cvt.rzi"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.F64.TRUNC"
         },
         {
           "function": "truncf",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:cvt.rzi"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.TRUNC"
         },
         {
           "function": "rint",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:cvt.rni"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND.F64"
         },
         {
           "function": "rintf",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:cvt.rni"
+          "instructions": 1,
+          "hardware": "yes:sass:FRND"
         },
         {
           "function": "sqrt",
           "constructor": "Sqrt",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:sqrt.rn"
+          "instructions": 75,
+          "hardware": "yes:sass+call:DADD;DFMA;DFMA.RM;DFMA.RP;DMUL;DSETP.GT.AND;DSETP.NE.AND;FSEL;MUFU.RSQ64H"
         },
         {
           "function": "sqrtf",
           "constructor": "Sqrt",
           "precision": "f32",
-          "instructions": 4,
-          "hardware": "yes:sqrt.rn"
+          "instructions": 42,
+          "hardware": "yes:sass+call:FADD.FTZ;FFMA;FMUL.FTZ;FSETP.GEU.FTZ.AND;FSETP.GTU.FTZ.AND;FSETP.NEU.FTZ.AND;LOP3.LUT;MUFU.RSQ"
         },
         {
           "function": "rsqrt",
           "precision": "f64",
-          "instructions": 4,
-          "hardware": "yes:rsqrt.approx;sqrt.approx"
+          "instructions": 59,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DSETP.GTU.AND;DSETP.NEU.AND;LOP3.LUT;MUFU.RSQ64H"
         },
         {
           "function": "rsqrtf",
           "precision": "f32",
           "instructions": 4,
-          "hardware": "yes:rsqrt.approx;sqrt.approx"
+          "hardware": "yes:sass:FMUL;FSETP.GEU.AND;MUFU.RSQ"
         },
         {
           "function": "exp",
           "constructor": "Exp",
           "precision": "f64",
-          "instructions": 62,
-          "hardware": "yes:fma.rn;abs.f"
+          "instructions": 40,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.GEU.AND;FSEL;FSETP.GEU.AND"
         },
         {
           "function": "expf",
           "constructor": "Exp",
           "precision": "f32",
-          "instructions": 21,
-          "hardware": "yes:ex2.approx;fma.rn;neg.f"
+          "instructions": 10,
+          "hardware": "yes:sass:FADD;FFMA;FFMA.RM;FFMA.SAT;FMUL;MUFU.EX2"
         },
         {
           "function": "expf",
           "constructor": "Exp",
           "precision": "f32_fast",
           "instructions": 5,
-          "hardware": "yes:ex2.approx"
+          "hardware": "yes:sass:FMUL;FSETP.GEU.AND;MUFU.EX2"
         },
         {
           "function": "exp2",
           "constructor": "Exp2",
           "precision": "f64",
-          "instructions": 64,
-          "hardware": "yes:fma.rn;abs.f"
+          "instructions": 41,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.GTU.AND;FSEL;FSETP.GEU.AND"
         },
         {
           "function": "exp2f",
           "constructor": "Exp2",
           "precision": "f32",
           "instructions": 4,
-          "hardware": "yes:ex2.approx"
+          "hardware": "yes:sass:FMUL;FSETP.GEU.AND;MUFU.EX2"
         },
         {
           "function": "expm1",
           "constructor": "Expm1",
           "precision": "f64",
-          "instructions": 69,
-          "hardware": "yes:fma.rn;abs.f"
+          "instructions": 49,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.GTU.AND;FSEL;FSETP.GT.AND;FSETP.LT.AND"
         },
         {
           "function": "expm1f",
           "constructor": "Expm1",
           "precision": "f32",
-          "instructions": 43,
-          "hardware": "yes:fma.rn;abs.f;neg.f"
+          "instructions": 24,
+          "hardware": "yes:sass:FADD;FFMA;FSEL;FSETP.GE.AND;FSETP.GT.AND;FSETP.NEU.AND;LOP3.LUT"
         },
         {
           "function": "log",
           "constructor": "Log",
           "precision": "f64",
-          "instructions": 83,
-          "hardware": "yes:rcp.approx;fma.rn;neg.f"
+          "instructions": 63,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;FSEL;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "logf",
           "constructor": "Log",
           "precision": "f32",
-          "instructions": 43,
-          "hardware": "yes:fma.rn"
+          "instructions": 26,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GEU.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "logf",
           "constructor": "Log",
           "precision": "f32_fast",
           "instructions": 5,
-          "hardware": "yes:lg2.approx"
+          "hardware": "yes:sass:FADD;FMUL;FSETP.GEU.AND;MUFU.LG2"
         },
         {
           "function": "log2",
           "constructor": "Log2",
           "precision": "f64",
-          "instructions": 86,
-          "hardware": "yes:rcp.approx;fma.rn;neg.f"
+          "instructions": 65,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;FSEL;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "log2f",
           "constructor": "Log2",
           "precision": "f32",
-          "instructions": 46,
-          "hardware": "yes:fma.rn"
+          "instructions": 28,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GEU.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "log10",
           "precision": "f64",
-          "instructions": 86,
-          "hardware": "yes:rcp.approx;fma.rn;neg.f"
+          "instructions": 65,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;FSEL;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "log10f",
           "precision": "f32",
-          "instructions": 44,
-          "hardware": "yes:fma.rn"
+          "instructions": 27,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GEU.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "log1p",
           "constructor": "Log1p",
           "precision": "f64",
-          "instructions": 116,
-          "hardware": "yes:rcp.approx;fma.rn;neg.f"
+          "instructions": 224,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.NAN.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.LT.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "log1pf",
           "constructor": "Log1p",
           "precision": "f32",
-          "instructions": 49,
-          "hardware": "yes:fma.rn"
+          "instructions": 32,
+          "hardware": "yes:sass:FADD;FADD.RZ;FFMA;FMUL;FSEL;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "sin",
           "constructor": "Sin",
           "precision": "f64",
-          "instructions": 56,
-          "hardware": "yes:fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 209,
+          "hardware": "yes:sass+call:DFMA;DMUL;DSETP.GE.AND;DSETP.NEU.AND;F2I.F64;FSEL;I2F.F64;LOP3.LUT"
         },
         {
           "function": "sinf",
           "constructor": "Sin",
           "precision": "f32",
-          "instructions": 114,
-          "hardware": "yes:fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 92,
+          "hardware": "yes:sass:DMUL;F2F.F32.F64;F2I.NTZ;FFMA;FMUL;FSEL;FSETP.GE.AND;FSETP.NEU.AND;I2F.F64.S64;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "sinf",
           "constructor": "Sin",
           "precision": "f32_fast",
-          "instructions": 4,
-          "hardware": "yes:sin.approx"
+          "instructions": 2,
+          "hardware": "yes:sass:FMUL.RZ;MUFU.SIN"
         },
         {
           "function": "cos",
           "constructor": "Cos",
           "precision": "f64",
-          "instructions": 57,
-          "hardware": "yes:fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 210,
+          "hardware": "yes:sass+call:DFMA;DMUL;DSETP.GE.AND;DSETP.NEU.AND;F2I.F64;FSEL;I2F.F64;LOP3.LUT"
         },
         {
           "function": "cosf",
           "constructor": "Cos",
           "precision": "f32",
-          "instructions": 115,
-          "hardware": "yes:fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 93,
+          "hardware": "yes:sass:DMUL;F2F.F32.F64;F2I.NTZ;FFMA;FMUL;FSEL;FSETP.GE.AND;FSETP.NEU.AND;I2F.F64.S64;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "cosf",
           "constructor": "Cos",
           "precision": "f32_fast",
-          "instructions": 4,
-          "hardware": "yes:cos.approx"
+          "instructions": 2,
+          "hardware": "yes:sass:FMUL.RZ;MUFU.COS"
         },
         {
           "function": "tan",
           "constructor": "Tan",
           "precision": "f64",
-          "instructions": 79,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 219,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DSETP.GE.AND;DSETP.NEU.AND;F2I.F64;I2F.F64;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "tanf",
           "constructor": "Tan",
           "precision": "f32",
-          "instructions": 115,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 90,
+          "hardware": "yes:sass:DMUL;F2F.F32.F64;F2I.NTZ;FFMA;FMUL;FSEL;FSETP.GE.AND;FSETP.NEU.AND;I2F.F64.S64;I2FP.F32.S32;LOP3.LUT;MUFU.RCP"
         },
         {
           "function": "tanf",
           "constructor": "Tan",
           "precision": "f32_fast",
-          "instructions": 6,
-          "hardware": "yes:sin.approx;cos.approx;div.approx"
+          "instructions": 8,
+          "hardware": "yes:sass:FMUL;FMUL.RZ;FSETP.GEU.AND;MUFU.COS;MUFU.RCP;MUFU.SIN"
         },
         {
           "function": "sincos",
           "precision": "f64",
-          "instructions": 84,
-          "hardware": "yes:fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 222,
+          "hardware": "yes:sass+call:DFMA;DMUL;DSETP.GE.AND;DSETP.NEU.AND;F2I.F64;I2F.F64;LOP3.LUT"
         },
         {
           "function": "sincosf",
           "precision": "f32",
-          "instructions": 127,
-          "hardware": "yes:fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 100,
+          "hardware": "yes:sass:DMUL;F2F.F32.F64;F2I.NTZ;FFMA;FMUL;FSEL;FSETP.GE.AND;FSETP.NEU.AND;I2F.F64.S64;I2FP.F32.S32;LOP3.LUT"
         },
         {
           "function": "sincosf",
           "precision": "f32_fast",
-          "instructions": 8,
-          "hardware": "yes:sin.approx;cos.approx"
+          "instructions": 6,
+          "hardware": "yes:sass:FMUL.RZ;MUFU.COS;MUFU.SIN"
         },
         {
           "function": "asin",
           "constructor": "Arcsin",
           "precision": "f64",
-          "instructions": 95,
-          "hardware": "yes:rsqrt.approx;sqrt.approx;fma.rn;abs.f;neg.f"
+          "instructions": 64,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.NE.AND;FSEL;FSETP.GEU.AND;LOP3.LUT;MUFU.RSQ64H"
         },
         {
           "function": "asinf",
           "constructor": "Arcsin",
           "precision": "f32",
-          "instructions": 37,
-          "hardware": "yes:rsqrt.approx;sqrt.approx;fma.rn;abs.f;neg.f"
+          "instructions": 25,
+          "hardware": "yes:sass:FFMA;FMUL;FSEL;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RSQ"
         },
         {
           "function": "acos",
           "constructor": "Arccos",
           "precision": "f64",
-          "instructions": 117,
-          "hardware": "yes:rsqrt.approx;sqrt.approx;fma.rn;abs.f;neg.f"
+          "instructions": 73,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;MUFU.RSQ64H"
         },
         {
           "function": "acosf",
           "constructor": "Arccos",
           "precision": "f32",
-          "instructions": 41,
-          "hardware": "yes:rsqrt.approx;sqrt.approx;fma.rn;abs.f;neg.f"
+          "instructions": 26,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GT.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RSQ"
         },
         {
           "function": "atan",
           "constructor": "Arctan",
           "precision": "f64",
-          "instructions": 60,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f"
+          "instructions": 42,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.GT.AND;DSETP.NEU.AND;FSEL;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "atanf",
           "constructor": "Arctan",
           "precision": "f32",
-          "instructions": 34,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f"
+          "instructions": 19,
+          "hardware": "yes:sass:FFMA;FMUL;FSEL;FSETP.GT.AND;FSETP.GTU.AND;LOP3.LUT;MUFU.RCP"
         },
         {
           "function": "atan2",
           "constructor": "Atan2",
           "precision": "f64",
-          "instructions": 77,
-          "hardware": "yes:fma.rn;abs.f;neg.f"
+          "instructions": 210,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.GT.AND;DSETP.GTU.AND;DSETP.NAN.AND;DSETP.NEU.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "atan2f",
           "constructor": "Atan2",
           "precision": "f32",
-          "instructions": 62,
-          "hardware": "yes:fma.rn;abs.f;neg.f"
+          "instructions": 161,
+          "hardware": "yes:sass+call:FADD;FADD.FTZ;FFMA;FFMA.RM;FFMA.RP;FFMA.RZ;FMUL;FSEL;FSETP.GT.AND;FSETP.GTU.AND;FSETP.GTU.FTZ.AND;FSETP.NEU.AND;FSETP.NEU.FTZ.AND;LOP3.LUT;MUFU.RCP;MUFU.RSQ"
         },
         {
           "function": "sinh",
           "constructor": "Sinh",
           "precision": "f64",
-          "instructions": 89,
-          "hardware": "yes:fma.rn"
+          "instructions": 208,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.GE.AND;DSETP.NAN.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "sinhf",
           "constructor": "Sinh",
           "precision": "f32",
-          "instructions": 40,
-          "hardware": "yes:ex2.approx;fma.rn;abs.f;cvt.rzi;div.approx"
+          "instructions": 26,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FMUL.FTZ;FSEL;FSETP.GE.AND;FSETP.GT.AND;LOP3.LUT;MUFU.EX2;MUFU.RCP"
         },
         {
           "function": "cosh",
           "constructor": "Cosh",
           "precision": "f64",
-          "instructions": 60,
-          "hardware": "yes:rcp.approx;fma.rn;neg.f"
+          "instructions": 37,
+          "hardware": "yes:sass:DADD;DFMA;DSETP.GTU.AND;FSEL;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "coshf",
           "constructor": "Cosh",
           "precision": "f32",
-          "instructions": 27,
-          "hardware": "yes:ex2.approx;fma.rn;abs.f;cvt.rzi;div.approx"
+          "instructions": 16,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FMUL.FTZ;FSEL;FSETP.GT.AND;LOP3.LUT;MUFU.EX2;MUFU.RCP"
         },
         {
           "function": "tanh",
           "constructor": "Tanh",
           "precision": "f64",
-          "instructions": 83,
-          "hardware": "yes:ex2.approx;rcp.approx;fma.rn;neg.f;cvt.rni"
+          "instructions": 59,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.GE.AND;F2F.F32.F64;F2F.F64.F32;FMUL;FSEL;LOP3.LUT;MUFU.EX2;MUFU.RCP64H"
         },
         {
           "function": "tanhf",
           "constructor": "Tanh",
           "precision": "f32",
-          "instructions": 27,
-          "hardware": "yes:ex2.approx;rcp.approx;fma.rn;abs.f"
+          "instructions": 18,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GE.AND;LOP3.LUT;MUFU.EX2;MUFU.RCP"
         },
         {
           "function": "asinh",
           "constructor": "Arcsinh",
           "precision": "f64",
-          "instructions": 144,
-          "hardware": "yes:rcp.approx;rsqrt.approx;sqrt.approx;fma.rn;neg.f"
+          "instructions": 253,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.NAN.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.LT.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H;MUFU.RSQ64H"
         },
         {
           "function": "asinhf",
           "constructor": "Arcsinh",
           "precision": "f32",
-          "instructions": 63,
-          "hardware": "yes:rcp.approx;rsqrt.approx;sqrt.approx;fma.rn;abs.f"
+          "instructions": 43,
+          "hardware": "yes:sass:FADD;FADD.RZ;FFMA;FMUL;FSEL;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT;MUFU.RCP;MUFU.RSQ"
         },
         {
           "function": "acosh",
           "constructor": "Arccosh",
           "precision": "f64",
-          "instructions": 142,
-          "hardware": "yes:rcp.approx;rsqrt.approx;sqrt.approx;fma.rn;neg.f"
+          "instructions": 249,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.NAN.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.LT.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H;MUFU.RSQ64H"
         },
         {
           "function": "acoshf",
           "constructor": "Arccosh",
           "precision": "f32",
-          "instructions": 65,
-          "hardware": "yes:rsqrt.approx;sqrt.approx;fma.rn;neg.f"
+          "instructions": 44,
+          "hardware": "yes:sass:FADD;FADD.RZ;FFMA;FMUL;FSEL;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT;MUFU.RSQ"
         },
         {
           "function": "atanh",
           "constructor": "Arctanh",
           "precision": "f64",
-          "instructions": 123,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f"
+          "instructions": 347,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.NAN.AND;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.LT.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "atanhf",
           "constructor": "Arctanh",
           "precision": "f32",
-          "instructions": 59,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f"
+          "instructions": 40,
+          "hardware": "yes:sass:FADD;FADD.RZ;FFMA;FMUL;FSEL;FSETP.GT.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT;MUFU.RCP"
         },
         {
           "function": "pow",
           "constructor": "Pow",
           "precision": "f64",
-          "instructions": 90,
-          "hardware": "yes:abs.f;neg.f;cvt.rzi"
+          "instructions": 211,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DSETP.EQ.OR;DSETP.GEU.AND;DSETP.GT.AND;DSETP.GTU.AND;DSETP.GTU.OR;DSETP.NEU.AND;FSEL;FSETP.GEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "powf",
           "constructor": "Pow",
           "precision": "f32",
-          "instructions": 131,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni;cvt.rmi;cvt.rzi"
+          "instructions": 94,
+          "hardware": "yes:sass:F2I.NTZ;FADD;FFMA;FMUL;FSEL;FSETP.EQ.AND;FSETP.EQ.OR;FSETP.GEU.AND;FSETP.GEU.OR;FSETP.GT.AND;FSETP.GTU.AND;FSETP.GTU.OR;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT;MUFU.RCP"
         },
         {
           "function": "powf",
           "constructor": "Pow",
           "precision": "f32_fast",
-          "instructions": 7,
-          "hardware": "yes:ex2.approx;lg2.approx"
+          "instructions": 9,
+          "hardware": "yes:sass:FADD;FMUL;FSETP.GEU.AND;MUFU.EX2;MUFU.LG2"
         },
         {
           "function": "cbrt",
           "constructor": "Cbrt",
           "precision": "f64",
-          "instructions": 57,
-          "hardware": "yes:ex2.approx;lg2.approx;rcp.approx;fma.rn;neg.f;cvt.rni"
+          "instructions": 41,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.EQ.OR;DSETP.NAN.AND;DSETP.NAN.OR;F2F.F32.F64;F2F.F64.F32;F2I.NTZ;FMUL;FSEL;I2FP.F32.S32;LOP3.LUT;MUFU.EX2;MUFU.LG2;MUFU.RCP64H"
         },
         {
           "function": "cbrtf",
           "constructor": "Cbrt",
           "precision": "f32",
-          "instructions": 20,
-          "hardware": "yes:ex2.approx;lg2.approx;fma.rn;abs.f;neg.f"
+          "instructions": 17,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GEU.AND;FSETP.NEU.AND;MUFU.EX2;MUFU.LG2"
         },
         {
           "function": "hypot",
           "precision": "f64",
-          "instructions": 45,
-          "hardware": "yes:rsqrt.approx;sqrt.approx;fma.rn;abs.f;neg.f;min.f;min.u;max.u"
+          "instructions": 40,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.MIN.AND;DSETP.NEU.AND;FSEL;LOP3.LUT;MUFU.RSQ64H"
         },
         {
           "function": "hypotf",
           "precision": "f32",
-          "instructions": 28,
-          "hardware": "yes:sqrt.rn;fma.rn;abs.f;min.s;max.s"
+          "instructions": 57,
+          "hardware": "yes:sass+call:FADD;FADD.FTZ;FFMA;FMUL;FMUL.FTZ;FSEL;FSETP.GEU.FTZ.AND;FSETP.GTU.FTZ.AND;FSETP.NEU.AND;FSETP.NEU.FTZ.AND;LOP3.LUT;MUFU.RSQ"
         },
         {
           "function": "erf",
           "constructor": "Erf",
           "precision": "f64",
-          "instructions": 94,
-          "hardware": "yes:ex2.approx;fma.rn;abs.f;neg.f;cvt.rni"
+          "instructions": 55,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;DSETP.GE.AND;F2F.F32.F64;F2F.F64.F32;FMUL;FSEL;LOP3.LUT;MUFU.EX2"
         },
         {
           "function": "erff",
           "constructor": "Erf",
           "precision": "f32",
-          "instructions": 29,
-          "hardware": "yes:ex2.approx;fma.rn;abs.f;neg.f"
+          "instructions": 28,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GE.AND;LOP3.LUT;MUFU.EX2"
         },
         {
           "function": "erfc",
           "constructor": "Erfc",
           "precision": "f64",
-          "instructions": 147,
-          "hardware": "yes:rcp.approx;fma.rn;neg.f"
+          "instructions": 100,
+          "hardware": "yes:sass:DADD;DFMA;DMUL;FSEL;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "erfcf",
           "constructor": "Erfc",
           "precision": "f32",
-          "instructions": 74,
-          "hardware": "yes:ex2.approx;rcp.approx;fma.rn;abs.f;neg.f;cvt.rzi"
+          "instructions": 48,
+          "hardware": "yes:sass:FADD;FFMA;FMUL;FSEL;FSETP.GEU.AND;FSETP.GT.AND;LOP3.LUT;MUFU.EX2;MUFU.RCP"
         },
         {
           "function": "tgamma",
           "precision": "f64",
-          "instructions": 510,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni;cvt.rmi;cvt.rzi"
+          "instructions": 810,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.GE.AND;DSETP.GEU.AND;DSETP.GTU.AND;DSETP.NAN.AND;DSETP.NEU.AND;F2I.S64.F64;FFMA;FSEL;FSETP.GE.AND;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "tgammaf",
           "precision": "f32",
-          "instructions": 218,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni;cvt.rzi;div.approx"
+          "instructions": 163,
+          "hardware": "yes:sass:F2I.NTZ;F2I.TRUNC.NTZ;FADD;FFMA;FMUL;FSEL;FSETP.GE.AND;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT;MUFU.RCP"
         },
         {
           "function": "lgamma",
           "precision": "f64",
-          "instructions": 151,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni;cvt.rzi"
+          "instructions": 651,
+          "hardware": "yes:sass+call:DADD;DFMA;DMUL;DMUL.RP;DSETP.GTU.AND;DSETP.NAN.AND;DSETP.NEU.AND;F2I.S64.F64;FFMA;FSEL;FSETP.GEU.AND;FSETP.GT.AND;FSETP.GTU.AND;FSETP.NEU.AND;LOP3.LUT;MUFU.RCP64H"
         },
         {
           "function": "lgammaf",
           "precision": "f32",
-          "instructions": 324,
-          "hardware": "yes:rcp.approx;fma.rn;abs.f;neg.f;cvt.rni;cvt.rmi;cvt.rzi"
+          "instructions": 216,
+          "hardware": "yes:sass:F2I.NTZ;FADD;FFMA;FMUL;FSEL;FSETP.GE.AND;FSETP.GEU.AND;FSETP.NEU.AND;I2FP.F32.S32;LOP3.LUT;MUFU.RCP"
         }
       ]
     }
   },
   "models": {
     "cpu": {
-      "default": 1,
+      "default": 1000000,
       "entries": {
-        "Add": 2,
-        "Arccos": 469,
-        "Arccosh": 15,
-        "Arcsin": 468,
-        "Arcsinh": 102,
-        "Arctan": 236,
-        "Arctanh": 76,
-        "Atan2": 647,
-        "Cbrt": 102,
-        "Copysign": 2,
-        "Cos": 467,
-        "Cosh": 36,
-        "Div": 2,
+        "Add": 1,
+        "Arccos": 409,
+        "Arccosh": 10,
+        "Arcsin": 413,
+        "Arcsinh": 82,
+        "Arctan": 180,
+        "Arctanh": 55,
+        "Atan2": 530,
+        "Cbrt": 84,
+        "Copysign": 4,
+        "Cos": 371,
+        "Cosh": 28,
+        "Div": 1,
         "E": 0,
-        "Erf": 372,
-        "Erfc": 407,
-        "Exp": 136,
-        "Exp2": 42,
-        "Expm1": 278,
-        "Fabs": 2,
-        "Fma": 2,
-        "Fmax": 23,
-        "Fmin": 23,
+        "Erf": 271,
+        "Erfc": 310,
+        "Exp": 105,
+        "Exp2": 34,
+        "Expm1": 210,
+        "Fabs": 1,
+        "Fma": 1,
+        "Fmax": 17,
+        "Fmin": 17,
         "Lift": 0,
-        "Log": 157,
-        "Log1p": 219,
-        "Log2": 161,
-        "Mul": 2,
-        "Neg": 2,
+        "Ln": 116,
+        "Log": 116,
+        "Log1p": 171,
+        "Log2": 118,
+        "Mul": 1,
+        "Neg": 1,
+        "NegInf": 0,
         "Num": 0,
         "One": 0,
         "PI": 0,
-        "Pow": 454,
-        "Remainder": 25,
-        "Sin": 462,
-        "Sinh": 127,
-        "Sqrt": 6,
-        "Sub": 2,
-        "Tan": 487,
-        "Tanh": 110,
-        "Var": 0
+        "PosInf": 0,
+        "Pow": 381,
+        "Rat": 0,
+        "Recip": 2,
+        "Remainder": 24,
+        "Sin": 368,
+        "Sinh": 97,
+        "Sqrt": 5,
+        "Sub": 1,
+        "Tan": 378,
+        "Tanh": 81,
+        "Undef": 0,
+        "Var": 0,
+        "Zero": 0
       }
     },
     "gpu_f32_fast": {
-      "default": 1,
+      "default": 1000000,
       "entries": {
-        "Add": 5,
-        "Cos": 4,
-        "Div": 5,
-        "Exp": 5,
-        "Fma": 6,
-        "Lift": 0,
-        "Log": 5,
-        "Mul": 5,
-        "Neg": 4,
-        "Num": 0,
-        "One": 0,
-        "Pow": 7,
-        "Sin": 4,
-        "Sqrt": 4,
-        "Sub": 5,
-        "Tan": 6,
-        "Var": 0
-      }
-    },
-    "gpu_f64": {
-      "default": 1,
-      "entries": {
-        "Add": 5,
-        "Arccos": 117,
-        "Arccosh": 142,
-        "Arcsin": 95,
-        "Arcsinh": 144,
-        "Arctan": 60,
-        "Arctanh": 123,
-        "Atan2": 77,
-        "Cbrt": 57,
-        "Cos": 57,
-        "Cosh": 60,
+        "Add": 1,
+        "Arccos": 26,
+        "Arccosh": 44,
+        "Arcsin": 25,
+        "Arcsinh": 43,
+        "Arctan": 19,
+        "Arctanh": 40,
+        "Atan2": 161,
+        "Cbrt": 17,
+        "Copysign": 1,
+        "Cos": 2,
+        "Cosh": 16,
         "Div": 5,
         "E": 0,
-        "Erf": 94,
-        "Erfc": 147,
-        "Exp": 62,
-        "Exp2": 64,
-        "Expm1": 69,
-        "Fabs": 4,
-        "Fma": 6,
-        "Fmax": 5,
-        "Fmin": 5,
+        "Erf": 28,
+        "Erfc": 48,
+        "Exp": 5,
+        "Exp2": 4,
+        "Expm1": 24,
+        "Fabs": 1,
+        "Fma": 1,
+        "Fmax": 1,
+        "Fmin": 1,
         "Lift": 0,
-        "Log": 83,
-        "Log1p": 116,
-        "Log2": 86,
-        "Mul": 5,
-        "Neg": 4,
+        "Ln": 5,
+        "Log": 5,
+        "Log1p": 32,
+        "Log2": 28,
+        "Mul": 1,
+        "Neg": 1,
+        "NegInf": 0,
         "Num": 0,
         "One": 0,
         "PI": 0,
-        "Pow": 90,
-        "Sin": 56,
-        "Sinh": 89,
-        "Sqrt": 4,
-        "Sub": 5,
-        "Tan": 79,
-        "Tanh": 83,
-        "Var": 0
+        "PosInf": 0,
+        "Pow": 9,
+        "Rat": 0,
+        "Recip": 6,
+        "Remainder": 93,
+        "Sin": 2,
+        "Sinh": 26,
+        "Sqrt": 42,
+        "Sub": 1,
+        "Tan": 8,
+        "Tanh": 18,
+        "Undef": 0,
+        "Var": 0,
+        "Zero": 0
+      }
+    },
+    "gpu_f64": {
+      "default": 1000000,
+      "entries": {
+        "Add": 1,
+        "Arccos": 73,
+        "Arccosh": 249,
+        "Arcsin": 64,
+        "Arcsinh": 253,
+        "Arctan": 42,
+        "Arctanh": 347,
+        "Atan2": 210,
+        "Cbrt": 41,
+        "Copysign": 1,
+        "Cos": 210,
+        "Cosh": 37,
+        "Div": 140,
+        "E": 0,
+        "Erf": 55,
+        "Erfc": 100,
+        "Exp": 40,
+        "Exp2": 41,
+        "Expm1": 49,
+        "Fabs": 1,
+        "Fma": 1,
+        "Fmax": 7,
+        "Fmin": 7,
+        "Lift": 0,
+        "Ln": 63,
+        "Log": 63,
+        "Log1p": 224,
+        "Log2": 65,
+        "Mul": 1,
+        "Neg": 1,
+        "NegInf": 0,
+        "Num": 0,
+        "One": 0,
+        "PI": 0,
+        "PosInf": 0,
+        "Pow": 211,
+        "Rat": 0,
+        "Recip": 64,
+        "Remainder": 264,
+        "Sin": 209,
+        "Sinh": 208,
+        "Sqrt": 75,
+        "Sub": 1,
+        "Tan": 219,
+        "Tanh": 59,
+        "Undef": 0,
+        "Var": 0,
+        "Zero": 0
       }
     },
     "uniform": {

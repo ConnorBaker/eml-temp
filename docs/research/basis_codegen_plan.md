@@ -147,8 +147,13 @@ rendering, and tests.
 
    Measurements should include numeric operator instruction count/latency,
    CPU gungraun hot-path cost, GPU NCU duration/registers/local memory/occupancy,
-   search success, K-minimal witnesses, and end-to-end wall time. Code size and
-   compile time are diagnostic only.
+   search success, K-minimal witnesses, and end-to-end wall time. The checked-in
+   operator instruction-count artifact excludes return/padding overhead. CPU
+   entries count native compiler/libm assembly; GPU entries count SASS for the
+   configured `sm_*` target. PTX counts are intentionally not stored in the
+   artifact because PTX is an intermediate representation, not the executed
+   instruction stream. SASS histograms are generation internals, not persisted
+   artifact fields. Code size and compile time are diagnostic only.
 
 ## Landing Order
 
@@ -239,3 +244,13 @@ Current generalization status:
   builds with an isolated `CARGO_TARGET_DIR` plus `KERNEL_BASIS_REGISTRY_RS`,
   and can run the existing `tree-search bench` NCU workflow for the generated
   search and pilot kernels.
+- The harness ships cost-model-informed candidates over the current canonical
+  kernel vocabulary: `exp-log-sum`, `exp-log-product`, `exp-log-ratio`,
+  `pow-bridge`, `log-sum-exp`, `pow-ratio`, `expm1-log1p-sum`,
+  `expm1-log1p-product`, `sinh-atanh-product`, `tanh-log1p-product`,
+  `softplus-log-ratio`, and `pow-log1p-bridge`, plus the checked-in `eml` and
+  `tt` baselines. `--candidate all` emits these non-control candidates into one
+  generated registry and prints static CPU/GPU-cost estimates from
+  `survey/cost_models.json`. `cheap-ratio`, `exp-delta`, and `log-ratio` are
+  available only as explicit controls; they are not promising expressive bases
+  because they lack both an exp-generator and a log-generator.

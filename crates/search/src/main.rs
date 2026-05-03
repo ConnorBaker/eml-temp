@@ -119,12 +119,13 @@ fn tree_search_exe_name() -> &'static str {
 
 fn print_basis_registry(bases: &[KernelBasis]) {
     println!(
-        "name,sexp_tag,arity,max_vars,search_target_vars,pilot_target_vars,default_ops,default_leaves,kernel_rules,c_template"
+        "name,formula,sexp_tag,arity,max_vars,search_target_vars,pilot_target_vars,default_ops,default_leaves,kernel_rules,c_template"
     );
     for &basis in bases {
         println!(
-            "{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{}",
             csv_cell(basis.as_str()),
+            csv_cell(&basis.operator_formula()),
             csv_cell(basis.sexp_tag()),
             basis.arity(),
             basis.max_vars(),

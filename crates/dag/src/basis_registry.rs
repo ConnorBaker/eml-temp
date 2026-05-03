@@ -1,5 +1,5 @@
 basis_registry! {
-    expected: "eml | tt";
+    expected: "eml | tt | exp_log_sum | exp_log_product | exp_log_ratio | pow_bridge | log_sum_exp | pow_ratio | expm1_log1p_sum | expm1_log1p_product | sinh_atanh_product | tanh_log1p_product | softplus_log_ratio | pow_log1p_bridge";
     entries: [
         (
             Eml,
@@ -29,6 +29,180 @@ basis_registry! {
             ),
             undef_propagates_left: true,
             profile_k: 13,
+        ),
+        (
+            ExpLogSum,
+            2,
+            name: "exp_log_sum",
+            sexp_tag: "ExpLogSum",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Add (Exp (Arg 0)) (Ln (Arg 1))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            ExpLogProduct,
+            3,
+            name: "exp_log_product",
+            sexp_tag: "ExpLogProduct",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Mul (Exp (Arg 0)) (Ln (Arg 1))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            ExpLogRatio,
+            4,
+            name: "exp_log_ratio",
+            sexp_tag: "ExpLogRatio",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Mul (Exp (Arg 0)) (Recip (Ln (Arg 1)))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            PowBridge,
+            5,
+            name: "pow_bridge",
+            sexp_tag: "PowBridge",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Exp (Mul (Arg 0) (Ln (Arg 1)))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            LogSumExp,
+            6,
+            name: "log_sum_exp",
+            sexp_tag: "LogSumExp",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Ln (Add (Exp (Arg 0)) (Exp (Arg 1)))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            PowRatio,
+            7,
+            name: "pow_ratio",
+            sexp_tag: "PowRatio",
+            arity: 3,
+            max_vars: 3,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2, 3],
+            operator: (Mul (Exp (Mul (Arg 0) (Ln (Arg 1)))) (Recip (Arg 2))),
+            undef_propagates_left: true,
+            profile_k: 13,
+        ),
+        (
+            Expm1Log1pSum,
+            8,
+            name: "expm1_log1p_sum",
+            sexp_tag: "Expm1Log1pSum",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Add (Sub (Exp (Arg 0)) (Rat 1)) (Ln (Add (Rat 1) (Arg 1)))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            Expm1Log1pProduct,
+            9,
+            name: "expm1_log1p_product",
+            sexp_tag: "Expm1Log1pProduct",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Mul (Sub (Exp (Arg 0)) (Rat 1)) (Ln (Add (Rat 1) (Arg 1)))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            SinhAtanhProduct,
+            10,
+            name: "sinh_atanh_product",
+            sexp_tag: "SinhAtanhProduct",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Mul
+                (Mul
+                    (Sub (Exp (Arg 0)) (Recip (Exp (Arg 0))))
+                    (Recip (Rat 2))
+                )
+                (Mul
+                    (Sub
+                        (Ln (Add (Rat 1) (Arg 1)))
+                        (Ln (Sub (Rat 1) (Arg 1)))
+                    )
+                    (Recip (Rat 2))
+                )
+            ),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            TanhLog1pProduct,
+            11,
+            name: "tanh_log1p_product",
+            sexp_tag: "TanhLog1pProduct",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Mul
+                (Mul
+                    (Sub (Exp (Mul (Rat 2) (Arg 0))) (Rat 1))
+                    (Recip (Add (Exp (Mul (Rat 2) (Arg 0))) (Rat 1)))
+                )
+                (Ln (Add (Rat 1) (Arg 1)))
+            ),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            SoftplusLogRatio,
+            12,
+            name: "softplus_log_ratio",
+            sexp_tag: "SoftplusLogRatio",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Mul (Ln (Add (Rat 1) (Exp (Arg 0)))) (Recip (Ln (Arg 1)))),
+            undef_propagates_left: true,
+            profile_k: 9,
+        ),
+        (
+            PowLog1pBridge,
+            13,
+            name: "pow_log1p_bridge",
+            sexp_tag: "PowLog1pBridge",
+            arity: 2,
+            max_vars: 2,
+            search_kernel_target_vars: [1, 2],
+            pilot_kernel_target_vars: [1, 2],
+            operator: (Exp (Mul (Arg 0) (Ln (Add (Rat 1) (Arg 1))))),
+            undef_propagates_left: true,
+            profile_k: 9,
         ),
     ];
 }

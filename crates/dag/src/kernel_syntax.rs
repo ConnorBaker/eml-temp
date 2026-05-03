@@ -884,6 +884,16 @@ impl KernelBasis {
         out
     }
 
+    pub fn operator_formula(self) -> String {
+        let args = (0..self.arity())
+            .map(|idx| format!("x{idx}"))
+            .collect::<Vec<_>>();
+        self.spec()
+            .operator
+            .to_c_expr(&args)
+            .unwrap_or_else(|err| panic!("invalid {} operator formula: {err}", self.as_str()))
+    }
+
     pub fn c_header(self) -> String {
         let args = (0..self.arity())
             .map(|idx| format!("a{idx}"))
@@ -1370,7 +1380,25 @@ mod tests {
 
     #[test]
     fn checked_in_basis_metadata_is_specific() {
-        assert_eq!(KernelBasis::ALL, &[KernelBasis::Eml, KernelBasis::Tt]);
+        assert_eq!(
+            KernelBasis::ALL,
+            &[
+                KernelBasis::Eml,
+                KernelBasis::Tt,
+                KernelBasis::ExpLogSum,
+                KernelBasis::ExpLogProduct,
+                KernelBasis::ExpLogRatio,
+                KernelBasis::PowBridge,
+                KernelBasis::LogSumExp,
+                KernelBasis::PowRatio,
+                KernelBasis::Expm1Log1pSum,
+                KernelBasis::Expm1Log1pProduct,
+                KernelBasis::SinhAtanhProduct,
+                KernelBasis::TanhLog1pProduct,
+                KernelBasis::SoftplusLogRatio,
+                KernelBasis::PowLog1pBridge,
+            ]
+        );
         assert_eq!(
             KernelBasis::EXPECTED,
             KernelBasis::ALL
@@ -1384,10 +1412,38 @@ mod tests {
         assert_eq!(KernelBasis::Tt.arity(), 3);
         assert_eq!(KernelBasis::Eml.sexp_tag(), "EML");
         assert_eq!(KernelBasis::Tt.sexp_tag(), "T");
+        assert_eq!(KernelBasis::ExpLogSum.sexp_tag(), "ExpLogSum");
+        assert_eq!(KernelBasis::PowRatio.sexp_tag(), "PowRatio");
+        assert_eq!(KernelBasis::PowLog1pBridge.sexp_tag(), "PowLog1pBridge");
         assert_eq!(KernelBasis::Eml.rust_ident(), "Eml");
         assert_eq!(KernelBasis::Tt.rust_ident(), "Tt");
+        assert_eq!(KernelBasis::ExpLogSum.rust_ident(), "ExpLogSum");
+        assert_eq!(KernelBasis::PowRatio.rust_ident(), "PowRatio");
+        assert_eq!(KernelBasis::PowLog1pBridge.rust_ident(), "PowLog1pBridge");
         assert_eq!(KernelBasis::Eml.c_template(), "eml({0}, {1})");
         assert_eq!(KernelBasis::Tt.c_template(), "tt({0}, {1}, {2})");
+        assert_eq!(KernelBasis::Eml.operator_formula(), "(exp(x0) - log(x1))");
+        assert_eq!(
+            KernelBasis::ExpLogSum.operator_formula(),
+            "(exp(x0) + log(x1))"
+        );
+        assert_eq!(
+            KernelBasis::PowBridge.operator_formula(),
+            "exp((x0 * log(x1)))"
+        );
+        assert_eq!(
+            KernelBasis::Expm1Log1pSum.operator_formula(),
+            "((exp(x0) - 1.0) + log((1.0 + x1)))"
+        );
+        assert_eq!(
+            KernelBasis::PowLog1pBridge.operator_formula(),
+            "exp((x0 * log((1.0 + x1))))"
+        );
+        assert_eq!(KernelBasis::ExpLogSum.c_template(), "exp_log_sum({0}, {1})");
+        assert_eq!(
+            KernelBasis::PowRatio.c_template(),
+            "pow_ratio({0}, {1}, {2})"
+        );
         assert!(
             KernelBasis::Eml
                 .c_header()
@@ -1402,8 +1458,17 @@ mod tests {
         assert_eq!(KernelBasis::Tt.search_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Eml.pilot_kernel_target_vars(), [1, 2]);
         assert_eq!(KernelBasis::Tt.pilot_kernel_target_vars(), [1, 2, 3]);
+        assert_eq!(KernelBasis::ExpLogSum.search_kernel_target_vars(), [1, 2]);
+        assert_eq!(KernelBasis::PowRatio.pilot_kernel_target_vars(), [1, 2, 3]);
+        assert_eq!(
+            KernelBasis::PowLog1pBridge.search_kernel_target_vars(),
+            [1, 2]
+        );
         assert_eq!(KernelBasis::Eml.profile_k(), 17);
         assert_eq!(KernelBasis::Tt.profile_k(), 13);
+        assert_eq!(KernelBasis::ExpLogSum.profile_k(), 9);
+        assert_eq!(KernelBasis::PowRatio.profile_k(), 13);
+        assert_eq!(KernelBasis::PowLog1pBridge.profile_k(), 9);
     }
 
     #[test]

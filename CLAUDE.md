@@ -50,7 +50,11 @@ cargo run --release -p tree-search -- generate \
 
 # Emit a programmatic basis registry and print the AOT build/profile workflow.
 nix develop --command cargo run -p rewrite-tools -- basis-explore \
-    --candidate cheap-ratio --out-dir target/basis-explore
+    --candidate pow-bridge --out-dir target/basis-explore
+
+# Emit every checked-in exploration candidate into one generated registry.
+nix develop --command cargo run -p rewrite-tools -- basis-explore \
+    --candidate all --out-dir target/basis-explore
 ```
 
 The `generate` command caches results in `reductions.csv`. Existing entries
@@ -65,7 +69,14 @@ constructs `OwnedBasisExpr` candidates in Rust, writes a registry consumed
 through `KERNEL_BASIS_REGISTRY_RS`, and uses an isolated `CARGO_TARGET_DIR`.
 Search targets use the same registry pattern via `KERNEL_TARGET_REGISTRY_RS`;
 both registries generate static Rust/CUDA code rather than runtime
-interpreters.
+interpreters. The built-in promoted exploration set includes exp/log bridge,
+power-bridge, log-sum-exp, ternary power-ratio, expm1/log1p,
+hyperbolic/inverse-hyperbolic, tanh/log1p, softplus/log, and log1p-power
+candidates, and the command prints static CPU/GPU costs from the generated
+survey models next to each emitted operator. `cheap-ratio`, `exp-delta`, and
+`log-ratio` remain available only as explicit controls for benchmarking
+machinery; they are not part of `--candidate all` or the default registry
+because they lack both an exp-generator and a log-generator.
 
 ## GPU search pipeline
 
@@ -149,6 +160,18 @@ nix develop --command -- cargo run --release -p rewrite-tools -- survey \
 nix develop .#cuda --command -- cargo run --release -p rewrite-tools -- survey \
     --target gpu --gpu-arch sm_89 --out survey/cost_models.json
 ```
+
+The CPU survey counts compiler/libm assembly bodies with `ret`/padding
+excluded. The GPU survey compiles exact-architecture CUBINs and uses
+recursively counted SASS body instructions from `nvdisasm` (`RET`/padding
+excluded). The cost-model artifact intentionally does not store PTX counts:
+CPU assembly and GPU SASS are both post-lowering native instruction-body
+counts, while PTX is only an intermediate representation. GPU SASS histograms
+are used only during generation; the checked-in artifact stores the scalar
+`instructions` value and a compact `hardware` summary. Hardware models include
+the canonical kernel vocabulary (`Ln`, `Recip`, non-finite leaves, `Rat`,
+`Num`, `Var`) and unknown constructors are deliberately priced high so new
+basis experiments do not silently underprice unsupported operators.
 
 ## Profiling and benchmarking
 

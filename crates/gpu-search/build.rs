@@ -1640,6 +1640,11 @@ fn write_generated_backend_traits(out_dir: &str, basis: KernelBasis) {
              [[nodiscard]] __forceinline__ __device__ static expr undef_expr() {{ return theory::{ns}::EXPR_UNDEF; }}\n\
              [[nodiscard]] __forceinline__ __device__ static expr rat_zero_expr() {{ return theory::{ns}::EXPR_RAT_ZERO; }}\n\
              [[nodiscard]] __forceinline__ __device__ static expr rat_one_expr() {{ return theory::{ns}::EXPR_RAT_ONE; }}\n\
+             [[nodiscard]] __forceinline__ __device__ static expr rat_expr(state* s, int8_t value) {{\n\
+                 if (value == 0) return rat_zero_expr();\n\
+                 if (value == 1) return rat_one_expr();\n\
+                 return backend::gpu::{ns}::intern(s, syntax::{ns}::disc_v<syntax::{ns}::Rat>, value, 0);\n\
+             }}\n\
              [[nodiscard]] __forceinline__ __device__ static expr neg_inf_expr() {{ return theory::{ns}::EXPR_NEGINF; }}\n\
              [[nodiscard]] __forceinline__ __device__ static expr pos_inf_expr() {{ return theory::{ns}::EXPR_POSINF; }}\n\
          \n\

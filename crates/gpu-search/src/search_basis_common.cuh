@@ -35,8 +35,7 @@ template <class Basis>
 static typename Basis::expr_type rat(typename Basis::state_type* s, int8_t value) {
     if (value == 0) return zero<Basis>();
     if (value == 1) return one<Basis>();
-    return Traits<Basis>::template intern_for<typename Traits<Basis>::rat_kind>(
-        s, value, 0);
+    return Traits<Basis>::rat_expr(s, value);
 }
 
 template <class Basis>

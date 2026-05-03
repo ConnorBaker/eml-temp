@@ -52,17 +52,62 @@ impl CostModel {
         Self::from_generated(generated::CPU_DEFAULT, generated::CPU_ENTRIES)
     }
 
-    /// GPU PTX instruction cost model (f64) generated from survey/cost_models.json.
+    /// GPU SASS instruction cost model (f64) generated from survey/cost_models.json.
     pub fn gpu_f64_instructions() -> Self {
         Self::from_generated(generated::GPU_F64_DEFAULT, generated::GPU_F64_ENTRIES)
     }
 
-    /// GPU PTX instruction cost model (f32, SFU fast-math) generated from
+    /// GPU SASS instruction cost model (f32, SFU fast-math) generated from
     /// survey/cost_models.json.
     pub fn gpu_f32_fast() -> Self {
         Self::from_generated(
             generated::GPU_F32_FAST_DEFAULT,
             generated::GPU_F32_FAST_ENTRIES,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hardware_models_penalize_unknown_constructors() {
+        assert_eq!(CostModel::uniform().cost("__unknown__"), 1);
+        assert!(CostModel::cpu_instructions().cost("__unknown__") >= 1_000_000);
+        assert!(CostModel::gpu_f64_instructions().cost("__unknown__") >= 1_000_000);
+        assert!(CostModel::gpu_f32_fast().cost("__unknown__") >= 1_000_000);
+    }
+
+    #[test]
+    fn gpu_models_cover_codegen_binary_ops_that_used_to_default() {
+        let gpu = CostModel::gpu_f64_instructions();
+        assert!(gpu.cost("Ln") < 1_000_000);
+        assert!(gpu.cost("Recip") < 1_000_000);
+        assert!(gpu.cost("Copysign") < 1_000_000);
+        assert!(gpu.cost("Remainder") < 1_000_000);
+
+        let fast = CostModel::gpu_f32_fast();
+        assert!(fast.cost("Ln") < 1_000_000);
+        assert!(fast.cost("Recip") < 1_000_000);
+        assert!(fast.cost("Fabs") < 1_000_000);
+        assert!(fast.cost("Atan2") < 1_000_000);
+        assert!(fast.cost("Copysign") < 1_000_000);
+        assert!(fast.cost("Remainder") < 1_000_000);
+    }
+
+    #[test]
+    fn hardware_models_cover_kernel_leaf_vocabulary() {
+        for model in [
+            CostModel::cpu_instructions(),
+            CostModel::gpu_f64_instructions(),
+            CostModel::gpu_f32_fast(),
+        ] {
+            for name in [
+                "NegInf", "PosInf", "Undef", "Zero", "One", "Rat", "Num", "Var",
+            ] {
+                assert_eq!(model.cost(name), 0, "{name}");
+            }
+        }
     }
 }
