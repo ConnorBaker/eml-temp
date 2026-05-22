@@ -366,6 +366,7 @@ name = "egglog-concurrency"
 version = "2.0.0"
 dependencies = [
  "arc-swap",
+ "bumpalo",
  "egglog-numeric-id",
  "rayon",
  "smallvec",

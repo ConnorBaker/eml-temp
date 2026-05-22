@@ -150,4 +150,61 @@ mod tests {
             "sub_self should only fire when kernel-approximate is included"
         );
     }
+
+    /// Soundness pin: form 537 of EML R_7 (the audit's first non-trivial
+    /// `ln` hit). Expanded from witness, this is
+    ///   eml(NegInf, eml(eml(NegInf, Var0), 1))
+    /// = exp(-inf) - ln(exp(exp(-inf)-ln(Var0)) - ln(1))
+    /// = -ln(exp(-ln(Var0)) - 0)
+    /// = -ln(1/Var0)
+    /// = ln(Var0)
+    ///
+    /// A previous experiment (multiset-wrapping `MulSet({Rat 1, x})` with a
+    /// loose `mul_set_inverse_cancel` rule) erroneously unified Var0 with
+    /// Rat 1 here because `multiset-contains` matched the same e-class for
+    /// both ?recip_x and ?x bindings after `recip_one` collapsed
+    /// Recip(Rat 1) into Rat 1's class. The current direct-pattern
+    /// `mul_inverse_cancel` does NOT have this bug because the pattern
+    /// `(Mul ?v0 (Recip ?v0))` requires the same e-class to literally
+    /// occupy both positions in the Mul enode, which doesn't happen in
+    /// this form. This test guards against any future re-introduction.
+    #[test]
+    fn form_537_reduces_to_ln_var0_not_var0() {
+        let preamble = KernelBasis::Eml.render_kernel_rules();
+        let sexp = "(Sub (Exp (NegInf)) (Ln (Sub (Exp (Sub (Exp (NegInf)) (Ln (Var0)))) (Ln (Rat (bigrat (bigint 1) (bigint 1)))))))";
+        let r = reduce_kernel(&preamble, sexp, true).expect("reduce");
+        assert_eq!(r, "(Ln (Var0))");
+    }
+
+    /// Direct check: `(Var0)` and `(Ln (Var0))` MUST NOT end up unified
+    /// in the e-class when reducing form 537. Equating them is unsound.
+    #[test]
+    fn form_537_does_not_unify_var0_with_ln_var0() {
+        let preamble = KernelBasis::Eml.render_kernel_rules();
+        let mut egraph = EGraph::default();
+        egraph.seminaive = true;
+
+        let cmds = egraph
+            .parse_program(None, &preamble)
+            .expect("parse preamble");
+        egraph.run_program(cmds).expect("load preamble");
+
+        let inject = "(let $form (Sub (Exp (NegInf)) (Ln (Sub (Exp (Sub (Exp (NegInf)) (Ln (Var0)))) (Ln (Rat (bigrat (bigint 1) (bigint 1)))))))) \
+                      (let $not_var0 (Var0))";
+        let cmds = egraph.parse_program(None, inject).expect("parse inject");
+        egraph.run_program(cmds).expect("inject candidates");
+
+        let sched_id = egraph.add_scheduler(Box::new(BoundedScheduler {
+            max_matches_per_rule: 100,
+        }));
+        run_kernel_schedule(&mut egraph, sched_id, true).expect("saturate");
+
+        let check_var0 = egraph
+            .parse_program(None, "(check (= $form $not_var0))")
+            .expect("parse");
+        assert!(
+            egraph.run_program(check_var0).is_err(),
+            "form 537 must not unify with (Var0) — that would be unsound"
+        );
+    }
 }
