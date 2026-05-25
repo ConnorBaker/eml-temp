@@ -17,6 +17,12 @@ anyhow = "1"
 gungraun = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Required by the untracked crates/sat-explore + crates/treewidth-probe +
+# crates/eboost-spike trees.
+rustsat = "0.7"
+rustsat-cadical = "0.7"
+hashconsing = "1.7"
+ph = "0.8"
 
 [profile.release]
 opt-level = 3
@@ -28,3 +34,43 @@ opt-level = 3
 # meaningfully faster, add a separate `release-full` profile with
 # `lto = true` rather than reverting this default.
 lto = "thin"
+
+# `test-fast` — an inherits-from-release profile tuned for the
+# edit-rebuild-test loop. Drops LTO and lowers opt-level to 2; raises
+# codegen-units; enables incremental compilation. Per
+# `docs/research/build_speedup.md`, expected 2–5× speedup on the
+# touch-test rebuild cycle at a typical 10–20% runtime cost. Use with
+# `cargo test --profile test-fast -p <crate> --test <name>` or
+# `cargo build --profile test-fast ...`.
+#
+# `release` remains the canonical profile for benchmarks and CI.
+[profile.test-fast]
+inherits = "release"
+opt-level = 2
+lto = false
+codegen-units = 256
+incremental = true
+debug-assertions = false
+overflow-checks = false
+
+# `dev-fast` — like the default `dev` profile but with the heavy
+# native dependencies (cvc5-sys, rustsat-cadical, egglog) built at
+# opt-level=3 so unit-test wall-clock stays sane even when the bulk
+# of Rust code is built unoptimized. Useful for fast iteration on
+# Rust-only code paths that nonetheless link against the slow native
+# deps.
+[profile.dev-fast]
+inherits = "dev"
+incremental = true
+
+[profile.dev-fast.package."*"]
+opt-level = 1
+
+[profile.dev-fast.package.cvc5-sys]
+opt-level = 3
+[profile.dev-fast.package.rustsat-cadical]
+opt-level = 3
+[profile.dev-fast.package.egglog]
+opt-level = 3
+[profile.dev-fast.package.egglog-bridge]
+opt-level = 3

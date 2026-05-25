@@ -60,6 +60,13 @@ fn rust_eml_kernel_rules_match_cpp_renderer() {
     );
 }
 
+// The C++ egglog dispatch only registers bases whose theory headers
+// were generated this build. Default builds emit just EML (see
+// `docs/research/build_speedup.md` Tier 2 #5), so `emit_rules("tt")`
+// cannot compile (theory/tt/theory.cuh is absent) — gate the C++↔Rust
+// renderer drift check on `gpu-bases-full`. Pure-Rust TT tests
+// elsewhere in this file stay unconditional.
+#[cfg(feature = "gpu-bases-full")]
 #[test]
 fn rust_tt_rules_match_cpp_renderer() {
     let Some(generated) = emit_rules("tt") else {

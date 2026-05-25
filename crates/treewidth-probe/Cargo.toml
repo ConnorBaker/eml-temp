@@ -1,0 +1,18 @@
+[package]
+name = "treewidth-probe"
+version = "0.1.0"
+edition = "2024"
+# Treewidth measurement on the K=11 e-graph per
+# `docs/research/k_minimal_synthesis_strategies.md` §6.7. Gates the
+# bounded-treewidth-extraction viability claim (Goharshady/Parreaux
+# OOPSLA 2024).
+
+[dependencies]
+egglog = { workspace = true }
+expr-dag = { path = "../dag" }
+anyhow = { workspace = true }
+clap = { workspace = true }
+
+[[bin]]
+name = "treewidth-probe"
+path = "src/bin/treewidth_probe.rs"

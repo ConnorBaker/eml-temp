@@ -63,6 +63,7 @@ wins are open right now.
 | §6.D NVMe merge cycle | **MEASURED** (single-threaded merge at 2 GB/s is the bottleneck; disk I/O 9.5-14 GB/s) |
 | §6.D.1 rayon-parallel merge | **MEASURED PASS** (2026-04-27). Chunk-parallel 2×625 MB merge on the 32-thread rayon pool hit **32.13 GB/s median** vs **2.17 GB/s** serial (14.81× speedup). The CPU merge itself is no longer the bottleneck; the end-to-end per-partition cycle becomes disk-bound. |
 | §6.E K=17 Scheme A end-to-end | **MEASURED PASS** (2026-04-22). `scheme_a_set_identity_k17` passes: \|all_fps\|=100,179,482 matches 128-bit baseline exactly, all per-layer sizes match, `total_kept_collisions=0` out of 1,186,429 rechecks fired. |
+| §6.E K=19 Scheme A end-to-end (bounded retention) | **MEASURED PASS** (2026-05-24, NVIDIA GB10 / sm_121, 121 GB RAM). Within-host Scheme A vs 128-bit on the same Grace Blackwell host: Scheme A **87.18 s / 69.21 GB max RSS**; 128-bit **67.26 s / ~78 GB RSS projected** (\|R_19\| identical at 1,065,066,195; \|all_fps\| = 1,165,245,677; 13,007,804 rechecks fired, 0 kept collisions). Scheme A wins **~9 GB of RAM headroom** (~12% reduction) but loses **~20 s of wall-clock** (~30% slower) on this host because the per-recheck `CanonPool` build amortises differently than the 128-bit binary-search. Bench in `crates/gpu-search/tests/scheme_a_k19_bench.rs`. |
 | §6.F fp distribution stationarity | **MEASURED PASS** (KL = 1.7×10⁻⁵ nats) |
 | §6.G fp_lo single-channel uniformity | **MEASURED PASS** (max/min = 1.011 at K=17) |
 

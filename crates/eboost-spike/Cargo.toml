@@ -1,0 +1,43 @@
+[package]
+name = "eboost-spike"
+version = "0.1.0"
+edition = "2024"
+# 1-day measurement spike per `docs/research/k_minimal_synthesis_strategies.md` §8.4:
+# does e-boost heuristic extraction produce different/better canonical
+# representatives than egglog's built-in `(extract)` on a K=11 audit
+# e-graph?
+#
+# Two binaries:
+#   - `dump_kernel_egraph` — read kernel-vocabulary s-expr from stdin,
+#     saturate via `expr_dag::egglog_runner::saturate_kernel`, then
+#     dump the resulting e-graph as JSON via `egraph_serialize`'s
+#     serde feature. This is the `EGRAPH_DUMP_PATH` workflow.
+#   - `compare_extraction` — load a JSON e-graph and an extraction
+#     mapping (from e-boost) and report per-e-class agreement /
+#     tree-cost deltas against egglog's built-in extractor.
+
+[dependencies]
+# Bring in `egglog` with `serde` enabled so `egraph_serialize` (its
+# transitive dep) has the serde-feature gated `to_json_file` /
+# `from_json_file` methods available across the workspace.
+egglog = { workspace = true, features = ["serde"] }
+# Direct dep on `egraph-serialize` so we can construct `EGraph` /
+# `NodeId` / `ClassId` values without funnelling them through `egglog`.
+egraph-serialize = "0.3"
+expr-dag = { path = "../dag" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+indexmap = "2"
+
+[[bin]]
+name = "dump_kernel_egraph"
+path = "src/bin/dump_kernel_egraph.rs"
+
+[[bin]]
+name = "compare_extraction"
+path = "src/bin/compare_extraction.rs"
+
+[[bin]]
+name = "to_eboost_format"
+path = "src/bin/to_eboost_format.rs"

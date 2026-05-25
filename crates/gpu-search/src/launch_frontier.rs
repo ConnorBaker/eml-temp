@@ -2665,7 +2665,15 @@ mod scheme_a_impl {
 
     impl FrontierLevelSchemeA {
         pub fn num_forms(&self) -> usize {
-            self.fps.len()
+            if !self.fps.is_empty() {
+                return self.fps.len();
+            }
+            let stride = self.stride as usize;
+            if stride == 0 {
+                0
+            } else {
+                self.arena.len() / stride
+            }
         }
 
         pub fn witness(&self, i: usize) -> &[u8] {
@@ -2685,6 +2693,17 @@ mod scheme_a_impl {
                 h[idx] += 1;
             }
             h
+        }
+
+        /// Release the per-layer fingerprint vector. The global
+        /// `all_fps` registry is the canonical source of truth, so
+        /// once a layer's fps have been merged in, the per-level
+        /// `fps` is redundant for the dedup path. The arena and
+        /// `form_classes` stay so the recheck path's witness lookup
+        /// continues to work. `num_forms()` falls back to
+        /// `arena.len() / stride` after release.
+        fn release_fingerprints(&mut self) {
+            self.fps = Vec::new();
         }
     }
 
@@ -2832,6 +2851,28 @@ mod scheme_a_impl {
         /// Keep form-class labels in the generated levels for diagnostics.
         /// The production Scheme A path does not need them, so default false.
         pub collect_form_classes: bool,
+        /// If true, the driver reclaims per-layer fingerprint vectors as
+        /// soon as the global `all_fps` registry has absorbed them, and
+        /// it drops full child levels after their final consumer layer.
+        /// Mirrors the 128-bit `FrontierWorkspace::drop_after_last_use`
+        /// path; default false preserves the historical "full index kept
+        /// in memory" behavior for audit/debug callers.
+        ///
+        /// **Recheck caveat.** Scheme A's cross-layer collision recheck
+        /// retrieves witnesses through `WitnessLocator → witness_at(...)`;
+        /// once a child level is evicted, lookups against locators
+        /// pointing into it return `None` and the recheck silently
+        /// admits the new candidate (over-count). At K=19 the expected
+        /// cross-layer 64-bit collision count is ~0.03 pairs (birthday
+        /// bound on |R_{<19}| × |R_19|), so the practical over-count is
+        /// near-zero — but use the K=19 set-identity check to confirm
+        /// once per host.
+        pub drop_after_last_use: bool,
+        /// Levels to keep fully materialized even when
+        /// `drop_after_last_use` is enabled. Use this when a benchmark or
+        /// dump harness still needs the final per-level `fps` / arena
+        /// artifacts after the run completes.
+        pub retained_levels: std::collections::BTreeSet<u32>,
     }
 
     impl Default for FrontierWorkspaceSchemeA {
@@ -2840,8 +2881,45 @@ mod scheme_a_impl {
                 outputs: JoinOutputsSchemeA::new(),
                 config: SchemeAConfig::default(),
                 collect_form_classes: false,
+                drop_after_last_use: false,
+                retained_levels: std::collections::BTreeSet::new(),
             }
         }
+    }
+
+    fn scheme_a_trim_level_fingerprints_if_unretained(
+        index: &mut FrontierIndexSchemeA,
+        drop_after_last_use: bool,
+        retained_levels: &std::collections::BTreeSet<u32>,
+        k: u32,
+    ) {
+        if !drop_after_last_use || retained_levels.contains(&k) {
+            return;
+        }
+        if let Some(level) = index.levels.get_mut(&k) {
+            level.release_fingerprints();
+        }
+    }
+
+    fn scheme_a_drop_fully_consumed_levels(
+        index: &mut FrontierIndexSchemeA,
+        drop_after_last_use: bool,
+        retained_levels: &std::collections::BTreeSet<u32>,
+        last_use_layers: &std::collections::HashMap<u32, u32>,
+        completed_k: u32,
+    ) {
+        if !drop_after_last_use {
+            return;
+        }
+        index.levels.retain(|&child_k, _| {
+            if retained_levels.contains(&child_k) {
+                return true;
+            }
+            last_use_layers
+                .get(&child_k)
+                .map(|&last_k| last_k > completed_k)
+                .unwrap_or(true)
+        });
     }
 
     /// Scheme A result structure. Parallel to
@@ -2932,6 +3010,19 @@ mod scheme_a_impl {
 
         let config = workspace.config;
         let collect_form_class = workspace.collect_form_classes;
+        let drop_after_last_use = workspace.drop_after_last_use;
+        let retained_levels = workspace.retained_levels.clone();
+        let last_use_layers = if drop_after_last_use {
+            frontier_last_use_layers(arity, max_k)?
+        } else {
+            std::collections::HashMap::new()
+        };
+        scheme_a_trim_level_fingerprints_if_unretained(
+            &mut index,
+            drop_after_last_use,
+            &retained_levels,
+            1,
+        );
         let outputs = &mut workspace.outputs;
 
         let mut per_level_sizes = vec![(1, seed_leaves.len() as u64)];
@@ -3353,6 +3444,12 @@ mod scheme_a_impl {
                     form_classes: form_classes_sorted,
                 },
             );
+            scheme_a_trim_level_fingerprints_if_unretained(
+                &mut index,
+                drop_after_last_use,
+                &retained_levels,
+                k,
+            );
 
             let form_class_histogram = index
                 .levels
@@ -3389,6 +3486,14 @@ mod scheme_a_impl {
                 layer_overflow,
                 total_kept_collisions,
                 total_rechecks,
+            );
+
+            scheme_a_drop_fully_consumed_levels(
+                &mut index,
+                drop_after_last_use,
+                &retained_levels,
+                &last_use_layers,
+                k,
             );
         }
 

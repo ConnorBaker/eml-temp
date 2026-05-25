@@ -1,0 +1,58 @@
+[package]
+name = "sat-explore"
+version = "0.1.0"
+edition = "2024"
+
+# Scaffolding for the K-minimal synthesis SAT prototype workstream.
+# See `docs/research/k_minimal_synthesis_strategies.md` round 5 §5.1 for
+# the recommendation rationale, and round 6 (when written) for the
+# encoding design. This crate is intentionally tiny at first — its
+# initial purpose is to verify the rustsat + CaDiCaL toolchain
+# compiles + runs on the project's aarch64-linux host, before
+# committing to a non-trivial encoding effort.
+
+[features]
+default = ["sat"]
+# Gate the rustsat + rustsat-cadical (CaDiCaL is built from source via cc-rs
+# and adds ~60–90 s to a clean build). Tests that exercise only the
+# canonicalization machinery (`Canon`, the `narrowing`, `state_compatible_fta`,
+# `smallest_grammar`, `catalan_orbits` modules) build and run without the
+# SAT solver — `cargo test -p sat-explore --no-default-features ...`. See
+# `docs/research/build_speedup.md` Tier 2 #8.
+sat = ["dep:rustsat", "dep:rustsat-cadical"]
+
+[dependencies]
+anyhow = { workspace = true }
+rustsat = { workspace = true, optional = true }
+rustsat-cadical = { workspace = true, optional = true }
+# Shape-parallel canon_size_class build at K=15/K=17 — see
+# `crates/sat-explore/src/k15.rs::build_canon_size_class_parallel`.
+# At K=17 the sequential builder enumerates 1430 × 4^9 ≈ 375 M combos
+# (~6–7 min serial); parallel-by-shape collapses this to ~30–60 s
+# on the i9-13900K target.
+rayon = { workspace = true }
+
+[dev-dependencies]
+# Kernel-rule reduction oracle for narrowing-vs-approximate probes —
+# see `crates/sat-explore/tests/narrowing_k17_mul_approximate.rs` and
+# the matching catalog at
+# `crates/sat-explore/docs/kernel_approximate_inversion.md`.
+expr-dag = { path = "../dag" }
+# Lever 3-rev (FST registry) prototype — round-14 §13.11.13.
+# BurntSushi `fst` for byte-keyed FST/DAWG with suffix sharing.
+fst = "0.4"
+# Round-14 §13.11.14 parallel-research prototypes.
+hashconsing = { workspace = true }
+ph = { workspace = true }
+# graph-canon / petgraph are pinned at the workspace level for Item 20
+# (the Catalan orbit precompute, see `tests/catalan_orbit_precompute.rs`).
+# nauty-Traces-sys 0.3.0's bindgen-generated `optionstruct` is currently
+# empty on this host (the C headers parse to an opaque struct with only
+# `_address`, so all the field initializers in nauty-Traces-sys/src/lib.rs
+# fail to compile). Until that upstream regression is fixed we keep the
+# crates commented out and the test relies on the hand-rolled
+# tree-isomorphism canonicalization, which is the orbit-counting ground
+# truth anyway. Cross-validating with graph-canon (nauty) is an optional
+# nicety pending the upstream fix.
+# graph-canon = { workspace = true }
+# petgraph = { workspace = true }

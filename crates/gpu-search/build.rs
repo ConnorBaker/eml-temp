@@ -304,6 +304,22 @@ fn kernel_const_ident(
     )
 }
 
+/// Return the set of `KernelBasis` variants for which nvcc TUs should be
+/// emitted. Defaults to `[Eml]` only (4 TUs). With `gpu-bases-full` feature,
+/// emits all 14 bases × 5 kernel kinds = 70 TUs.
+///
+/// See `docs/research/build_speedup.md` Tier 2 #5. Default-off because cold
+/// `cargo build -p gpu-search` time is dominated by these nvcc invocations
+/// (~2.5 min × 70 TUs unbounded; bounded by recent commit 8b78a55).
+fn kernel_bases_to_build() -> &'static [KernelBasis] {
+    if std::env::var("CARGO_FEATURE_GPU_BASES_FULL").is_ok() {
+        KernelBasis::ALL
+    } else {
+        const EML_ONLY: &[KernelBasis] = &[KernelBasis::Eml];
+        EML_ONLY
+    }
+}
+
 fn basis_kernel_specializations() -> impl Iterator<
     Item = (
         KernelWorkloadSpec,
@@ -314,7 +330,7 @@ fn basis_kernel_specializations() -> impl Iterator<
         String,
     ),
 > {
-    KernelBasis::ALL.iter().copied().flat_map(|basis| {
+    kernel_bases_to_build().iter().copied().flat_map(|basis| {
         basis
             .search_kernel_target_vars()
             .iter()
@@ -464,7 +480,7 @@ fn frontier_fp64_module_name(basis: KernelBasis) -> Option<String> {
 }
 
 fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
-    KernelBasis::ALL
+    kernel_bases_to_build()
         .iter()
         .copied()
         .filter_map(|basis| {
@@ -485,7 +501,7 @@ fn frontier_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
 }
 
 fn frontier_fp64_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
-    KernelBasis::ALL
+    kernel_bases_to_build()
         .iter()
         .copied()
         .filter_map(|basis| {
@@ -506,7 +522,7 @@ fn frontier_fp64_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
 }
 
 fn rewrite_kernel_build_specs(out_dir: &str) -> Vec<KernelBuildSpec> {
-    KernelBasis::ALL
+    kernel_bases_to_build()
         .iter()
         .copied()
         .flat_map(|basis| {
@@ -608,7 +624,7 @@ fn render_leaf_enum(max_vars: usize) -> String {
 
 fn generated_basis_kind_specs() -> Vec<(String, String, u8, u8)> {
     let mut specs = Vec::new();
-    for &basis in KernelBasis::ALL {
+    for &basis in kernel_bases_to_build() {
         let base = basis.as_str().to_string();
         let mut disc = 0u8;
         for kind in ["Undef", "NegInf", "PosInf"] {
@@ -664,7 +680,7 @@ fn write_generated_basis_kind_tables(out_dir: &str) {
 }
 
 fn write_generated_basis_headers(out_dir: &str) {
-    for &basis in KernelBasis::ALL {
+    for &basis in kernel_bases_to_build() {
         write_generated_include_wrappers(out_dir, basis);
         write_generated_search_basis(out_dir, basis);
         write_generated_syntax_kinds(out_dir, basis);
@@ -2239,7 +2255,7 @@ fn kernel_entrypoint_artifacts(
                 .to_string(),
         });
     }
-    for &basis in KernelBasis::ALL {
+    for &basis in kernel_bases_to_build() {
         if let (Some(stem), Some(entry_name), Some(module_name)) = (
             frontier_kernel_image_stem(basis),
             frontier_entry_name(basis),
@@ -2337,7 +2353,7 @@ fn write_generated_kernel_names(out_dir: &str) {
     for (_, _, _, _, const_ident, entry_name) in basis_kernel_specializations() {
         lines.push(format!("pub const {const_ident}: &str = {entry_name:?};"));
     }
-    for &basis in KernelBasis::ALL {
+    for &basis in kernel_bases_to_build() {
         if let (Some(const_ident), Some(entry_name)) = (
             frontier_kernel_const_ident(basis),
             frontier_entry_name(basis),
@@ -2385,7 +2401,7 @@ using StandardTargets = std::tuple<\n{target_types}>;\n"
 }
 
 fn write_generated_kernel_entrypoint_sources(out_dir: &str) {
-    for &basis in KernelBasis::ALL {
+    for &basis in kernel_bases_to_build() {
         for workload in [KernelWorkloadSpec::Search, KernelWorkloadSpec::Pilot] {
             for &leaf_policy in AOT_LEAF_POLICIES {
                 write_generated_kernel_entrypoint_source(out_dir, basis, workload, leaf_policy);
@@ -2580,7 +2596,7 @@ fn render_frontier_fp64_entrypoint(entry_name: &str, basis_ty: &str, arity: usiz
 }
 
 fn write_generated_egglog_emit_dispatch(out_dir: &str) {
-    let includes = KernelBasis::ALL
+    let includes = kernel_bases_to_build()
         .iter()
         .copied()
         .flat_map(|basis| {
@@ -2593,7 +2609,7 @@ fn write_generated_egglog_emit_dispatch(out_dir: &str) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let routes = KernelBasis::ALL
+    let routes = kernel_bases_to_build()
         .iter()
         .copied()
         .map(|basis| {
@@ -2705,7 +2721,7 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let rewrite_routes = KernelBasis::ALL
+    let rewrite_routes = kernel_bases_to_build()
         .iter()
         .copied()
         .flat_map(|basis| {
@@ -2733,7 +2749,7 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let frontier_routes = KernelBasis::ALL
+    let frontier_routes = kernel_bases_to_build()
         .iter()
         .copied()
         .filter_map(|basis| {
@@ -2748,7 +2764,7 @@ fn write_generated_kernel_modules(out_dir: &str, kernels: &[KernelBuildSpec]) {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let frontier_fp64_routes = KernelBasis::ALL
+    let frontier_fp64_routes = kernel_bases_to_build()
         .iter()
         .copied()
         .filter_map(|basis| {
@@ -2827,7 +2843,7 @@ fn main() {
     write_generated_basis_headers(&out_dir);
     write_generated_egglog_emit_dispatch(&out_dir);
     check_form_class_constants();
-    for &basis in KernelBasis::ALL {
+    for &basis in kernel_bases_to_build() {
         let generated_basis = format!(
             "{out_dir}/generated_search_basis_{}.cuh",
             basis_code_ident(basis)
@@ -2891,6 +2907,7 @@ fn main() {
     write_generated_kernel_modules(&out_dir, &kernel_sources);
     write_generated_kernel_artifacts(&out_dir, scheme_a_enabled);
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_SCHEME_A");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_GPU_BASES_FULL");
     // Integration tests read the PTX paths via rustc-env vars
     // rather than re-deriving OUT_DIR at test time. One var per
     // kernel, matching the runtime KERNEL_{PTX,CUBIN}_* override

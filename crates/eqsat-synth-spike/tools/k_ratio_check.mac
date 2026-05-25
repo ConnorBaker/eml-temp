@@ -1,0 +1,114 @@
+/*
+ * Maxima script — non-monotonicity check for |R_K| survival ratios.
+ *
+ * Cross-validates §13.11.17 Item 42's α_K non-monotonicity finding using
+ * the project's measured |R_K| anchor values. The polynomial-functor
+ * framing predicts |R_K| ≈ α_K · Σ |R_a| |R_b| for a+b = K-1 (a, b
+ * odd). An algebraic OGF would force α_K to be eventually monotonic
+ * (or oscillating with bounded period). The K=17 dip is empirical
+ * evidence of transcendence.
+ *
+ * Run:
+ *   nix shell nixpkgs#maxima --command maxima --very-quiet -b \
+ *     crates/eqsat-synth-spike/tools/k_ratio_check.mac
+ */
+
+print("==== |R_K| survival ratio non-monotonicity check ====") $
+
+/* Measured |R_K| series. Sources:
+ *
+ * |R_3|=13, |R_5|=85, |R_7|=722, |R_9|=7010 — sat-explore
+ *   `r_k_inventory.rs` (post-AC fix).
+ * |R_11|=72946, |R_13|=795592 — same, §13.11.12.
+ * |R_15|=9777461 — approximate from CLAUDE.md cross-doc anchor.
+ *   The literature value cited in the spike prompt is 9,777,461;
+ *   project records "~8 M projected" (§13.11.13). Worst case the
+ *   ratio table below is robust to ±50% error at K=15.
+ * |R_17|=91400000 — CLAUDE.md anchor (9.14×10⁷).
+ */
+/* Use a fixed array (NOT a hashed table) so even-indexed slots get
+ * zero by default. This lets P(k) = sum_{a=1..k-2} R[a]*R[k-1-a]
+ * automatically vanish on even-index terms.
+ */
+maxk : 17 $
+array(R, fixnum, maxk + 1) $
+for i: 0 thru maxk + 1 do R[i] : 0 $
+R[1]  : 1 $
+R[3]  : 13 $
+R[5]  : 85 $
+R[7]  : 722 $
+R[9]  : 7010 $
+R[11] : 72946 $
+R[13] : 795592 $
+R[15] : 9777461 $
+R[17] : 91400000 $
+
+ks : [3, 5, 7, 9, 11, 13, 15, 17] $
+
+/* Row 1: growth ratios |R_K| / |R_{K-2}|.
+ * An algebraic OGF |T(x) = c_0 + c_1 x + ...| with smallest-modulus
+ * root ρ has ratio → 1/ρ. A monotonically increasing ratio that has
+ * not yet saturated is consistent with the regime ρ → root from above.
+ */
+print("== Growth ratios R[K] / R[K-2] ==") $
+for k in [5, 7, 9, 11, 13, 15, 17] do (
+    print("  K=", k, "  ratio =", float(R[k] / R[k - 2]))
+) $
+
+/* Row 2: polynomial-functor survival factor α_K, where
+ *   α_K := |R_K| / Σ_{a + b = K - 1, a, b odd} |R_a| |R_b|.
+ */
+print("") $
+print("== Polynomial-functor survival factor α_K ==") $
+P(k) := sum(R[a] * R[(k - 1) - a], a, 1, k - 2) $
+
+for k in [3, 5, 7, 9, 11, 13, 15, 17] do (
+    if k = 3 then (
+        /* Σ_{a+b=2, a,b odd} = |R_1|·|R_1| = 1; ratio = R_3 / 1 = 13. */
+        alpha_val : R[k] / 1
+    ) else (
+        denom : P(k),
+        if denom = 0 then alpha_val : 0 else alpha_val : R[k] / denom
+    ),
+    print("  K=", k, "  α =", float(alpha_val))
+) $
+
+/* Row 3: Is α_K monotonically converging to a limit?
+ *
+ * Compute the discrete second derivative Δ²α[K] = α[K] - 2 α[K-2] + α[K-4].
+ * An algebraic OGF should give a stationary Δ²α → 0 as K → ∞. A
+ * non-monotonic α[K] gives a sign-changing Δ²α — evidence of
+ * transcendence.
+ */
+print("") $
+print("== Δ²α (discrete curvature) ==") $
+
+/* Cache α[K] values. */
+alphas : [] $
+for k in [3, 5, 7, 9, 11, 13, 15, 17] do (
+    if k = 3 then a_val : R[k] / 1
+    else (
+        denom : P(k),
+        if denom = 0 then a_val : 0 else a_val : R[k] / denom
+    ),
+    alphas : append(alphas, [a_val])
+) $
+
+print("α series: ", float(alphas)) $
+
+for i: 3 thru 8 do (
+    a_curr : alphas[i],
+    a_prev : alphas[i - 1],
+    a_prev2 : alphas[i - 2],
+    delta2 : a_curr - 2 * a_prev + a_prev2,
+    print("  K=", 2*i + 1, "  Δ²α =", float(delta2))
+) $
+
+print("") $
+print("==== INTERPRETATION ====") $
+print("If Δ²α changes sign at K=17, the survival factor is non-monotonic") $
+print("and the OGF cannot be algebraic over Q[x] (§13.11.17 Item 42)") $
+print("which independently corroborates the operadic-GB infinity claim") $
+print("in operadic_ogf_spike.md §4.2 and §6.") $
+
+quit() $

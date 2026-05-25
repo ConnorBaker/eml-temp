@@ -1,0 +1,126 @@
+// Operadic-GB shadow probe of the EML kernel-faithful rule set.
+//
+// Singular's `freegb` (letterplace) computes Gröbner bases in the FREE
+// ASSOCIATIVE algebra k<X_1, ..., X_n>. This is the "associative
+// shadow" of the operadic GB. Treat each constructor symbol
+// (Add, Mul, Sub, Ln, Exp, Recip) and each constant leaf
+// (Zero, One, NegInf, Var0, Var1, Undef) as a non-commuting variable.
+//
+// A linear depth-2 tree rewrite `f(g(x), h) → r` becomes the binomial
+// `f·g·X − r` in the free algebra (here we read trees in pre-order, so
+// arguments line up to the right of the operator). For arity-2 trees,
+// the encoding inflates the word length but does not change finiteness:
+// if the shadow GB is infinite then the operadic GB is also infinite
+// (the shadow is a forgetful image).
+//
+// We deliberately INCLUDE non-linear rules with a fresh "diagonal"
+// generator `D` standing for an unsupported diagonal map. The basis
+// computation will surface the obstructions as a divergent chain.
+//
+// This probe is INDICATIVE, not definitive: letterplace is NOT operadic
+// GB. The Khoroshkin-Piontkovski theorem requires shuffle-operadic GB
+// over labelled trees, which Singular does not implement. We use this
+// probe as a sanity check that the structural argument in §2 of
+// `docs/operadic_ogf_spike.md` is consistent with what an
+// off-the-shelf noncommutative GB tool sees.
+//
+// Run from repository root:
+//   nix shell nixpkgs#singular --command Singular -q < \
+//     crates/eqsat-synth-spike/tools/operadic_probe.sing
+
+LIB "freegb.lib";
+
+// Variables (constructors + leaves) as non-commuting letters.
+// Order matters for the term order in `twostd`; we use the default
+// (degree-lex on letterplace lifting), which is good enough for
+// finiteness diagnostics.
+ring r = 0,(Add,Mul,Sub,Ln,Exp,Recip,Zero,One,NegInf,Var0,Var1,Undef,D), dp;
+
+// Lift to a free algebra of depth 6 (enough for depth-3 trees: trees of
+// height 3 lift to words of length up to 7 in the letterplace
+// embedding). Larger depths blow up the computation; depth 6 is the
+// sweet spot for finiteness check on depth-2 rules.
+def R = freeAlgebra(r, 6);
+setring R;
+
+// ---- Linear depth-1/2 rules (encoded as binomial relations) ----
+//
+// Reading: pre-order traversal. `Sub * X * Zero - X` corresponds to
+// `Sub(X, Zero) → X` after the obvious slot binding.
+//
+// We use the diagonal generator D for non-linear rules: `Sub * D - Zero`
+// stands for `Sub(?x, ?x) → 0` where `D` is the unsupported diagonal.
+// The basis computation will then include `D` in normal forms,
+// signalling that the non-linear rule does not have a free-algebra
+// encoding.
+
+ideal I =
+  // SubXZero: Sub(?x, 0) → ?x
+  //   In letterplace: Sub * X * Zero ≡ X. We can't bind ?x exactly in
+  //   the free algebra (no variable-binding!), so we encode this as
+  //   ground "Sub Zero" reducing to ... actually, the issue is that
+  //   without slot variables we must enumerate over instantiations of
+  //   ?x. We pick a single witness `Var0` to get a concrete relation:
+  Sub*Var0*Zero - Var0,
+  // SubSelf (non-linear): introduce diagonal D
+  Sub*D - Zero,
+  // SubZeroSubZeroX: Sub(0, Sub(0, ?x)) → ?x
+  Sub*Zero*Sub*Zero*Var0 - Var0,
+  // SubZeroLn: Sub(0, Ln(?x)) → Ln(Recip(?x))
+  Sub*Zero*Ln*Var0 - Ln*Recip*Var0,
+  // SubLnLn: Sub(Ln(?a), Ln(?b)) → Ln(Mul(?a, Recip(?b)))
+  Sub*Ln*Var0*Ln*Var1 - Ln*Mul*Var0*Recip*Var1,
+  // LnExp / ExpLn
+  Ln*Exp*Var0 - Var0,
+  Exp*Ln*Var0 - Var0,
+  // LnOne / ExpZero / ExpNegInf / LnNegInf / LnZero
+  Ln*One - Zero,
+  Exp*Zero - One,
+  Exp*NegInf - Zero,
+  Ln*NegInf - Undef,
+  Ln*Zero - NegInf,
+  // RecipRecip
+  Recip*Recip*Var0 - Var0,
+  // MulIdentity / MulAbsorber
+  Mul*One*Var0 - Var0,
+  Mul*Zero*Var0 - Zero,
+  // AddIdentity
+  Add*Zero*Var0 - Var0,
+  // AC commutativity (Add): one-shot relation Add*Var0*Var1 - Add*Var1*Var0
+  Add*Var0*Var1 - Add*Var1*Var0,
+  // AC commutativity (Mul)
+  Mul*Var0*Var1 - Mul*Var1*Var0;
+
+print("Loaded ideal with this many generators:");
+ncols(I);
+
+// Compute the two-sided Gröbner basis up to the free algebra depth.
+// If the GB terminates at finitely many polynomials, the shadow is
+// finite. If it diverges (returns a huge number of polynomials), the
+// shadow is infinite.
+//
+// Wallclock budget: ~30 seconds. If the computation does not terminate
+// within that budget, treat as evidence of infinite GB.
+
+option(prot);
+ideal G = twostd(I);
+
+print("Resulting basis size:");
+ncols(G);
+
+print("Basis polynomials:");
+G;
+
+print("---- Reduction smoke test ----");
+// Reduce a witness: Sub(Var0, Sub(Var0, Zero))
+//
+// Operadically this is SubSelf-like with the inner Sub matching trivially
+// under SubXZero. In the free shadow we expect this to NOT reduce to
+// Zero (because we cannot do nested binding without slot variables),
+// which itself documents the shadow's lack of expressivity.
+poly w = Sub*Var0*Sub*Var0*Zero;
+poly nf = reduce(w, G);
+print("nf =");
+nf;
+
+exit;

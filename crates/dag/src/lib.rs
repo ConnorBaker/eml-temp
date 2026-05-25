@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 
 pub mod cost;
+#[cfg(feature = "egglog")]
 pub mod egglog_runner;
 pub mod kernel_syntax;
 pub mod sexp;

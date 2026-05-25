@@ -3,8 +3,18 @@ name = "expr-dag"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+# Default-on for backward compatibility: everyone who depends on
+# `expr-dag` today expects `egglog_runner` to be available. Disable
+# via `default-features = false` when the consumer only uses the pure
+# canonicalization / DAG primitives — drops the egglog crate from the
+# build (saves ~1 min in cold builds). See `docs/research/build_speedup.md`
+# Tier 3 §10.
+default = ["egglog"]
+egglog = ["dep:egglog"]
+
 [dependencies]
-egglog = { workspace = true }
+egglog = { workspace = true, optional = true }
 rustc-hash = "2"
 
 [build-dependencies]

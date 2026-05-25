@@ -1,0 +1,22 @@
+[package]
+name = "pumpkin-spike"
+version = "0.1.0"
+edition = "2024"
+# CP-SAT spike per `docs/research/k_minimal_synthesis_strategies.md` §8.9.
+# Pumpkin is a pure-Rust LCG CP solver (ConSol-Lab TU Delft, CP 2025).
+# This crate ports the K=5 EML synthesis encoding from
+# `crates/sat-explore/src/k5.rs` to Pumpkin's CP primitives (Element,
+# integer variables) so we can compare wall-clock vs CaDiCaL on the
+# same problem.
+
+[dependencies]
+anyhow = { workspace = true }
+pumpkin-solver = "0.3"
+# Round-13 item 3: add sat-explore dep behind a feature for K=11 re-bench
+# (round-12 §12.3 PROMOTE). Default-off because rustsat-cadical's
+# bindgen+libclang build chain requires LIBCLANG_PATH (provided by
+# `nix develop .#cuda`, missing from the default shell).
+sat-explore = { path = "../sat-explore", optional = true }
+
+[features]
+k11-rebench = ["sat-explore"]

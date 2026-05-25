@@ -540,6 +540,14 @@ NegInf as terminal gives K=5 for neg/inv. Expanded to pure {1,eml}: K=15.
 
 ## Research briefs (`docs/research/`)
 
+**For fresh agents**: read `docs/research/ONBOARDING.md` first. It has
+the reading order, the LANDED-vs-DROPPED ledger across ~20
+algorithmic-class-change investigations, decision trees for common
+questions ("got an idea? grep `not_pursued.md` first"), and
+reproducers for every measurement that landed in-repo. The §13.11
+research arc is large (~10 rounds, ~20 candidate approaches,
+fragmented across ~10 docs); ONBOARDING.md is the single entry point.
+
 Four long-form briefs cover how to push the frontier-DP driver past
 K=17 where the canonical-form registry, witness arena, and kernel
 output collectively exceed the target host's 94 GB RAM:

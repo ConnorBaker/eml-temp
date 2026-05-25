@@ -182,6 +182,11 @@ fn kernel_matches_cpu_fingerprint_at_k3() {
     );
 }
 
+// TT pilot kernels are only built when `gpu-bases-full` is on
+// (default builds emit just EML — see `docs/research/build_speedup.md`
+// Tier 2 #5). Without the feature, `gpu_pilot_raw(KernelBasis::Tt, ...)`
+// returns an "unsupported base" error from the kernel manifest lookup.
+#[cfg(feature = "gpu-bases-full")]
 #[test]
 fn tt_pilot_hashes_ternary_basis_at_k4() {
     use gpu_search::fingerprint::*;
@@ -228,6 +233,7 @@ fn tt_pilot_hashes_ternary_basis_at_k4() {
     );
 }
 
+#[cfg(feature = "gpu-bases-full")]
 #[test]
 fn tt_frontier_builds_ternary_k4_layer() {
     match probe_gpu() {

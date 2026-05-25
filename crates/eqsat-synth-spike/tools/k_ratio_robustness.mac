@@ -1,0 +1,36 @@
+/* Robustness check: does the K=17 Δ²α sign change survive different
+ * choices of |R_15|? The project docs project |R_15| ≈ 8M from the
+ * 11.1× growth ratio (§13.11.13), but the spike prompt cited 9,777,461.
+ * We sweep |R_15| ∈ [6M, 12M] and report Δ²α[17] for each.
+ *
+ * Acceptance: if Δ²α[17] < 0 across the entire band, the
+ * non-monotonicity is robust to |R_15| uncertainty.
+ */
+
+maxk : 17 $
+array(R, fixnum, maxk + 1) $
+for i: 0 thru maxk + 1 do R[i] : 0 $
+R[1]  : 1 $
+R[3]  : 13 $
+R[5]  : 85 $
+R[7]  : 722 $
+R[9]  : 7010 $
+R[11] : 72946 $
+R[13] : 795592 $
+R[17] : 91400000 $
+
+P(k) := sum(R[a] * R[(k - 1) - a], a, 1, k - 2) $
+
+print("==== Δ²α[17] sweep over |R_15| ====") $
+
+for r15 : 6000000 step 500000 thru 12000000 do (
+    R[15] : r15,
+    a17 : R[17] / P(17),
+    a15 : R[15] / P(15),
+    a13 : R[13] / P(13),
+    delta2 : a17 - 2 * a15 + a13,
+    print("  |R_15| =", r15, "  α_17 =", float(a17), "  α_15 =", float(a15),
+          "  Δ²α =", float(delta2))
+) $
+
+quit() $

@@ -25,6 +25,11 @@ fn tt_search_basis_supported_targets_match_manifest() {
     assert!(!gpu_search_rewrite_supports_target("sqrt"));
 }
 
+// The TT-backend driver `#include`s headers from `backend/gpu/tt/`
+// and `theory/tt/`, which are only generated when `gpu-bases-full`
+// is on (default builds emit just EML — see
+// `docs/research/build_speedup.md` Tier 2 #5).
+#[cfg(feature = "gpu-bases-full")]
 #[test]
 fn tt_search_basis_runtime_identities_hold() {
     const CHECK_COUNT: usize = 37;

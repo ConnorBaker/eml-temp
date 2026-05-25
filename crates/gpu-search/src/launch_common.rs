@@ -232,8 +232,22 @@ mod tests {
     fn generated_kernel_manifest_covers_expected_aot_shapes() {
         use expr_dag::LeafPolicy;
         use expr_dag::kernel_syntax::KernelBasis;
+        use std::collections::BTreeSet;
 
+        // The manifest only carries entries for bases whose kernel TUs were
+        // compiled this build. Without `gpu-bases-full` that's just `eml`
+        // (see `docs/research/build_speedup.md` Tier 2 #5); with the
+        // feature it covers every entry in `KernelBasis::ALL`. Iterate the
+        // active set rather than `KernelBasis::ALL` so the default fast
+        // build does not fail this drift check.
+        let active: BTreeSet<&str> = KERNEL_SPECIALIZATIONS
+            .iter()
+            .map(|spec| spec.base_name)
+            .collect();
         for &basis in KernelBasis::ALL {
+            if !active.contains(basis.as_str()) {
+                continue;
+            }
             for policy in [LeafPolicy::Minimal, LeafPolicy::FullExtendedReal] {
                 assert_eq!(
                     supported_kernel_target_vars(KernelWorkload::Search, basis.as_str(), policy)

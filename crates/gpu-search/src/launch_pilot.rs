@@ -375,6 +375,12 @@ pub fn gpu_pilot_raw(
 mod tests {
     use super::*;
 
+    // TT pilot kernels and the `crate::kernels::TT_PILOT_*` name constants
+    // are only emitted when `gpu-bases-full` is on. Default builds compile
+    // EML only (see `docs/research/build_speedup.md` Tier 2 #5), so the
+    // matching manifest entries and string constants are absent — gate
+    // every TT-touching assertion on the feature.
+    #[cfg(feature = "gpu-bases-full")]
     #[test]
     fn pilot_plan_uses_arity_aware_tt_shape_counts() {
         let shapes = bytecode::fuss_catalan_table(3, 4);
@@ -386,6 +392,8 @@ mod tests {
         assert_eq!(plan.total_trees, 3 * 4u64.pow(5));
     }
 
+    // K-validity checks short-circuit before the manifest lookup, so
+    // they remain wired even when TT isn't in the active kernel set.
     #[test]
     fn pilot_plan_rejects_invalid_tt_k_values() {
         let shapes = bytecode::fuss_catalan_table(3, 4);
@@ -394,6 +402,7 @@ mod tests {
         assert!(plan_pilot_launch(5, &expr_dag::Tt, 2, &shapes, LeafPolicy::Minimal).is_err());
     }
 
+    #[cfg(feature = "gpu-bases-full")]
     #[test]
     fn pilot_plan_supports_tt_three_variable_leaf_alphabet() {
         let shapes = bytecode::fuss_catalan_table(3, 1);
@@ -403,6 +412,7 @@ mod tests {
         assert_eq!(plan.kernel_name, crate::kernels::TT_PILOT_MINIMAL_VARS3);
     }
 
+    #[cfg(feature = "gpu-bases-full")]
     #[test]
     fn pilot_plan_supports_full_extended_real_leaf_policy() {
         let shapes = bytecode::fuss_catalan_table(3, 1);

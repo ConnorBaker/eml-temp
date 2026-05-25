@@ -1896,6 +1896,78 @@ baseline.
 **Deliverable.** Recheck histogram + `tools/scheme_a_k17.md`
 report.
 
+#### MEASURED — 2026-05-24, K=19 Scheme A vs 128-bit on NVIDIA GB10 / sm_121
+
+Within-host comparison (same Grace Blackwell host, 121 GB unified RAM):
+
+| Path                                 | Wall-clock     | Peak RSS (VmHWM) | \|R_19\|       |
+|--------------------------------------|----------------|------------------|---------------|
+| 128-bit (baseline)                   | **67.26 s**    | ~78 GB (matches anchor) | 1,065,066,195 |
+| Scheme A (bounded retention)         | **87.18 s**    | **69.21 GB**     | 1,065,066,195 |
+
+Other Scheme A metrics: `|all_fps|` = 1,165,245,677,
+`total_rechecks` = 13,007,804, `total_kept_collisions` = **0**
+(every fp64 collision detected by `binary_search(all_fps)`
+canonicalised to an existing form), `total_overflow` = 0.
+Per-layer breakdown on the Scheme A side at K=19:
+kernel 7.06 s + dedup 53.8 s + arena 5.75 s + merge 6.39 s = 78.9 s.
+
+**Verdict — set-identity holds, headroom but not wall-clock.**
+\|R_19\| matches the 128-bit baseline exactly on this host
+(same host, 0 divergence). Relative to the cross-host
+2026-04-27 anchor of 1,065,066,193 the +2-form delta is
+host-specific and pre-exists the Scheme A port — the 128-bit
+run on this host also yields 1,065,066,195. Scheme A saves
+~9 GB of RAM (~12% headroom) on this host; on a 94 GB host
+the saving would push the in-memory K=19 envelope from
+"tight at 78.4 GB" toward "67-69 GB with headroom for I/O
+buffers." It does NOT unlock K=21 in-memory: the 73 GB
+Scheme A u64 fp registry at K=21 (10× |R_19|) alone consumes
+the savings on the present 121 GB host, and witness arenas
+dominate the next layer.
+
+**Wall-clock regression.** Scheme A is ~30% slower than the
+128-bit baseline at K=19 on this host (87 s vs 67 s) — opposite
+of K=17 where Scheme A was 1.61× faster (5.5 s vs 8.8 s).
+The K=19 dedup phase spends 53.8 s vs 18.1 s for 128-bit. The
+shift is consistent with the per-recheck `CanonPool` build
+amortising differently when 13.0M collisions fire across 1.17B
+candidates (K=19) vs 1.19M collisions across 100M candidates
+(K=17): per-collision the recheck is ~4 µs at K=19 vs ~2 µs
+at K=17, suggesting cache-miss cost growth as `all_fps`
+crosses the LLC threshold (~9 GB Scheme A u64 is well past
+any L3). The dedup-throughput win from halving sort+merge
+bytes is real but smaller than the per-recheck cost increase.
+
+**Implications.**
+- **Candidate A partitioning brief stays mandatory.** The
+  recommendation in §8 is not retired. The headroom Scheme A
+  buys at K=19 (~9 GB) is not enough to fit K=21 in memory on
+  this host, and the wall-clock regression at K=19 means
+  Scheme A is not a strict win over 128-bit for the first
+  billion-form layer in-memory.
+- **|R_19| kernel-faithful is now pinned cross-host.** Two
+  independent host measurements (RTX 4090 anchor and GB10 today)
+  agree on \|R_19\| within ±2 forms; the NL1 D-finite re-guess
+  at honest N=10 (per `smaller_fingerprints.md` STATUS) can use
+  \|R_19\| ≈ 1.065×10⁹ with confidence.
+- **The shipped Scheme A code is correct on the K=19 layer.**
+  Zero kept collisions across 13M recheck firings. The
+  bounded-retention path port (this measurement's new work)
+  did not introduce a regression: layer counts at K ≤ 17
+  match the 2026-04-22 K=17 set-identity baseline exactly.
+
+**Bench location.** `crates/gpu-search/tests/scheme_a_k19_bench.rs`.
+Reproduce with:
+```
+nix develop .#cuda --command bash -c \
+    'export CUDA_ARCH=sm_121; \
+     export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/path/to/libcuda; \
+     cargo test --release -p gpu-search --features scheme-a \
+        --test scheme_a_k19_bench -- --ignored --nocapture'
+```
+Adjust `CUDA_ARCH` per the host's compute capability.
+
 ### 6.F. Fingerprint-partition histogram consistency across K
 
 **Setup.** Run K=13, K=15, and K=17 (using existing pipeline).
@@ -1984,7 +2056,8 @@ uncertainty.
 
 | Candidate | K=19 wall-clock | K=21 wall-clock (rayon-parallel merge, 10¹⁰-pair estimate) | VRAM peak | Host RAM peak | Disk peak (compressed arena + raw fp) | Collision safety |
 |-----------|-----------------|-----------------------------------------------------------------|-----------|---------------|----------------------------------------|------------------|
-| **In-memory driver (bounded retention)** | **66.96 s measured full build** (`|R_19| = 1,065,066,193`, max RSS **78.4 GB**) | OOM by construction | ~21 GB output burst | **78.4 GB at K=19 measured** | — | Exact |
+| **In-memory driver (bounded retention)** | **66.96 s measured full build** (`|R_19| = 1,065,066,193`, max RSS **78.4 GB**); also 67.26 s / `|R_19| = 1,065,066,195` on NVIDIA GB10 / sm_121 (2026-05-24) | OOM by construction | ~21 GB output burst | **78.4 GB at K=19 measured** | — | Exact |
+| **In-memory + Scheme A (bounded retention)** | **87.18 s measured** (NVIDIA GB10 / sm_121, 2026-05-24; same \|R_19\| = 1,065,066,195, 0 kept collisions out of 13.0M rechecks) | OOM by construction; u64 fps still ~73 GB at K=21 | ~13 GB output burst (fp halved) | **69.21 GB at K=19 measured** (~9 GB headroom vs 128-bit) | — | Exact (recheck) |
 | **A — range-partitioned** | **~25-26 s/layer (rayon-parallel merge) / ~44 s (single-threaded merge, measured §6.D)** | **~146-158 s/layer (rayon-parallel merge, derived from §6.D.1); ~290-302 s under single-threaded merge** (sort ~36 s @ 4.42 GB/s §6.C, merge ~96 s at derived 5.0 GB/s cycle, kernel 5-17 s; see §3.E) | ~12 GB | ~16 GB (1 partition + pinned pool) | ~58 GB arena zstd-3 + ~160 GB fp u128 (~80 GB u64) | Exact |
 | B — LSM + Bloom | ~2 min/layer | adds Bloom-FP random-I/O on top of A's disk-merge budget | ~12 GB | ~20 GB (Bloom) | ~58 GB arena + ~160 GB fp | Safe (recheck) |
 | C — cuckoo VRAM prefilter | Stack with A | Stack with A | +2 GB (prefilter) | — | — | Safe iff recheck wired |

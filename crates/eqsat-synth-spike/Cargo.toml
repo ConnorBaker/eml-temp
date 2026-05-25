@@ -1,0 +1,30 @@
+[package]
+name = "eqsat-synth-spike"
+version = "0.1.0"
+edition = "2024"
+# Reverse equality saturation calibration spike per
+# `docs/research/k_minimal_synthesis_strategies.md` §8.8.
+#
+# We seed an egglog e-graph with a TARGET expressed in the kernel
+# vocabulary, then run a mix of forward (faithful) and reverse rules
+# trying to grow upward into something that includes an `EML`
+# constructor application. Extraction with `EML :cost 1` and all
+# kernel constructors `:cost 0 :unextractable` then picks the EML
+# tree with the fewest applications, if any was reached.
+#
+# This is a CALIBRATION experiment, not production code. The goal is
+# the curve K*(B) = "what's the smallest K reachable at e-graph node
+# budget B?" Negative results (technique fails to find K=3) are
+# explicitly an acceptable outcome.
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "eqsat-synth-calibrate"
+path = "src/bin/calibrate.rs"
+
+[dependencies]
+egglog = { workspace = true }
+
+[dev-dependencies]

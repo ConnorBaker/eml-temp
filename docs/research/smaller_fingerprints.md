@@ -100,6 +100,19 @@ File references throughout:
   ~9.3 GB under u64 + locator. The open question is no longer
   bare K=19 feasibility for 128-bit; it is whether Scheme A buys
   enough extra headroom or wall-clock to matter before Candidate A.
+- **K=19 Scheme A vs 128-bit on the same host MEASURED 2026-05-24**
+  (NVIDIA GB10 / sm_121, 121 GB unified RAM; see
+  `streaming_frontier.md` §6.E MEASURED block): 128-bit
+  **67.26 s**; Scheme A bounded retention **87.18 s / 69.21 GB
+  max RSS**. Set-identity holds (\|R_19\| = 1,065,066,195 on this
+  host for both paths, 0 kept collisions out of 13.0M rechecks).
+  Scheme A wins ~9 GB host RAM (~12% headroom) but loses ~30%
+  wall-clock — the dedup phase's per-recheck `CanonPool` cost
+  grows from ~2 µs/coll at K=17 to ~4 µs/coll at K=19 as the 9 GB
+  `all_fps` u64 registry blows past LLC. **Scheme A is not a
+  strict wall-clock win at K=19 in-memory; the headroom is real
+  but not enough to unlock K=21 alone.** Candidate A partitioning
+  brief stays mandatory for K=21 feasibility.
 - Node layout: `Node { uint8_t _disc, _c1, _c2, _pad }` (4 B per pool
   slot), `POOL_SIZE = 128` → ~512 B raw pool per form.
 

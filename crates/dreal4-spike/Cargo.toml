@@ -1,0 +1,20 @@
+[package]
+name = "dreal4-spike"
+version = "0.1.0"
+edition = "2024"
+# dReal4 SMT spike per `docs/research/k_minimal_synthesis_strategies.md` §8.2.
+# ABORTED 2026-05-22. See `src/lib.rs` module docs for full findings:
+#
+#   * Round-8 §8.2 claimed `dreal4-sys` exists on crates.io. It does not
+#     (crates.io API: "crate `dreal4-sys` does not exist"). GitHub
+#     `dreal language:Rust` returns 0 results.
+#   * dReal4's last release (4.21.06.2, June 2021) ships only an amd64
+#     .deb; host is aarch64.
+#   * Building from source needs IBEX, which is not in nixpkgs at all on
+#     aarch64-linux. Bazel 3.4.1 (dReal's pinned build tool) also isn't.
+#
+# Kept as an empty crate so the workspace member resolves and so future
+# work has a place to land if dReal4's aarch64 story improves upstream.
+
+[lib]
+path = "src/lib.rs"

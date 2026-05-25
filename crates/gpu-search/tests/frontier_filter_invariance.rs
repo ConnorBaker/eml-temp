@@ -110,6 +110,7 @@ fn filter_identity_at(max_k: u32) {
     );
 }
 
+#[cfg(feature = "gpu-bases-full")]
 fn tt_filter_identity_at(max_k: u32) {
     let basis = KernelBasis::Tt;
     let seeds = default_frontier_seeds_for_basis(basis, 2);
@@ -156,6 +157,11 @@ fn filter_identity_k7() {
     filter_identity_at(7);
 }
 
+// TT frontier kernels are only built when `gpu-bases-full` is on
+// (default builds emit just EML — see `docs/research/build_speedup.md`
+// Tier 2 #5). The lookup `frontier_module_for_base("tt")` returns
+// `None` without it, so these tests would panic in the `expect` call.
+#[cfg(feature = "gpu-bases-full")]
 #[test]
 fn tt_filter_identity_k4() {
     if !cuda_available() {
@@ -165,6 +171,7 @@ fn tt_filter_identity_k4() {
     tt_filter_identity_at(4);
 }
 
+#[cfg(feature = "gpu-bases-full")]
 #[test]
 fn tt_filter_identity_k7() {
     if !cuda_available() {

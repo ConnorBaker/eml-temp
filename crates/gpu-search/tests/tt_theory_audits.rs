@@ -11,6 +11,12 @@
 //! catches it without requiring the full TT search kernel TU.
 //!
 //! Gated on `nvcc` availability; returns cleanly on CUDA-less hosts.
+//! Also gated on `gpu-bases-full`: the driver `#include`s
+//! `theory/tt/audits.cuh`, which is only written to OUT_DIR when TT is
+//! in the active kernel-base set (see `docs/research/build_speedup.md`
+//! Tier 2 #5).
+
+#![cfg(feature = "gpu-bases-full")]
 
 use std::path::PathBuf;
 use std::process::Command;

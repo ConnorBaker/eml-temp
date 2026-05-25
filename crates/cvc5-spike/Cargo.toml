@@ -1,0 +1,32 @@
+[package]
+name = "cvc5-spike"
+version = "0.1.0"
+edition = "2024"
+# One-day spike per `docs/research/k_minimal_synthesis_strategies.md` §6.5:
+# can cvc5 reproduce K=7 ln synthesis? The crate builds cvc5 1.3.1 statically
+# via the `cvc5` + `cvc5-sys` crates' `static` feature; the only system
+# prerequisite (CMake >= 3.16, libclang, C++ toolchain) is already provided
+# by the project's `.#cuda` devShell.
+
+[dependencies]
+cvc5 = { version = "0.4.0", features = ["static"] }
+
+# NOTE: we deliberately do NOT depend on `sat-explore` (which would be the
+# natural source for the polynomial-hash constants used by the K=11 spike).
+# `sat-explore` transitively pulls in `rustsat-cadical`, which statically
+# links a copy of CaDiCaL. cvc5-sys *also* statically links CaDiCaL as one
+# of its internal SAT back-ends. Linking both at once produces ~hundreds of
+# duplicate-symbol errors from `mold` (CaDiCaL::Solver::*). The K=11 spike
+# therefore inlines the four `poly_hash_*` constants and the recurrence
+# directly — they are tiny and ahead-of-time.
+
+[lib]
+path = "src/lib.rs"
+
+[[test]]
+name = "k7_ln_spike"
+path = "tests/k7_ln_spike.rs"
+
+[[test]]
+name = "k11_sub_spike"
+path = "tests/k11_sub_spike.rs"
