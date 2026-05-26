@@ -12,8 +12,9 @@
 ## TL;DR
 
 The next class-change above per-operator narrowing
-(`narrowing.rs`, 7,541×/12,262×/459× on kernel-faithful K-feasible
-targets) is **state-compatible tree-automaton completion** in the
+(`narrowing.rs`, current audited release replay 7,298×/12,533×/456× on
+`sat-explore` representable-subset K-feasible targets) is
+**state-compatible tree-automaton completion** in the
 sense of Felgenhauer & Thiemann 2017.
 
 **Verdict: TRACK.** The procedure is tractable (~10 states / ~10µs

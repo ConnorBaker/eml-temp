@@ -22,12 +22,14 @@ The hot facts the design rests on:
   §0 / §3.E).
 - Per-kernel-launch output is **18 B/thread** (8 B fp_lo + 8 B fp_hi
   + 1 B valid + 1 B form_class — see the `launch_frontier.rs` module
-  doc and the `JoinOutputs` struct). At K=19 with the measured
-  largest-decomposition pair count of ~1.17×10⁹ (layer-total is
-  UNMEASURED), one launch emits ~21.1 GB.
-- **Empirical kernel throughput at K=19 is 0.547 ns/pair** (640 ms /
-  1.17×10⁹ pairs; equivalently ~547 ps/pair). All projections in
-  §7 use this rate. UNMEASURED beyond K=19.
+  doc and the `JoinOutputs` struct). At K=19 the measured layer-total
+  pair count is 1,168,995,736, while the largest single decomp is
+  365,562,016 pairs; one largest launch emits ~6.6 GB and the whole
+  layer emits ~21.0 GB if raw outputs are materialized.
+- **K=19 per-pair kernel throughput needs refresh.** Earlier drafts used
+  0.547 ns/pair from a mislabelled 1.17×10⁹ "largest-decomp" number.
+  Keep K=21+ kernel times as sensitivity projections until a per-decomp
+  timing log pins the rate.
 - Dedup is currently a two-phase rayon parallel scan: (phase 1)
   filter per-pair outputs against `all_fps` via binary search,
   (phase 2) sort-unique the candidate stream across all
@@ -485,7 +487,7 @@ that a re-launch with 2× capacity is an exceptional path):
 | K=21, layer-aggregate registry (|R_21| ≈ 10¹⁰ forms) | 10¹⁰ | 3.9×10⁷ | 10.15 | 8.8×10⁻⁴ | 1.0009× |
 | K=21, one tile (5×10⁸ pairs) | 5×10⁸ | 1.95×10⁶ | 10.15 | 3.95×10⁻³ | 1.004× |
 | K=21, small tile (10⁷ pairs) | 10⁷ | 3.9×10⁴ | 10.15 | 2.8×10⁻² | 1.028× |
-| K=19, one launch (1.17×10⁹ pairs) | 1.17×10⁹ | 4.6×10⁶ | 10.15 | 2.6×10⁻³ | 1.003× |
+| K=19, largest measured launch (365,562,016 pairs) | 3.66×10⁸ | 1.43×10⁶ | 10.15 | 4.6×10⁻³ | 1.005× |
 | K=13 pilot layer (10⁵ pairs) | 10⁵ | 391 | 10.15 | 2.8×10⁻¹ | 1.28× |
 
 The layer-aggregate row is included for readers who need the
@@ -563,10 +565,10 @@ Two approaches for binning the kernel output by `fp_hi >> 56`:
 
 Pros:
 - Production-grade, auto-tuned, zero custom code.
-- Throughput ~1.5 GKeys/s (128-bit keys, Ada) → 21 GB (K=19
-  largest-decomp launch at 18 B/pair) / 16 B/key = 1.17 G keys →
-  ~780 ms. That is **larger than the kernel's own runtime**
-  (640 ms at K=19).
+- Throughput ~1.5 GKeys/s (128-bit keys, Ada) → 6.6 GB (K=19
+  largest measured launch at 18 B/pair) / 16 B/key = 365.6M keys →
+  ~240 ms. Compare against a fresh per-decomp kernel timing before
+  treating this as a final tradeoff.
 
 Cons:
 - Full 128-bit sort when we only need the top 8 bits as a bin id.
@@ -645,8 +647,8 @@ ops/s *in aggregate*. The real concern is the **per-line
 serialization** — each L2 line handles one atomic at a time.
 With naive per-thread atomics at the scales we hit:
 
-- K=19 launch, 1.17×10⁹ output threads, P=256, uniform
-  distribution → ~4.6×10⁶ threads per partition; each
+- K=19 largest measured launch, 365,562,016 output threads, P=256,
+  uniform distribution → ~1.43×10⁶ threads per partition; each
   contends on the single `u32` counter for its bin. At
   ~10⁷ atomics/sec per contended line (a conservative
   number for per-line serialization on Ada), this alone is
@@ -947,14 +949,15 @@ LRU cache in this design**; LRU only enters for
 discipline is a property of the main frontier build loop and
 not negotiable for K=21 on 94 GB hosts.
 
-Peak VRAM after step 2: ~21 GB (one K=19 launch's output at
-18 B/pair × 1.17×10⁹ pairs). After step 3: ~21 GB scatter
+Peak VRAM after step 2: ~6.6 GB (one K=19 largest measured launch's
+output at 18 B/pair × 365,562,016 pairs). After step 3: ~6.6 GB scatter
 output (reusing the same arena with swizzled order is
 possible; simpler is to allocate fresh and free the input).
 After step 3 for one partition: scatter bins drop their p-th
 slice, freeing that VRAM for the next partition's DtoH.
-Untiled peak VRAM: 21 GB (input) + 21 GB (scattered) = 42 GB.
-**Does not fit in 24 GB.**
+Untiled K=19 peak VRAM: 6.6 GB (input) + 6.6 GB (scattered) = 13.2 GB.
+This fits a 24 GB card at K=19, but the same layout does not scale to
+K=21.
 
 **Workaround: tile the input.** Break one decomposition's
 `num_a × num_b` pair grid into tiles that each emit ≤ 10 GB
@@ -969,13 +972,10 @@ granularity:
   (at 18 B/pair). Two scatter buffers of 9.0 GB = 18 GB total
   in VRAM. Leaves 6 GB for witness arenas and overhead. Fits.
 
-With this tile size, one K=19 decomposition (1.17 B pairs) is
-~2.3 tiles, roughly 2.5× the old single-launch runtime.
-Kernel runtime per tile: ~32 ms (half the non-tiled). Total
-kernel time per decomposition: 2.3 × (32 + scatter) ≈ 160 ms,
-vs. ~64 ms at K=19 today → 2.5× slowdown for the partitioning
-overhead at K=19. At K=21, tile count scales linearly with
-pair count, so per-decomposition cost is linear in pair count
+With this tile size, the largest K=19 decomposition (365.6M pairs)
+fits in one tile. K=19 is no longer a useful tiling stress case;
+use K=21 for tiling overhead. At K=21, tile count scales linearly
+with pair count, so per-decomposition cost is linear in pair count
 (unchanged asymptotically).
 
 ---
@@ -1002,8 +1002,9 @@ pair count, so per-decomposition cost is linear in pair count
 - **|R_19| = 1,065,066,193** forms (MEASURED 2026-04-27).
 - Cumulative `all_fps`: **1,165,245,675** forms = **18.64 GB**
   of u128 fingerprints. Witnesses at stride 19 occupy
-  **20.24 GB**. Kernel-output buffer for the largest decomp is
-  still 21.1 GB (1.17×10⁹ pairs × 18 B).
+  **20.24 GB**. Kernel-output buffer for the largest measured decomp is
+  ~6.6 GB (365,562,016 pairs × 18 B); aggregate raw K=19 layer output
+  is ~21.0 GB.
 - **Historical note**: the original full-retention
   `dump_k19_frontier` attempt on the same 94 GB host **OOMed**
   on 2026-04-22. The bounded-retention rerun on 2026-04-27
@@ -1243,18 +1244,12 @@ quantities need to be kept distinct:
   `(k_a, k_b)` and `(k_b, k_a)`; its pair count is
   `|R_{k_a}| × |R_{k_b}| × 2`.
 
-The `launch_frontier.rs` module doc identifies K=19's
-~1.17×10⁹ pairs as the **largest single decomp**. Cross-
-checking against MEASURED |R_17| = 9.14×10⁷: a naive
-`|R_1| × |R_17|` single decomp is 4 × 9.14×10⁷ = 3.66×10⁸;
-the bidirectional pair `(1,17) + (17,1)` without filter
-headroom is `2 × |R_1| × |R_17| ≈ 7.3×10⁸`. The module-doc
-~1.17×10⁹ number includes filter headroom (unfiltered pair
-counts before `valid` gating) — see streaming_frontier.md
-§3.A for the reconciliation. Subsequent derivations in this
-doc use the bidirectional form for layer-total projections
-but call out the single-decomp form explicitly where
-per-launch kernel budgets matter.
+The `launch_frontier.rs` module doc now distinguishes K=19's
+measured **layer-total** pair count (1,168,995,736) from the largest
+single decomp (`|R_1| × |R_17| = 365,562,016`). Earlier drafts called
+the layer-total number the largest single decomp; that was wrong. Use
+the single-decomp number for per-launch kernel budgets and the
+layer-total number for aggregate D→H/sort accounting.
 
 Under asymmetric dominance with |R_k| growing ~10× per
 2-layer step (odd k → k+2):
@@ -1263,8 +1258,8 @@ Under asymmetric dominance with |R_k| growing ~10× per
   `|R_17|/|R_15| ≈ 10×`; total layer pair-count grows
   similarly. Measured/implied: 10× per 2-layer step
   (odd k → k+2) in the bidirectional `(1, k-2) + (k-2, 1)`
-  pair. Layer-total K=19 pair count is UNMEASURED;
-  projection range is 3×10⁹ to 6×10⁹.
+  pair. Layer-total K=19 pair count is measured at
+  1,168,995,736.
 - **K=19 → K=21: ~10× growth**, not 100×. Largest single
   decomp at K=21 is `|R_1| × |R_19| ≈ 4 × 10⁹ ≈ 4×10⁹`;
   the bidirectional pair `(1,19) + (19,1)` is ~8×10⁹; total
@@ -1277,51 +1272,27 @@ Under asymmetric dominance with |R_k| growing ~10× per
 
 (If the balanced term `|R_{k/2}|²` were dominant, pair count
 *would* grow quadratically with |R|, giving ~100× per 2-layer
-step (odd k → k+2). The empirical module-doc observation
-that K=19's largest decomp is the 1.17×10⁹ `(1, 17)` single
-decomp (or equivalently the `(1,17)+(17,1)` bidirectional
-pair at the same order of magnitude) confirms asymmetric
-dominance at the scales we care about.)
+step (odd k → k+2). The measured K=19 pair decomposition confirms
+asymmetric dominance at the scales we care about.)
 
 Propagating the correct scaling through kernel cost:
 
-- Kernel runtime per pair is constant (the canonical form hash
-  doesn't grow with k in work-per-node terms). So wall-clock
-  for the frontier kernel scales as pair count. Empirical rate
-  at K=19: 640 ms / 1.17×10⁹ pairs = **0.547 ns/pair**
-  (≈ 547 ps/pair). All projections below use **0.547 ns/pair**.
-- K=19 largest decomp: 1.17×10⁹ pairs × 0.547 ns/pair = 640 ms
-  (round-trip check on the rate). Layer-total pair count at
-  K=19 is **UNMEASURED**; two projection routes disagree
-  (see F13 note at end of this subsection). Using the range
-  **3–6×10⁹ pairs** at K=19 layer-total, the layer kernel
-  time spans **1.6 s – 3.3 s**.
-- **K=21 kernel (projected, UNMEASURED): 10¹⁰ pairs × 0.547
-  ns/pair ≈ 5.5 s**; widening to reflect pair-count
-  uncertainty (10¹⁰ point estimate, pair count itself
-  UNMEASURED), kernel wall-clock is **5-17 s**. At 5×10⁸
-  pairs/tile that's 20 tiles × ~25 ms startup = 0.5 s
-  overhead → total kernel+scatter **5-17 s** over the whole
-  uncertainty range.
-- **K=23 kernel (projected, UNMEASURED): 10¹¹ pairs × 0.547
-  ns/pair ≈ 55 s**. At 5×10⁸ pairs/tile that's 200 tiles
-  × 25 ms ≈ 5 s overhead → total kernel+scatter ~60 s.
+- Kernel runtime should scale roughly with pair count, but the
+  K=19 per-pair rate needs a fresh per-decomp timing log because the
+  previous 0.547 ns/pair anchor used a mislabelled pair count.
+- K=19 layer-total pair count is **MEASURED** at 1,168,995,736 pairs.
+- **K=21 kernel (projected, UNMEASURED):** keep the previous
+  **5-17 s** sensitivity range, but treat it as a placeholder until
+  per-decomp timing refreshes the rate. At 5×10⁸ pairs/tile, 20
+  tiles add about 0.5 s of startup overhead.
+- **K=23 kernel (projected, UNMEASURED):** keep the previous
+  ~60 s sensitivity placeholder pending the same rate refresh.
 
-**Cross-doc note on K=19 layer-total pair count.** This doc
-earlier asserted layer-total K=19 ≈ 3×10⁹ pairs (derived from
-the 1.17×10⁹ largest-decomp count under asymmetric dominance).
-`streaming_frontier.md` §3.A reports K=19 aggregate output
-~100 GB, which at 18 B/pair implies ~5.6×10⁹ pairs. The
-discrepancy comes from different scaling assumptions for the
-smaller (balanced and near-balanced) decomps' contribution.
-**Neither figure is a measurement; layer-total K=19 pair
-count is UNMEASURED.** The range 3–6×10⁹ covers the two
-projection routes. **The K=21 pilot checkpoint (§10) is
-the measurement that pins this** — E6 is a separate rule-
-out experiment (Candidate A vs streaming_frontier.md's
-Candidate E at K=17) that does NOT measure K=19 layer-total
-pair count. Treat all K=19/21/23 layer-total numbers in
-this doc as a range until the pilot runs.
+**Cross-doc note on K=19 layer-total pair count.** This doc earlier
+asserted layer-total K=19 ≈ 3×10⁹ pairs and `streaming_frontier.md`
+carried a ~5×10⁹ working number. Both are superseded by the measured
+layer-total **1,168,995,736 pairs**. Treat K=21/23 layer-total numbers
+in this doc as planning ranges until the K=21 pilot runs.
 
 ### Per-layer wall time at K=21
 
@@ -1415,7 +1386,7 @@ asymmetric-dominance argument above; total K=23 pairs ~10¹¹):
 
 | Phase | Derivation | Time |
 | --- | --- | ---: |
-| Frontier + scatter kernel | 10¹¹ pairs × 0.547 ns/pair + 200 tiles × 25 ms | ~60 s |
+| Frontier + scatter kernel | sensitivity placeholder pending refreshed per-pair rate + 200 tiles × 25 ms | ~60 s |
 | Host sort + dedup (MEASURED 4.42 GB/s × 1.6 TB aggregate, serial-across-partitions) | 1.6 TB / 4.42 GB/s | ~360 s |
 | Disk write (1.6 TB fp registry + 2.3 TB witnesses raw, or 1.6 TB + ~710 GB = ~2.3 TB compressed at zstd-3) | ~2.3 TB / 7.6 GB/s (cold-disk `O_DIRECT`) | ~300 s write raw-bandwidth-bound |
 | Merge write dominated path | Historical conservative row based on the old 10-15 GB/s merge-only projection; recompute from the post-§6.D.1 disk-bound model before using K=23 wall-clock numbers for decisions | ~2300 s single-threaded measured |
@@ -2741,14 +2712,12 @@ scaling, corrected 18 B/pair output width, and corrected
 
 - **K=17 runs in-memory** in 7.73 s (MEASURED
   streaming_frontier.md §3.A); no partitioning needed.
-- **K=19 OOMs in-memory on 94 GB** (MEASURED). Partitioned
-  path reduces peak active host to ~4 GB per partition, so
-  K=19 becomes achievable. Empirical K=19 kernel rate is
-  **0.547 ns/pair** (640 ms / 1.17×10⁹ pairs). K=19
-  **full-layer wall-clock projection is 32-34 s** on single
-  NVMe (per `streaming_frontier.md` §3.D); kernel compute
-  alone within that layer is **~3 s**. Partitioning here is
-  the unblock, not a tax.
+- **Full-retention K=19 OOMed in-memory on 94 GB, but bounded-retention
+  K=19 is now measured feasible.** Partitioning is no longer the
+  feasibility unblock for the first K=19 measurement; it remains a
+  candidate K=19 wall-clock and K=21 scaling path. Refresh the K=19
+  partitioned wall-clock projection after capturing a clean per-decomp
+  kernel timing log.
 - **K=21 runs on 24 GB GPU + 94 GB host + 2.6 TB NVMe in
   ~105-150 s/layer under rayon-parallel-merge projection
   (UNMEASURED) / ~410-430 s under single-threaded merge

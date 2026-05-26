@@ -79,6 +79,7 @@ pub enum Token {
     Var0,
     Var1,
     NegInf,
+    PosInf,
     Zero,
     Undef,
     // Unary operators.
@@ -114,6 +115,7 @@ fn push_canon(c: &Canon, out: &mut Vec<Token>) {
         Canon::Var0 => out.push(Token::Var0),
         Canon::Var1 => out.push(Token::Var1),
         Canon::NegInf => out.push(Token::NegInf),
+        Canon::PosInf => out.push(Token::PosInf),
         Canon::Zero => out.push(Token::Zero),
         Canon::Undef => out.push(Token::Undef),
         Canon::Exp(x) => {
@@ -149,7 +151,13 @@ fn push_canon(c: &Canon, out: &mut Vec<Token>) {
 /// Recursively count nodes in a canonical form.
 pub fn canon_node_count(c: &Canon) -> usize {
     match c {
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => 1,
+        Canon::One
+        | Canon::Var0
+        | Canon::Var1
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::Undef => 1,
         Canon::Exp(x) | Canon::Ln(x) | Canon::Recip(x) => 1 + canon_node_count(x),
         Canon::Sub(a, b) | Canon::Mul(a, b) | Canon::Add(a, b) => {
             1 + canon_node_count(a) + canon_node_count(b)

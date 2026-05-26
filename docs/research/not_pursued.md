@@ -24,9 +24,10 @@ cycles re-relitigating settled questions.
 
 For context: this register documents NEGATIVES. The surviving POSITIVES are:
 
-1. **Narrowing class-change for kernel-faithful K-feasible targets**
-   - LANDED §13.11.19-22 — measured 7,751× / 12,494× / 459×
-     speedups; adversarially validated against 169 probes
+1. **Narrowing class-change for `sat-explore` representable-subset K-feasible targets**
+   - LANDED §13.11.19-22 — current post-fix release scale is ~7,298×
+     on K=15 Add, ~12,533× on K=11 Sub, and ~456× on K=11 Ln;
+     adversarially validated against 169 probes
    - Code: `crates/sat-explore/src/narrowing.rs`
    - Tests: `narrowing_k15_add`, `narrowing_k11_sub`,
      `narrowing_k11_ln`, `narrowing_adversarial`
@@ -229,9 +230,9 @@ identifies what new information would warrant re-opening.
   equality of arbitrary subtrees, which is non-regular as a
   tree-automaton property. Pattern-avoidance formalism cannot
   encode them.
-- **Revisit when**: G4's TA-with-constraints framework reaches
-  the K=15+ regime — at that point, pattern-avoiding sub-class is
-  a worth-comparing baseline.
+- **Revisit when**: a new, non-retracted constrained-tree-automata
+  framework reaches the K=15+ regime — at that point, a
+  pattern-avoiding sub-class is a worth-comparing baseline.
 
 ### A.9 Species + plethystic substitution (Joyal)
 
@@ -534,7 +535,8 @@ identifies what new information would warrant re-opening.
 - **§13.11.20 G1 REVERSAL**: round-13 measured the WRONG axis.
   Target-directed narrowing on `Sub(Var0, Var1)` has effective
   branching factor 1 (irreducibility predicate prunes 10 of 11
-  rules). Class-change CONFIRMED at K=11 (12,494× speedup).
+  rules). Class-change CONFIRMED at K=11; current post-fix release scale is
+  ~12,533×.
 - **Status**: REVISED to LANDED.
 
 ### F.2 Reverse eqsat — backward saturation in egglog
@@ -544,9 +546,10 @@ identifies what new information would warrant re-opening.
 - **Measured**: K≤7 works, K=11 fails (round-9 §9.6.3).
 - **Structural obstacle**: egglog scheduling explodes when running
   backward — too many candidate predecessors.
-- **Revisit when**: a specialized backward-saturation egglog mode
-  (state-compatible automaton completion à la Felgenhauer 2016)
-  is implemented. This is an OPEN-LEAD per literature_index.md §7.
+- **Revisit when**: a rule extension breaks per-operator narrowing's
+  current coverage. State-compatible automaton completion has now been
+  implemented as a TRACK prototype; it is faster on K-min `Sub`-like
+  extraction but did not extend coverage over narrowing.
 
 ### F.3 Massive solver portfolio (Mallob, distributed CDCL)
 
@@ -558,11 +561,16 @@ identifies what new information would warrant re-opening.
 
 ---
 
-## G.0 D-finite recurrence guess at low order — DROP through N=9 terms
+## G.0 D-finite recurrence guess at low order — replay-only DROP through N=10 terms
 
 - **What was tested** (§13.11.21 O2 + §13.11.22 NL1):
   Yurkevich-style algorithmic guessing across (r, d) ∈ [1, 3] × [0, 3]
   for a P-recursive recurrence on `|R_K|`.
+- **2026-05-25 audit caveat**: the replay input's low-K prefix
+  `6,18,70,671,6400,...` is stale relative to the current F4-verified
+  `sat-explore` exact-with-Undef sequence `4,13,85,722,7010,...`.
+  The rejection below is valid for the historical NL3 replay input, not a
+  watertight theorem about the current count context.
 - **Measured at N=8** (O2 2026-05-24,
   `crates/eqsat-synth-spike/tools/dfinite_guess.py`,
   `docs/research/dfinite_guess_results.md`):
@@ -587,20 +595,15 @@ identifies what new information would warrant re-opening.
     with **28-digit denominator** (~2.37×10²⁷); **REJECTED**.
   - Same failure mode as N=8 (1,3): 10 clean integer divisions
     followed by catastrophic rational blow-up on the 11th.
-- **Structural obstacle**: three successive 0-slack curve-fit
+- **Structural obstacle in the replay input**: three successive 0-slack curve-fit
   rejections + the consistent `c·μⁿ·n^{-3/2}` algebraic-OGF
   asymptotic + the operadic-OGF DROP all converge on
   **D-ALGEBRAIC-NOT-LOW-ORDER-D-FINITE**. The prior probability of
   a real low-order D-finite recurrence (r ≤ 3, d ≤ 2) is now
   effectively zero.
-- **Verdict (NL3 closure)**: **WATERTIGHT at r ≤ 3, d ≤ 2.**
-- **Revisit when**: never for r ≤ 3, d ≤ 2. K=21 measurement would
-  only enable (2,3)/(3,2)/(3,3) honest tests at N=13/14, but after
-  three integer-check rejections the base rate has gone to zero.
-  Reopen only if the streaming-frontier briefs land K=21 and a
-  measurement-anchor extension to N=11+ is desired for confidence
-  on r=2,d=3 / r=3,d=2 — but this is research, not a near-term
-  practical question.
+- **Verdict**: **DROP for the historical replay input at r ≤ 3, d ≤ 2**.
+- **Revisit when**: regenerate the sequence from the current F4 count context,
+  or land K=21+ and rerun the rigid tests with explicit provenance.
 - **Reference**: §13.11.21 O2, §13.11.22 NL1 + NL1b, §13.11.23.8;
   reproducer at `crates/eqsat-synth-spike/tools/dfinite_guess.py`.
 

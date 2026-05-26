@@ -97,6 +97,7 @@ const OP_ZERO: u8 = 2;
 const OP_ONE: u8 = 3;
 const OP_VAR0: u8 = 4;
 const OP_VAR1: u8 = 5;
+const OP_POSINF: u8 = 6;
 const OP_EXP: u8 = 10;
 const OP_LN: u8 = 11;
 const OP_RECIP: u8 = 12;
@@ -112,6 +113,7 @@ fn op_str(op: u8) -> &'static str {
         OP_ONE => "One",
         OP_VAR0 => "Var0",
         OP_VAR1 => "Var1",
+        OP_POSINF => "PosInf",
         OP_EXP => "Exp",
         OP_LN => "Ln",
         OP_RECIP => "Recip",
@@ -160,6 +162,7 @@ impl Dag {
         let (op, l, r) = match c {
             Canon::Undef => (OP_UNDEF, NONE_ID, NONE_ID),
             Canon::NegInf => (OP_NEGINF, NONE_ID, NONE_ID),
+            Canon::PosInf => (OP_POSINF, NONE_ID, NONE_ID),
             Canon::Zero => (OP_ZERO, NONE_ID, NONE_ID),
             Canon::One => (OP_ONE, NONE_ID, NONE_ID),
             Canon::Var0 => (OP_VAR0, NONE_ID, NONE_ID),
@@ -185,6 +188,7 @@ fn emit_sexp(c: &Canon, out: &mut String) {
     match c {
         Canon::Undef => out.push_str("Undef"),
         Canon::NegInf => out.push_str("NegInf"),
+        Canon::PosInf => out.push_str("PosInf"),
         Canon::Zero => out.push_str("Zero"),
         Canon::One => out.push_str("One"),
         Canon::Var0 => out.push_str("Var0"),
@@ -230,7 +234,13 @@ fn emit_sexp(c: &Canon, out: &mut String) {
 
 fn canon_node_count(c: &Canon) -> usize {
     match c {
-        Canon::Undef | Canon::NegInf | Canon::Zero | Canon::One | Canon::Var0 | Canon::Var1 => 1,
+        Canon::Undef
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::One
+        | Canon::Var0
+        | Canon::Var1 => 1,
         Canon::Exp(x) | Canon::Ln(x) | Canon::Recip(x) => 1 + canon_node_count(x),
         Canon::Sub(a, b) | Canon::Mul(a, b) | Canon::Add(a, b) => {
             1 + canon_node_count(a) + canon_node_count(b)
@@ -243,6 +253,7 @@ fn serialize_bytes(c: &Canon, out: &mut Vec<u8>) {
     match c {
         Canon::Undef => out.push(OP_UNDEF),
         Canon::NegInf => out.push(OP_NEGINF),
+        Canon::PosInf => out.push(OP_POSINF),
         Canon::Zero => out.push(OP_ZERO),
         Canon::One => out.push(OP_ONE),
         Canon::Var0 => out.push(OP_VAR0),

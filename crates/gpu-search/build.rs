@@ -304,13 +304,15 @@ fn kernel_const_ident(
     )
 }
 
-/// Return the set of `KernelBasis` variants for which nvcc TUs should be
-/// emitted. Defaults to `[Eml]` only (4 TUs). With `gpu-bases-full` feature,
-/// emits all 14 bases × 5 kernel kinds = 70 TUs.
+/// Return the set of `KernelBasis` variants for which generated nvcc TUs should
+/// be emitted. Defaults to `[Eml]` only (five generated EML kernels; the
+/// standalone scatter kernel is emitted separately). With `gpu-bases-full`,
+/// emits all 14 bases × 5 generated kernel kinds = 70 generated TUs, plus
+/// scatter.
 ///
 /// See `docs/research/build_speedup.md` Tier 2 #5. Default-off because cold
 /// `cargo build -p gpu-search` time is dominated by these nvcc invocations
-/// (~2.5 min × 70 TUs unbounded; bounded by recent commit 8b78a55).
+/// (~2.5 min × 70 generated TUs unbounded; bounded by recent commit 8b78a55).
 fn kernel_bases_to_build() -> &'static [KernelBasis] {
     if std::env::var("CARGO_FEATURE_GPU_BASES_FULL").is_ok() {
         KernelBasis::ALL

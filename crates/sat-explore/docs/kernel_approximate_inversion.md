@@ -2,7 +2,7 @@
 
 **Spike date:** 2026-05-24
 **Status:** DROP (structural obstacle on every approximate rule; one
-SAT-explore mirror bug found and worth fixing independently)
+SAT-explore mirror bug found and fixed independently)
 **Cross-references:** `crates/sat-explore/src/narrowing.rs`,
 `crates/sat-explore/tests/narrowing_k17_mul.rs`,
 `crates/gpu-search/src/theory/common/standard_rules.cuh`,
@@ -22,12 +22,11 @@ that the inverse would need to choose without guidance, or (b) only
 fires at constant `Zero`/`One`/`Undef` targets that narrowing already
 handles via enumeration.
 
-**Side finding:** the SAT-explore `canonical_recip` in `k5.rs:496`
-omits the `recip_mul` rule (`Recip(Mul(a,b)) → Mul(Recip(a), Recip(b))`)
-even though that rule IS kernel-faithful. The mirror is therefore
-strictly weaker than the kernel's kernel-faithful canonicalizer. This
-is a real bug (not part of the approximate question) and should be
-fixed in a follow-up patch — see `Recommendation` at the bottom.
+**Side finding:** the SAT-explore `canonical_recip` formerly omitted
+the `recip_mul` rule (`Recip(Mul(a,b)) → Mul(Recip(a), Recip(b))`)
+even though that rule IS kernel-faithful. That mirror bug has since
+been fixed in `crates/sat-explore/src/k5.rs`; it was independent of
+the approximate-rule question and did not shift measured K<=15 counts.
 
 ## Rule census
 
@@ -156,10 +155,9 @@ K-feasibility (their `K_min` under faithful rules is 21+ per the
 analysis in `tests/narrowing_k17_mul.rs:24-37`), so they remain a
 true negative for narrowing.
 
-## Recommendation
+## Side-finding resolution
 
-**Land the `RecipMul` fix in `canonical_recip`** as a separate
-patch:
+The `RecipMul` fix is now present in `canonical_recip`:
 
 ```rust
 fn canonical_recip(x: Canon) -> Canon {
@@ -173,6 +171,12 @@ fn canonical_recip(x: Canon) -> Canon {
     }
 }
 ```
+
+Regression coverage: `tests/narrowing_k17_mul_approximate.rs` pins
+that `Recip(Mul(Recip(x), Recip(y)))` reduces through the faithful
+`recip_mul` rule, not an approximate rule. The broader K=17 Mul target
+still requires `sub_x_sub_x_y`, which remains approximate and
+free-variable-bearing.
 
 This brings the SAT-explore mirror up to parity with the
 kernel-faithful rule set and removes one source of size_class drift

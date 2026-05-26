@@ -31,9 +31,11 @@ scheme-a = []
 # K≥19 frontier architecture.
 candidate-ext = []
 # Emit nvcc translation units for ALL 14 KernelBasis variants
-# (70 TUs = 14 bases × 5 kernel kinds). Default builds emit only `eml`
-# (4 TUs), giving >10× cold-build speedup for non-TT/non-experimental
-# work. CI / TT benchmarking opts in via `--features gpu-bases-full`.
+# (70 generated per-basis TUs = 14 bases × 5 kernel kinds, plus the
+# standalone scatter TU). Default builds emit the five `eml` generated
+# kernels plus scatter, giving >10× cold-build speedup for
+# non-TT/non-experimental work. CI / TT benchmarking opts in via
+# `--features gpu-bases-full`.
 # See `docs/research/build_speedup.md` Tier 2 #5.
 gpu-bases-full = []
 

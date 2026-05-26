@@ -29,6 +29,7 @@ enum RootKind {
     Var1,
     Zero,
     NegInf,
+    PosInf,
     One,
     Undef,
 }
@@ -46,6 +47,7 @@ fn classify(c: &Canon) -> RootKind {
         Canon::Var0 => RootKind::Var0,
         Canon::Var1 => RootKind::Var1,
         Canon::NegInf => RootKind::NegInf,
+        Canon::PosInf => RootKind::PosInf,
         Canon::Undef => RootKind::Undef,
     }
 }

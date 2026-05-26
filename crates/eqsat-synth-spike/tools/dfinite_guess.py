@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """
-D-finite recurrence guessing for the |R_K| sequence (kernel-faithful
-EML K-minimal canonical-form census). Pure-Python implementation of
+D-finite recurrence guessing for a historical |R_K| sequence. The embedded
+prefix predates the 2026-05-25 F4 audit, which verified that the current
+`sat-explore` exact-with-Undef low-K prefix is 4,13,85,722,7010,... rather
+than 6,18,70,671,6400,... . Keep this script as a replay of the old NL3
+rigid-test artifact until its input sequence is regenerated from the current
+count context. Pure-Python implementation of
 the algorithm Yurkevich (arXiv:2209.03059, "The art of algorithmic
 guessing in gfun") describes for Maple's `gfun` package: for each
 candidate pair (order r, polynomial-coefficient degree d), assemble
@@ -29,11 +33,9 @@ indicates a unique candidate recurrence; we then *re-verify* by
 substituting back. The script is self-contained: no SageMath /
 ore_algebra dependency. SymPy is the only requirement.
 
-Run from a venv with sympy installed:
+Run from the project devshell:
 
-    python3 -m venv /tmp/venv && source /tmp/venv/bin/activate
-    pip install sympy
-    python3 crates/eqsat-synth-spike/tools/dfinite_guess.py
+    nix develop .#cuda --command python3 crates/eqsat-synth-spike/tools/dfinite_guess.py
 
 The sequence values are pinned from
 `crates/sat-explore/tests/r_k_inventory.rs` and the §13.11 anchors in
@@ -50,20 +52,19 @@ try:
     import sympy as sp
 except ImportError:  # pragma: no cover - guidance for the operator
     sys.stderr.write(
-        "sympy is required. Run:\n"
-        "  python3 -m venv /tmp/venv && source /tmp/venv/bin/activate && "
-        "pip install sympy\n"
+        "sympy is required. Run through the project devshell:\n"
+        "  nix develop .#cuda --command python3 "
+        "crates/eqsat-synth-spike/tools/dfinite_guess.py\n"
     )
     raise
 
 
-# |R_K| measured anchors (kernel-faithful, EML K-minimal census).
-# K=1..15: from `crates/sat-explore/tests/r_k_inventory.rs`.
-# K=17: from `crates/sat-explore/tests/canon_size_class_k17_build.rs`,
-# measured 2026-05-24 (kernel-FAITHFUL only — the prior 9.14e7
-# anchor was kernel-faithful + kernel-approximate via the GPU
-# frontier-DP path; the +12.7% gap is the approximate rules'
-# additional merge contribution).
+# Historical |R_K| anchors used by the NL3 recurrence replay.
+# WARNING: the low-K prefix is stale relative to the 2026-05-25 F4 audit.
+# Current `sat-explore` exact-with-Undef counts are
+# 4,13,85,722,7010,72946,795592 for K=1..13. Do not promote this script's
+# output as evidence for the current count context until the input sequence is
+# regenerated and the rigid-test sweep rerun.
 R_K_MEASURED: dict[int, int] = {
     1: 6,
     3: 18,
@@ -74,16 +75,13 @@ R_K_MEASURED: dict[int, int] = {
     13: 795592,
     15: 9777461,
     17: 103_019_380,
-    # K=19: SFC1-landed kernel-faithful measurement on Grace Blackwell host.
-    # Same-host 128-bit baseline also gives 1,065,066,195 (set-identity
-    # verified); the RTX 4090 anchor differs by 2 forms (1,065,066,193) —
-    # host-specific pre-existing artifact, not relevant to the within-host
-    # kernel-faithful census used here.
+    # K=19: Grace Blackwell GPU frontier/Scheme A context. Same-host 128-bit
+    # baseline also gives 1,065,066,195; the RTX 4090 anchor differs by 2
+    # forms (1,065,066,193).
     19: 1_065_066_195,
 }
-# Historical anchor retained for the prediction-vs-anchor printout in
-# the curve-fit detection logic; the kernel-faithful K=17 above is the
-# fit input.
+# Historical anchor retained for the prediction-vs-anchor printout in the
+# curve-fit detection logic.
 R_K17_ANCHOR_APPROX = 91_400_000  # frontier-DP, faithful+approximate
 
 
@@ -296,7 +294,8 @@ def main() -> int:
     print("=" * 72)
     print(" D-FINITE GUESSING for |R_K|  (Yurkevich rigid-test methodology) ")
     print("=" * 72)
-    print(f" Sequence (kernel-faithful EML K-minimal census):")
+    print(" WARNING: replaying historical stale count prefix; see file header.")
+    print(f" Sequence (historical NL3 replay input, not current F4 counts):")
     for k in ks_sorted:
         print(f"   |R_{k:>2}| = {R_K_MEASURED[k]:>12,}")
     print(f"   |R_17| historical anchor (faithful+approximate): "

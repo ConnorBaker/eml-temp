@@ -1,6 +1,6 @@
 # D-finite guessing for `|R_K|` — results
 
-Status: **MEASURED 2026-05-24**. Companion to
+Status: **HISTORICAL REPLAY INPUT — STALE LOW-K PREFIX**. Companion to
 `k_minimal_synthesis_strategies.md` §13.11 (O2 round-5 open question).
 
 This document captures the output of `dfinite_guess.py`, a pure-Python
@@ -13,30 +13,39 @@ pairs for a stride-2 P-recursive recurrence
     P_0(K) · |R_K|  +  P_1(K) · |R_{K-2}|  +  ...  +  P_r(K) · |R_{K-2r}|  =  0
 ```
 
-against the 8 measured `|R_K|` values for odd `K ∈ [1, 15]`, and
+against the 8 replayed `|R_K|` values for odd `K ∈ [1, 15]`, and
 classifies each (r, d) as HONEST (testable per the rigid bound,
 `(r+1)(d+1) − 1 ≤ N − r`) or UNDERDETERMINED.
+
+2026-05-25 audit note: this file preserves the old NL3 recurrence replay. Its
+low-K prefix `6,18,70,671,6400,...` does **not** match the current
+`sat-explore` exact-with-Undef sequence `4,13,85,722,7010,...` verified in
+F4. Treat the negative recurrence results below as evidence about the replay
+input only until the sequence is regenerated under the current count context.
 
 Reproducer (no Sage required — only `sympy`):
 
 ```bash
-python3 -m venv /tmp/dfinite_venv && source /tmp/dfinite_venv/bin/activate
-pip install sympy
-python3 crates/eqsat-synth-spike/tools/dfinite_guess.py
+nix develop .#cuda --command python3 crates/eqsat-synth-spike/tools/dfinite_guess.py
 ```
+
+2026-05-25 validation: the reproducer now runs through `.#cuda` after
+adding SymPy to the project devshell. It reproduces the historical
+stale-input verdict below; this validates tooling only and does not
+promote the stale replay to current F4 count-context evidence.
 
 ## Input sequence
 
-| K  | `|R_K|`     | Source                                              |
+| K  | `|R_K|`     | Source/context                                      |
 |----|-------------|-----------------------------------------------------|
-| 1  | 6           | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 3  | 18          | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 5  | 70          | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 7  | 671         | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 9  | 6,400       | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 11 | 72,946      | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 13 | 795,592     | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 15 | 9,777,461   | `crates/sat-explore/tests/r_k_inventory.rs`         |
+| 1  | 6           | historical NL3 replay input; stale vs current F4    |
+| 3  | 18          | historical NL3 replay input; stale vs current F4    |
+| 5  | 70          | historical NL3 replay input; stale vs current F4    |
+| 7  | 671         | historical NL3 replay input; stale vs current F4    |
+| 9  | 6,400       | historical NL3 replay input; stale vs current F4    |
+| 11 | 72,946      | same as current F4 from this point                  |
+| 13 | 795,592     | same as current F4 from this point                  |
+| 15 | 9,777,461   | `sat-explore` context; unchanged in F4 audit        |
 | 17 | ~9.14×10⁷   | frontier-DP anchor (less precise; **not** a fit input — used only as a prediction check) |
 
 `N = 8` fit-input terms.
@@ -138,34 +147,24 @@ The rigid-test boundary at `N = 8` covers `(r, d) ∈ {(1, ≤3), (2,
 |-------------------------------|----------------|-----------------|
 | `(r=2, d=2)`: unk=8, eq=N−2   | `N ≥ 10`       | requires precise `|R_17|` and `|R_19|` |
 | `(r=3, d=1)`: unk=7, eq=N−3   | `N ≥ 10`       | requires precise `|R_17|` and `|R_19|` |
-| `(r=2, d=3)`: unk=11, eq=N−2  | `N ≥ 13`       | requires `|R_21|` (currently blocked by host RAM envelope per STATUS.md §2.1) |
-| `(r=3, d=2)`: unk=11, eq=N−3  | `N ≥ 14`       | requires `|R_21|` |
+| `(r=2, d=3)`: unk=11, eq=N−2  | `N ≥ 13`       | requires terms through K=25 (`|R_21|`, `|R_23|`, `|R_25|`; currently blocked by host RAM envelope per STATUS.md §2.1) |
+| `(r=3, d=2)`: unk=11, eq=N−3  | `N ≥ 14`       | requires terms through K=27 (`|R_21|`..`|R_27|`) |
 
 The natural next-step measurements, in increasing cost:
 
-1. **Pin `|R_17|` precisely** (replacing the `~9.14×10⁷` anchor with
-   the exact frontier-DP census). This is the cheapest meaningful
-   data point: it both tightens the curve-fit rejection above
-   (we'd be able to compare `(1, 3)` prediction error against an
-   exact value, not an approximation) and contributes one new HONEST
-   row to all `(r, d)` rigid bounds. Effort: rerun
-   `tree-search frontier mul --max-k 17 --base eml`, which has
-   already been done — the exact value lives in
-   `crates/sat-explore/tests/r_k_inventory.rs` or the
-   bounded-retention dump output. **TODO**: confirm and update the
-   anchor table here.
-2. **Measure `|R_19|`** via the bounded-retention frontier-DP path
-   landed 2026-04-27 (STATUS.md mentions it). With `N = 9` we open
-   `(2, 2)` to a 7-vs-8 honest test (1 slack, weak) and with `N = 10`
-   to a 8-vs-8 zero-slack test (which, like `(1, 3)` here, will
-   produce a *unique* candidate that the integer-output check can
-   then accept or reject).
-3. **Measure `|R_21|`** — currently blocked on host RAM envelope per
-   STATUS.md §2.1. With `N = 11` (K=1..21) we unlock honest
-   `(2, 3)` and `(3, 2)` tests. This is the level at which a real
-   D-finite recurrence — if one exists — would almost certainly show
-   up: most census GFs from tree-automaton-style enumeration sit at
-   order 2 or 3 with polynomial degree 2 or 3.
+1. **Regenerate the current F4 count-context sequence.** The old
+   `|R_17|`/`|R_19|` replay follow-ups have effectively been superseded:
+   the repo now has context-labeled K=17/K=19 anchors, but the
+   historical replay prefix is stale relative to the current
+   exact-with-Undef sequence. The next useful action is to add a
+   current-context input mode or replace the stale input to
+   `crates/eqsat-synth-spike/tools/dfinite_guess.py`, then rerun the
+   same rigid-test rectangle with explicit sequence provenance.
+2. **Measure `|R_21|` and beyond** — currently blocked on host RAM
+   envelope per STATUS.md §2.1. `N = 11` (K=1..21) extends provenance
+   but does **not** unlock honest `(2, 3)` or `(3, 2)` tests: the rigid
+   bound requires `N >= 13` (through K=25) for `(2, 3)` and `N >= 14`
+   (through K=27) for `(3, 2)`.
 
 If even `N = 11` produces no HONEST fit, the cumulative evidence
 crosses from "consistent with D-algebraic" to "essentially confirms
@@ -176,26 +175,26 @@ black-box.
 ## Updated sweep with 9 terms — MEASURED 2026-05-24
 
 `crates/sat-explore/tests/canon_size_class_k17_build.rs` measured
-`|R_17| = 103,019,380` under kernel-**faithful** rules only. (The prior
-`9.14×10⁷` anchor was kernel-faithful + kernel-approximate via the GPU
-frontier-DP path; the +12.7 % gap is the contribution of the
-approximate ruleset's additional merges, which are not part of the
-sequence we're guessing a recurrence for.) Promoting `|R_17|` from
-"prediction-check anchor" to "fit input" gives `N = 9` honest terms.
+`|R_17| = 103,019,380` in the historical `sat-explore` context. The
+2026-05-25 F4 audit later found that the embedded low-K prefix
+`6,18,70,671,6400,...` is stale relative to current
+`sat-explore` exact-with-Undef counts (`4,13,85,722,7010,...`). Treat
+the N=9/N=10 sweeps below as replay of the old NL3 artifact until the
+input sequence is regenerated and rerun under the current count context.
 
 ### Updated sequence
 
-| K  | `|R_K|` (kernel-faithful) | Source                                              |
+| K  | `|R_K|` (historical NL3 replay input; stale low-K prefix) | Source/context                                      |
 |----|---------------------------|-----------------------------------------------------|
-| 1  | 6                         | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 3  | 18                        | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 5  | 70                        | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 7  | 671                       | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 9  | 6,400                     | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 11 | 72,946                    | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 13 | 795,592                   | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 15 | 9,777,461                 | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 17 | **103,019,380**           | `crates/sat-explore/tests/canon_size_class_k17_build.rs` (MEASURED 2026-05-24, kernel-faithful only) |
+| 1  | 6                         | stale replay input, not current F4                  |
+| 3  | 18                        | stale replay input, not current F4                  |
+| 5  | 70                        | stale replay input, not current F4                  |
+| 7  | 671                       | stale replay input, not current F4                  |
+| 9  | 6,400                     | stale replay input, not current F4                  |
+| 11 | 72,946                    | same as current F4 from this point                  |
+| 13 | 795,592                   | same as current F4 from this point                  |
+| 15 | 9,777,461                 | `sat-explore` context; unchanged in F4 audit        |
+| 17 | **103,019,380**           | `crates/sat-explore/tests/canon_size_class_k17_build.rs` (MEASURED 2026-05-24; context-sensitive) |
 
 Growth-ratio sanity:
 
@@ -273,11 +272,11 @@ underdetermined-system check. **No predictions are emitted.**
 
 ### Net verdict update
 
-**The sequence `|R_K|` is not D-finite of any order `r ∈ {1, 2, 3}`
-with polynomial coefficient degree `d ∈ {0, 1, 2, 3}` that is
-honestly testable on the available data**, and the only earlier
-candidate (at `(1, 3)`, N=8, zero-slack) has been **definitively
-ruled out** by overdetermination at N=9.
+**For the historical replay input, the sequence `|R_K|` has no surviving
+D-finite candidate of order `r ∈ {1, 2, 3}` with polynomial coefficient degree
+`d ∈ {0, 1, 2, 3}` that is honestly testable on the available data**, and the
+only earlier candidate (at `(1, 3)`, N=8, zero-slack) is ruled out for that
+replay input by overdetermination at N=9.
 
 The verdict-class is unchanged from O2's negative result, but the
 evidence is now strictly stronger:
@@ -309,16 +308,16 @@ requires:
 |-------------------------------|----------------|-----------------|
 | `(r=2, d=2)`: unk=8, eq=N−2   | `N ≥ 10`       | requires precise `|R_19|` |
 | `(r=3, d=1)`: unk=7, eq=N−3   | `N ≥ 10`       | requires precise `|R_19|` |
-| `(r=2, d=3)`: unk=11, eq=N−2  | `N ≥ 13`       | requires `|R_21|` and `|R_23|` (blocked by host RAM envelope per STATUS.md §2.1) |
-| `(r=3, d=2)`: unk=11, eq=N−3  | `N ≥ 14`       | requires `|R_21|` and `|R_23|` |
+| `(r=2, d=3)`: unk=11, eq=N−2  | `N ≥ 13`       | requires terms through K=25 (`|R_21|`, `|R_23|`, `|R_25|`; blocked by host RAM envelope per STATUS.md §2.1) |
+| `(r=3, d=2)`: unk=11, eq=N−3  | `N ≥ 14`       | requires terms through K=27 (`|R_21|`..`|R_27|`) |
 
-Measuring `|R_19|` kernel-faithfully would simultaneously open the
-two N=10 1-slack tests above into honest 0-slack tests (exactly the
-position `(1, 3)` was at N=8 — the integer-output sanity check
-would then be the deciding criterion). If `|R_19|` also produces
-no honest fit at `(2, 2)` or `(3, 1)`, the D-algebraic / not
-low-order D-finite case becomes essentially watertight at orders
-`r ≤ 3` and `d ≤ 2`.
+Measuring `|R_19|` for the historical replay input would simultaneously open
+the two N=10 1-slack tests above into honest 0-slack tests (exactly the
+position `(1, 3)` was at N=8 — the integer-output sanity check would then be
+the deciding criterion). If `|R_19|` also produces no honest fit at `(2, 2)` or
+`(3, 1)`, the D-algebraic / not-low-order D-finite case reaches the intended
+rigid-test boundary at orders `r ≤ 3` and `d ≤ 2`. This still would not be
+current F4 evidence until the stale low-K prefix is regenerated.
 
 ## N=10 sweep with K=19 — MEASURED 2026-05-24
 
@@ -336,18 +335,18 @@ integer-rationality acceptance check is the deciding criterion.
 
 ### Updated sequence
 
-| K  | `|R_K|` (kernel-faithful) | Source                                              |
+| K  | `|R_K|` (historical NL3 replay input; stale low-K prefix) | Source/context                                      |
 |----|---------------------------|-----------------------------------------------------|
-| 1  | 6                         | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 3  | 18                        | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 5  | 70                        | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 7  | 671                       | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 9  | 6,400                     | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 11 | 72,946                    | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 13 | 795,592                   | `crates/sat-explore/tests/r_k_inventory.rs`         |
-| 15 | 9,777,461                 | `crates/sat-explore/tests/r_k_inventory.rs`         |
+| 1  | 6                         | stale replay input, not current F4                  |
+| 3  | 18                        | stale replay input, not current F4                  |
+| 5  | 70                        | stale replay input, not current F4                  |
+| 7  | 671                       | stale replay input, not current F4                  |
+| 9  | 6,400                     | stale replay input, not current F4                  |
+| 11 | 72,946                    | same as current F4 from this point                  |
+| 13 | 795,592                   | same as current F4 from this point                  |
+| 15 | 9,777,461                 | `sat-explore` context; unchanged in F4 audit        |
 | 17 | 103,019,380               | `crates/sat-explore/tests/canon_size_class_k17_build.rs` |
-| 19 | **1,065,066,195**         | SFC1 landing, Grace Blackwell host, MEASURED 2026-05-24 (kernel-faithful; 128-bit baseline cross-check on the same host gives the identical value; RTX 4090 anchor differs by 2 forms — pre-existing, host-specific) |
+| 19 | **1,065,066,195**         | Grace Blackwell GPU frontier/Scheme A context, MEASURED 2026-05-24; RTX 4090 anchor differs by 2 forms |
 
 Growth-ratio sanity:
 
@@ -489,18 +488,20 @@ that is honest at N=10 has now been decided — the previously
 rejected via the integer-rationality acceptance check, and the
 remaining 7 honest pairs all return `no_solution (full rank)`.
 
-The D-algebraic / not low-order D-finite class conclusion from
-§13.11.21 is now **watertight at `r ≤ 3, d ≤ 2`**, exactly the
-strengthening predicted in the N=9 §"Next-step measurements" block.
+For the historical replay input, the low-order D-finite rejection reaches the
+intended `r ≤ 3, d ≤ 2` rigid-test boundary. Because the low-K prefix is stale,
+this is not yet a watertight conclusion for the current F4 count context.
 
-### Is K=21 needed to close the question definitively?
+### Is K=21 needed for the replay-input rectangle?
 
-For `r ≤ 3, d ≤ 2`: **no** — N=10 closes every honestly-testable
-pair in that rectangle.
+For `r ≤ 3, d ≤ 2` on the historical replay input: **no** — N=10 closes every
+honestly-testable pair in that rectangle. For the current F4 count context,
+the sequence must be regenerated and rerun before making the same claim.
 
 For `(r, d) ∈ {(2, 3), (3, 2), (3, 3)}`: yes — these remain
 underdetermined at N=10 and would only become honestly testable
-at N=13/N=14 (i.e. would require K=21 and K=23). However:
+at N=13/N=14/N=18 respectively. That means terms through K=25 for
+`(2, 3)`, K=27 for `(3, 2)`, and K=35 for `(3, 3)`. However:
 
 1. The progressive strictly-monotone tightening at every step
    N=8 → N=9 → N=10 has shown no candidate survives the
@@ -512,25 +513,23 @@ at N=13/N=14 (i.e. would require K=21 and K=23). However:
    not a D-finite one; D-finite GFs typically have `μⁿ · n^α`
    with rational α or `μⁿ · n^α · (log n)^β`, both incompatible
    with the observed nearly-constant log-ratios.
-3. K=21 is blocked on host RAM envelope per STATUS.md §2.1; the
-   measurement is expensive (estimated ~1 TB scratch + streaming
-   architecture) and the payoff is small — at best ruling out 3
-   more pairs out of an already-watertight closure at `d ≤ 2`.
+3. K=21+ is blocked on host RAM envelope per STATUS.md §2.1; the
+   measurements are expensive (estimated ~1 TB scratch + streaming
+   architecture once K=21+ is pursued) and the payoff is small — the
+   replay-input rectangle at `d ≤ 2` is already closed, while `d = 3`
+   would require much deeper terms.
 
-**Recommendation**: K=21 is *not needed to close O2*. The natural
-next step is to stop hunting for closed-form `|R_K|` at low order
-and treat the census as the numerical black-box that §13.11.21
-proposed. Measuring K=21 would be motivated by the
-streaming-frontier brief's primary goals (host-RAM-bounded
-enumeration), not by the D-finite question.
+**Recommendation**: regenerate the current F4 count-context sequence before
+using this script as active evidence. K=21 is still mainly motivated by the
+streaming-frontier brief's primary goals (host-RAM-bounded enumeration), not by
+the stale replay result.
 
 ## Pointers
 
 - Script: `crates/eqsat-synth-spike/tools/dfinite_guess.py`
-- Sequence source: `crates/sat-explore/tests/r_k_inventory.rs`,
-  `crates/sat-explore/tests/canon_size_class_k17_build.rs`, and
-  SFC1's kernel-faithful K=19 measurement (Grace Blackwell host,
-  2026-05-24)
+- Sequence source: historical NL3 replay input in
+  `crates/eqsat-synth-spike/tools/dfinite_guess.py`; do not attribute the
+  stale low-K prefix to current `r_k_inventory.rs`.
 - §13.11.19 G3 dead-end: `docs/research/k_minimal_synthesis_strategies.md`
 - §13.11.21 D-finite/D-algebraic conflation:
   `docs/research/k_minimal_synthesis_strategies.md`

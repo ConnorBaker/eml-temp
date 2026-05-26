@@ -31,6 +31,7 @@ rustsat-cadical = { workspace = true, optional = true }
 # (~6–7 min serial); parallel-by-shape collapses this to ~30–60 s
 # on the i9-13900K target.
 rayon = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 # Kernel-rule reduction oracle for narrowing-vs-approximate probes —

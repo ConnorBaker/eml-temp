@@ -231,8 +231,10 @@ Three things stop us from PROMOTING right now:
    composition, the LoC trade-off vs. the FST hash-cons pipeline is
    unknown.
 
-**Action item:** add a row to `STATUS.md §3` referring to this doc,
-and gate a Stage-A K=3/K=5 prototype on completing the §6 fraction
+**Action item:** record the MTT status in `docs/research/README.md`,
+`docs/research/ONBOARDING.md`, or `docs/research/not_pursued.md`
+rather than `STATUS.md`, which is now reserved for streaming/frontier
+work. Gate a Stage-A K=3/K=5 prototype on completing the §6 fraction
 measurement (Step 1) first. The measurement is ~50 LoC against the
 existing `canonical_eml` Rust function — count how many K=7 / K=9 /
 K=11 canonical-form outputs would be missed by an MTT that skips

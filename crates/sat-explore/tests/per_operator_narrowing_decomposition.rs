@@ -139,6 +139,7 @@ enum RootKind {
     Var0,
     Var1,
     NegInf,
+    PosInf,
     Zero,
     Undef,
     Exp,
@@ -150,11 +151,12 @@ enum RootKind {
 }
 
 impl RootKind {
-    const ALL: [RootKind; 12] = [
+    const ALL: [RootKind; 13] = [
         RootKind::One,
         RootKind::Var0,
         RootKind::Var1,
         RootKind::NegInf,
+        RootKind::PosInf,
         RootKind::Zero,
         RootKind::Undef,
         RootKind::Exp,
@@ -172,6 +174,7 @@ fn root_kind(c: &Canon) -> RootKind {
         Canon::Var0 => RootKind::Var0,
         Canon::Var1 => RootKind::Var1,
         Canon::NegInf => RootKind::NegInf,
+        Canon::PosInf => RootKind::PosInf,
         Canon::Zero => RootKind::Zero,
         Canon::Undef => RootKind::Undef,
         Canon::Exp(_) => RootKind::Exp,
@@ -462,7 +465,13 @@ fn try_narrow(t: &Canon, k: usize) -> Option<DecompositionResult> {
             })
         }
         // Leaves: K-minimal forms at K=1 only.  Not narrowable.
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => None,
+        Canon::One
+        | Canon::Var0
+        | Canon::Var1
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::Undef => None,
     }
 }
 

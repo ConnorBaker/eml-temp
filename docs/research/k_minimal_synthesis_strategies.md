@@ -172,7 +172,7 @@ results."
 | B | SyGuS (CVC4-SyGuS, EUSolver, Brahma) | **PARTIAL** | No published solver reaches solution-size > ~20; borrow *observational equivalence* (Albarghouthi 2013, Udupa 2013) as a pruning trick |
 | C | Risch / Bronstein symbolic integration | **NO as algorithm** | Risch decides antidifferentiation not synthesis; no "Risch for synthesis" exists. Useful for tower-structure intuition (see H) |
 | D | Equality saturation (egg / egglog) | **PARTIAL** | E-graph blow-up before K=30 is the killer; saturation impossible but budgeted extraction is plausible. Already in-tree as audit oracle |
-| E | Meet-in-the-middle / bidirectional (Bansal-Aiken, STOKE, LENS) | **YES, HIGH PRIORITY** | Halves the exponent; the critical enabler is a fast backward operator |
+| E | Meet-in-the-middle / bidirectional (Bansal-Aiken, STOKE, LENS) | **TRACK only for bounded/deterministic inverse or abstract-pruning prototypes** | Pure MITM/MEET does not halve the exponent for EML without a finite backward operator |
 | F | Neural program synthesis (DeepCoder, RobustFill, AlphaProof) | **DEPENDS** | Heuristic prior collapses search in practice but no completeness guarantee — fatal for *provable* K-minimality |
 | G | Universal algebra / clone theory | **NO for algorithms** | EML's clone is over infinite ℝ→ℝ; Post's lattice machinery is finite-base |
 | H | Differential algebra / Risch tower structure | **YES, LOW COST** | Tower height (# nested exp/log layers) gives a *true* K lower bound for any target; polynomial to compute |
@@ -1481,13 +1481,8 @@ sufficiently captured by what rounds 1-4 already considered.
 - `rustsat-cadical` bundles CaDiCaL 1.9.5 C++ source and statically
   links via the `cc` crate. Build is self-contained.
 - `bindgen` (transitive dep) needs `libclang` available at
-  `LIBCLANG_PATH`. The system Ubuntu `/usr/lib/llvm-18/libclang.so.1`
-  needs `libstdc++.so.6` which the cuda shell's `LD_LIBRARY_PATH`
-  override hides. Fix: add `pkgs.llvmPackages_latest.libclang.lib`
-  to the cuda devShell, export `LIBCLANG_PATH` in shellHook.
-- The default (non-cuda) shell does NOT have the required toolchain
-  — building `sat-explore` requires `nix develop .#cuda`. Acceptable
-  because this whole workstream is downstream of GPU work anyway.
+  `LIBCLANG_PATH`; as of 2026-05-25 both default and cuda devShells
+  provide nixpkgs `libclang` plus the GCC runtime in `LD_LIBRARY_PATH`.
 - Build wall-clock: ~30s cold for CaDiCaL + ~10s for the Rust crate.
   Subsequent rebuilds are incremental.
 - Test wall-clock: < 10ms for both tests combined.
@@ -2352,8 +2347,8 @@ transfer.
 Integration cost (per the deep dive):
 - C++ FFI: 2-3 weeks (requires vendoring `cadical_sms` + propagator)
 - Subprocess: ms-scale overhead per solve; only viable at K ≥ 11
-- Rust port: 4-8 weeks (no IPASIR-UP propagator API in Rust SAT
-  ecosystem)
+- Rust port: 4-8 weeks (`rustsat-cadical`'s high-level API does not
+  expose IPASIR-UP propagators; lower-level Rust CaDiCaL bindings exist)
 
 **Verdict: drop SMS. Add a single static `pos(Var0) < pos(Var1)`
 ordering clause for symmetric targets in the existing SAT prototype.**
@@ -7167,22 +7162,28 @@ alone, so the prototype falls back to brute-force K=7 enumeration
 (1280 trees, trivial). The class-change is the OUTER step, not the
 recursive one.
 
-**MEASURED 2026-05-24 on i9-13900K**
+**HISTORICAL PRE-FIX MEASUREMENT 2026-05-24 on i9-13900K**
 (`crates/sat-explore/tests/narrowing_k15_add.rs`):
 
 | Variant | Wall-clock | Speedup vs §13.11.18 baseline |
 |---|---:|---:|
 | K=15 add per-shape parallel (raw) | 267 s | 1× |
 | K=15 add per-shape parallel pruned (Items 8+31) | 11.37 s | 23.5× |
-| **K=15 add narrowing (Spike A)** | **227.7 µs** | **~49,938×** |
+| **K=15 add narrowing (Spike A, pre-fix)** | **227.7 µs** | **~49,938×** |
+
+Later auditing found a mirror soundness bug in this spike path. The current
+post-fix release replay is the project-level evidence: K=15 Add
+`1.557867 ms / 7,298x`, K=11 Sub `71.648 us / 12,533x`, and K=11 Ln
+`1.972 ms / 456x` (§13.11.23).
 
 Memo-table size: 3 entries at termination — exactly the structural
 decomposition (`(Add(Var0,Var1), 15)`, `(Ln(Var0), 7)`,
 `(Exp(Sub(0,Var1)), 7)`). The reconstructed tree byte-for-byte equals
 the K=15 add reference from `bases/eml/reductions.csv:6`.
 
-**Verdict**: **CLASS-CHANGE CONFIRMED for non-Sub-rooted targets.**
-The 49,938× speedup is not a constant-factor SAT-solver win — it's
+**Historical verdict**: **CLASS-CHANGE CONFIRMED for non-Sub-rooted
+targets, with the old speedup now retained only as pre-fix context.**
+The post-fix speedup is not a constant-factor SAT-solver win — it's
 the algorithm operating on a fundamentally different search space.
 Instead of enumerating 28M raw (shape, leaves) tuples or 906k pruned
 ones, narrowing visits **3 canon-tagged sub-problems**.
@@ -7244,15 +7245,19 @@ infinite-GB obstacle**:
 **Result**: of the three class-change candidates, **two are dropped
 with structural proof** (FTA-intersection via equivalence to frontier-DP;
 operadic-OGF via infinite GB), and **one is empirically confirmed
-class-changing** (narrowing for non-Sub-rooted targets, 49,938×
-measured speedup). The narrowing path is the load-bearing
-class-change result for the project.
+class-changing** (narrowing for non-Sub-rooted targets). The original
+49,938× measurement in this section is historical pre-fix context; the
+current post-fix release replay is 7,298× / 12,533× / 456× on the
+audited K=15 Add, K=11 Sub, and K=11 Ln targets. The narrowing path
+remains the load-bearing class-change result for the project.
 
 ##### Implications for K=17+ scaling
 
 The narrowing class-change gives us:
 
-- **K=15 add: 227.7 µs** (was 267 s raw; 11.37 s post-prune)
+- **K=15 add**: current post-fix release replay 1.557867 ms
+  (historical pre-fix run: 227.7 µs; raw baseline 267 s; pruned-SAT
+  baseline 11.37 s)
 - **K=17 mul** (target `Mul(Var0, Var1)`, K=17 minimal per CLAUDE.md):
   Mul-at-root is narrowing-unique via interior SubLnLn — same
   structural property → projected sub-second wall-clock
@@ -7288,8 +7293,10 @@ After §13.11.19 the user pushed: "do another adversarial pass" + "research math
 
 ##### G1 — Sub-rooted narrowing CLASS-CHANGE confirmed
 
+Historical extension run:
 `crates/sat-explore/tests/narrowing_k11_sub.rs`: K=11 `Sub(Var0, Var1)`
 in **70.4 µs** vs 0.898 s Pumpkin = **12,494×**. 3-entry memo.
+The current audited release replay is **71.648 µs / 12,533x**.
 
 Decomposition: `Sub(Var0, Var1) → EML(Ln(Var0), Exp(Var1))` via the
 default Sub-not-collapse case (EML's definition `Sub(Exp(x), Ln(y))`
@@ -7319,11 +7326,12 @@ kernel-approximate rules; the kernel-faithful canon of the K=17 mul
 reference tree is `Recip(Mul(Recip(Var0), Recip(Var1)))` not Mul(V0, V1).
 
 **Post-G2 corrected wall-clocks**:
-- K=15 Add: 1.47 ms (vs original 227.7 µs — the 6.4× regression is from
-  multi-split architecture + size-class fast-fail overhead; still
-  7,751× class-change).
-- K=11 Sub: 71.9 µs (12,494×).
-- K=11 Ln: 1.96 ms (459×).
+- K=15 Add: historical post-G2 1.47 ms (vs original 227.7 µs);
+  current audited release replay is 1.557867 ms / 7,298x.
+- K=11 Sub: historical post-G2 71.9 µs; current audited release replay is
+  71.648 µs / 12,533x.
+- K=11 Ln: historical post-G2 1.96 ms; current audited release replay is
+  1.972 ms / 456x.
 - K=17 Mul: 28.7 ms (correctly infeasibility).
 
 ##### G3 — STG / Top-DAG as rewriting substrate: DROP
@@ -7369,8 +7377,9 @@ Per Baader-Giesl arXiv:2412.06047 (corrected from earlier mis-attribution
 - Confluent length-reducing TRS: **P-complete**
 - Confluent KBO-terminating TRS: **PSPACE-complete**
 - Confluent polynomial-order-terminating TRS: **N2EXPTIME-complete**
-  (NEXPTIME for linear poly orders). EML uses polynomial-order
-  termination, so this is our worst-case floor.
+  (NEXPTIME for linear poly orders). EML transfer is conditional until the
+  local polynomial-order termination mapping is explicit; treat this as a
+  worst-case warning, not a proved EML lower bound.
 
 AC-matching ALONE is NP-complete (Benanav-Kapur-Narendran 1985).
 
@@ -7385,7 +7394,7 @@ The user pushed for "another adversarial pass over all of them" and
 
 ##### A0 — Adversarial narrowing stress test: ZERO BUGS
 
-`tests/narrowing_adversarial.rs` (1048 LoC): **169 target/K pairs**
+`tests/narrowing_adversarial.rs`: **169 target/K pairs**
 across 10 categories. Categories: deeply-nested Sub, repeated leaves
 (SubSelf etc.), mixed-operator, K-boundary, Sub-rooted non-trivial,
 random |R_11| samples for each root operator, non-K-minimal narrowing,
@@ -7480,9 +7489,12 @@ non-pursued approaches. In-repo:
 - Streaming/external memory as class-change — engineering only
 - ~30 prior items per `not_pursued.md`
 
-**Complexity floor**: N2EXPTIME worst-case for EML; PSPACE-complete if
-reformulable to KBO. Average-case can still be polynomial (narrowing's
-empirical behavior is consistent with this).
+**Complexity warning**: polynomial-order termination can be N2EXPTIME in the
+source literature, and KBO reachability can be PSPACE-complete, but these are
+not proved lower bounds for this EML search. Treat them as conditional
+transfer risks until the exact local reduction is written down. Average-case
+can still be polynomial (narrowing's empirical behavior is consistent with
+this).
 
 **Round-5 open questions in progress** (4 parallel agents):
 - V1 (Haiku): systematic citation verification of literature_index.md
@@ -7524,8 +7536,8 @@ docs/kernel_approximate_inversion.md`): 12 rules across 4 classes,
 NONE structurally invertible. Side-finding: the identity
 `Recip(Mul(Recip(x), Recip(y))) ≡ Mul(x, y)` is actually
 **kernel-FAITHFUL** (the `recip_mul` rule), not approximate as G2
-originally claimed. The sat-explore mirror's `canonical_recip` is
-MISSING this case — a soundness gap. **NL2 round-6 is applying the fix.**
+originally claimed. The sat-explore mirror's `canonical_recip` was missing this
+case — a soundness gap. **NL2 landed the fix with no K≤15 count shifts.**
 
 **K=17 Mul ref tree probe** (`tests/narrowing_k17_mul_approximate.rs`):
 under kernel-faithful, canonicalizes to long
@@ -7536,8 +7548,9 @@ even after the canonical_recip fix.
 
 **Round-6 follow-ups**:
 
-- **NL1 — MEASURED 2026-05-24, NEGATIVE RESULT (strengthens O2).**
-  D-finite re-guess at 9 terms with the kernel-faithful
+- **NL1 — MEASURED 2026-05-24, NEGATIVE RESULT for the historical replay
+  input at N=9 (strengthens O2).** D-finite re-guess at 9 terms with the
+  context-sensitive
   `|R_17| = 103,019,380`. Every honestly-testable `(r, d)` returns
   `no_solution (full rank)`: 7 ruled-out pairs at N=9 vs 6 at N=8.
   The O2 (r=1, d=3) zero-slack curve-fit is now **overdetermined**
@@ -7557,13 +7570,11 @@ even after the canonical_recip fix.
   system ranks, and next-measurement schedule in
   `docs/research/dfinite_guess_results.md` § "Updated sweep with
   9 terms"; reproducer at
-  `crates/eqsat-synth-spike/tools/dfinite_guess.py`. **Net verdict:
-  `|R_K|` is not D-finite of order `r ≤ 3` with polynomial degree
-  `d ≤ 3` that is honestly testable on the current 9-term prefix —
-  the D-algebraic / not-low-order-D-finite class conclusion from
-  §13.11.21 is reinforced, not displaced.**
-- **NL1b — MEASURED 2026-05-24, NEGATIVE RESULT (closes O2 watertight
-  at r ≤ 3, d ≤ 2).** D-finite re-guess at 10 terms with the
+  `crates/eqsat-synth-spike/tools/dfinite_guess.py`. **Net verdict for the
+  replay input:** no honestly testable low-order candidate survives at N=9.
+  This is not current F4-context evidence until the sequence is regenerated.
+- **NL1b — MEASURED 2026-05-24, NEGATIVE RESULT for the historical replay
+  input at r ≤ 3, d ≤ 2.** D-finite re-guess at 10 terms with the
   SFC1-landed kernel-faithful `|R_19| = 1,065,066,195` (Grace
   Blackwell host, set-identity verified against the same-host 128-bit
   baseline; RTX 4090 anchor differs by 2 forms — pre-existing
@@ -7583,10 +7594,12 @@ even after the canonical_recip fix.
   `no_solution` + 2 `non_integer_forward`) vs 7 at N=9 vs 7 at N=8.
   Growth ratio `|R_19|/|R_17| = 10.34` confirms the 10–12× plateau,
   reinforcing the `c·μⁿ·n^{−3/2}` algebraic-OGF asymptotic from
-  §13.11.19. **The D-algebraic / not-low-order-D-finite conclusion
-  is now watertight at `r ≤ 3, d ≤ 2`** — exactly the strengthening
-  predicted in the N=9 NL1 "Next-step measurements" block. K=21 is
-  *not needed to close O2*; the remaining underdetermined pairs
+  §13.11.19. **For this replay input, the D-algebraic /
+  not-low-order-D-finite conclusion reaches the intended rigid-test boundary
+  at `r ≤ 3, d ≤ 2`; it must be regenerated before being used as current F4
+  evidence** — exactly the strengthening predicted in the N=9 NL1
+  "Next-step measurements" block. For the replay input, K=21 is
+  not needed for the `r ≤ 3, d ≤ 2` rectangle; the remaining underdetermined pairs
   `(2, 3)`, `(3, 2)`, `(3, 3)` would only become honestly testable
   at N=13/14, and three separate integer-rationality rejections at
   three successive rigid-test boundaries have driven the base rate
@@ -7594,11 +7607,10 @@ even after the canonical_recip fix.
   sweep table, explicit recurrences, and rationality verdicts in
   `docs/research/dfinite_guess_results.md` § "N=10 sweep with K=19";
   reproducer at `crates/eqsat-synth-spike/tools/dfinite_guess.py`
-  (now pinned to the 10-term sequence). **Net verdict: `|R_K|` is
-  not D-finite of order `r ≤ 3` with polynomial degree `d ≤ 2` —
-  no candidate survives 0-slack acceptance — and the closed-form
-  low-order P-recursive hunt is closed in favor of treating `|R_K|`
-  as a numerical black-box per §13.11.21.**
+  (now pinned to the 10-term sequence). **Net verdict for the replay input:**
+  no low-order candidate survives 0-slack acceptance at `r ≤ 3, d ≤ 2`. Current
+  F4-context evidence requires regenerated provenance before making the same
+  claim.
 - **NL2 — MEASURED 2026-05-24, LANDED with NO |R_K| shifts.**
   `canonical_recip` mirror fix in `crates/sat-explore/src/k5.rs:495-510`
   adds `Canon::Mul(a, b) => canonical_mul(canonical_recip(*a), canonical_recip(*b))`
@@ -7607,9 +7619,10 @@ even after the canonical_recip fix.
   against the kernel-faithful Mul rule set; no additional changes needed.
 
   **All 128 non-ignored sat-explore tests pass post-fix.** Critically:
-  the K=15 add (7,541× speedup), K=11 sub (12,262× speedup), K=11 ln
-  (459×), K=17 Mul (correctly infeasible in 100 ms), 169-probe adversarial
-  battery, and Items 8+31 prune tests ALL still pass.
+  the K=15 add, K=11 sub, K=11 ln, K=17 Mul (correctly infeasible in
+  100 ms), 169-probe adversarial battery, and Items 8+31 prune tests ALL
+  still pass. The historical NL2 speedups were 7,541× / 12,262× / 459×;
+  the current audited release replay is 7,298× / 12,533× / 456×.
 
   **|R_K| measurements UNCHANGED at K≤15** (re-measured before/after):
   - K=1..13: 4, 13, 85, 722, 7010, 72946, 795592 (identical)
@@ -7637,22 +7650,22 @@ even after the canonical_recip fix.
 
 #### 13.11.22 net state (post-round-5, mid-round-6)
 
-**LANDED CLASS-CHANGES** (1): Narrowing for kernel-faithful K-feasible
-targets, 169-probe adversarial-validated.
+**LANDED CLASS-CHANGES** (1): Narrowing for `sat-explore`
+representable-subset K-feasible targets, 169-probe adversarial-validated.
 
 **ANCHORS** (citation-independent measurements):
-| K | \|R_K\| (kernel-faithful) | Source |
+| K | \|R_K\| | Source/context |
 |---|---|---|
-| 1-15 | 6, 18, 70, 671, 6400, 72946, 795592, 9777461 | `tests/r_k_inventory.rs` |
-| 17 | 103,019,380 | `tests/canon_size_class_k17_build.rs` (NEW) |
-| 17 (GPU faithful+approximate) | 9.14×10⁷ | CLAUDE.md anchor |
-| 19 | 1,065,066,195 | SFC1 landing, Grace Blackwell host, MEASURED 2026-05-24 (kernel-faithful; 128-bit same-host baseline confirms; RTX 4090 anchor differs by 2 forms — pre-existing host-specific) |
-| 21 | unmeasured | Blocked on RAM per STATUS.md §2.1; *no longer required* to close O2 (NL1b watertight at r ≤ 3, d ≤ 2) |
+| 1-15 | 4, 13, 85, 722, 7010, 72946, 795592, 9777461 | `sat-explore` exact-with-Undef / representable-subset context |
+| 17 | 103,019,380 | historical `sat-explore` K17 anchor; context-sensitive |
+| 17 (GPU frontier first-at-K/non-Undef) | 9.14×10⁷ | CLAUDE.md anchor |
+| 19 | 1,065,066,195 | GPU frontier/Scheme A context, Grace Blackwell host, MEASURED 2026-05-24; RTX 4090 anchor differs by 2 forms |
+| 21 | unmeasured | Blocked on RAM per STATUS.md §2.1; not required for the replay-input `r ≤ 3, d ≤ 2` D-finite rectangle, but current-context evidence requires regeneration first |
 
 **Soundness gaps in `sat-explore` mirror** (discovered as bycatch):
 1. G2: Ln narrowing required `canonical_recip(canonical_recip(arg))`
    composition — FIXED in `narrowing.rs`
-2. O3: `canonical_recip` missing `RecipMul` case — fix in progress (NL2)
+2. O3: `canonical_recip` missing `RecipMul` case — FIXED in NL2 with no K≤15 count shifts
 
 **Cumulative DROP count** (~12 distinct candidates, all with structural
 proofs documented in `not_pursued.md`).
@@ -7695,18 +7708,19 @@ and the blocker (if any) that would re-open the investigation.
 
 ##### 13.11.23.1 Narrowing class-change (LANDED)
 
-- **Approach**: per-operator backward narrowing on the kernel-faithful
-  canonicalization mirror. Each canonical root operator gets a
+- **Approach**: per-operator backward narrowing on the `sat-explore`
+  representable-subset canonicalization mirror. Each canonical root operator gets a
   source-rule-inverse table (Add→SubXSubZeroY, Exp→SubXZero default,
   Recip→SubXZero default, Mul→SubLnLn interior, Ln→3-rule fan-in, Sub→
   default-fallthrough irreducibility predicate per López-Rueda-
   Escobar-Sapiña arXiv:2307.06348). Memoize on (canon, K_target).
   Fall back to brute-force enumeration at K ≤ 9 base cases.
-- **Result**: K=15 Add(Var0, Var1) in 1.47 ms = **7,541×** vs the
-  11.37 s pruned-SAT baseline (post-NL2 mirror fix; original was
-  227 µs / 49,938× but relied on a soundness bug). K=11 Sub: 71.9 µs
-  (12,494×). K=11 Ln: 1.96 ms (459×). K=17 Mul (kernel-faithful):
-  correctly infeasible in 28.7 ms. 169-probe adversarial battery
+- **Result**: current post-fix release timing gives K=15 Add(Var0, Var1)
+  in 1.56 ms = **7,298×** vs the 11.37 s pruned-SAT baseline
+  (original was 227 µs / 49,938× but relied on a soundness bug).
+  K=11 Sub: 71.6 µs (**12,533×**). K=11 Ln: 1.97 ms (**456×**).
+  K=17 Mul remains infeasible in the `sat-explore` representable subset.
+  169-probe adversarial battery
   (`narrowing_adversarial.rs`) caught 0 bugs across 10 categories.
   9 extended targets (Sub-rooted non-trivial, deeply-nested Ln,
   Recip-of-complex, mixed-operator, repeated-leaf) all PROMOTE.
@@ -7901,12 +7915,16 @@ and the blocker (if any) that would re-open the investigation.
 - **Reproducer**: `cargo test -p sat-explore --test
   smallest_grammar_lower_bound`.
 
-##### 13.11.23.8 D-finite |R_K| recurrence at low order (DROPPED watertight)
+##### 13.11.23.8 D-finite |R_K| recurrence at low order (DROPPED for stale replay input)
 
 - **Approach**: Yurkevich arXiv:2209.03059 rigid-test sweep across
   `(r, d) ∈ [1, 3] × [0, 3]` for a P-recursive recurrence on |R_K|.
   At N=8 (K=1..15), N=9 (+K=17), N=10 (+K=19) — successively
   expanding the honest-test region.
+- **2026-05-25 audit caveat**: this block is a historical NL3 replay. The
+  input prefix is stale relative to the current F4-verified low-K counts, so
+  the conclusion below must not be promoted as a watertight result for the
+  current count context until rerun.
 - **Result** (three rounds: O2 / NL1 / NL3):
   - **N=8**: 6 (r,d) pairs ruled out (full rank); (1,3) zero-slack
     "candidate" but forward iteration produces 10¹⁷-denominator
@@ -7922,13 +7940,10 @@ and the blocker (if any) that would re-open the investigation.
   asymptotic + the operadic-OGF DROP all converge on
   D-ALGEBRAIC-NOT-LOW-ORDER-D-FINITE. The prior probability of a
   real low-order D-finite recurrence is now ≈ 0.
-- **Decision**: DROP. **WATERTIGHT at r ≤ 3, d ≤ 2.**
-- **Blocker for re-investigation**: K=21 would only enable
-  (2,3)/(3,2)/(3,3) honest tests at N=13/14 — and after three
-  integer-check rejections, the base rate for a real low-order
-  D-finite recurrence has gone to zero. K=21 measurement is no
-  longer needed for this question. It's only motivated by
-  streaming-frontier engineering.
+- **Decision**: DROP for the replay input. Current-context D-finite rejection
+  remains pending on regenerated provenance.
+- **Blocker for re-investigation**: regenerate the current sequence first;
+  K=21 would only enable (2,3)/(3,2)/(3,3) honest tests after more terms.
 - **Reproducer**: `python3 crates/eqsat-synth-spike/tools/
   dfinite_guess.py`.
 
@@ -7960,14 +7975,19 @@ and the blocker (if any) that would re-open the investigation.
 ##### 13.11.23.10 Build-speedup (LANDED)
 
 - **Approach** (per `docs/research/build_speedup.md`):
-  1. Tier 1: `[profile.test-fast]` + `cubin_freshness_mtime` gate
-  2. Tier 2: `gpu-bases-full` feature (default off, 4 TUs vs 70)
+  1. Tier 1: `[profile.test-fast]` / `[profile.dev-fast]` applied;
+     `cubin_freshness_mtime` remains a follow-up
+  2. Tier 2: `gpu-bases-full` feature (default off; five generated EML
+     kernels plus scatter vs the full per-basis kernel zoo)
   3. Tier 2: `sat` feature gate in `sat-explore` (skip CaDiCaL build)
   4. Tier 3: `egglog` feature gate in `expr-dag` (default on for
      compat; off for fast iteration)
-- **Result**: cold gpu-search release build **38m+ → 3m 44s** (BT5-fg
-  validated via `/tmp/eml_only_build.log` exit 0, 6.16 GB peak RSS).
-  Independent verification of the foreground work. `expr-dag` without
+- **Result**: cold gpu-search release build improved from the historical
+  all-bases **38m+** path to an EML-default path. The original BT5 foreground
+  run measured **3m44s** via `/tmp/eml_only_build.log` (exit 0, 6.16 GB peak
+  RSS); the later isolated E2 audit measured the default `gpu-search --lib`
+  release build at **4m47.41s** with 6.3 GB max RSS and a no-op rebuild at
+  0.07s. `expr-dag` without
   egglog: 0.22 s (was multi-minute). `sat-explore --no-default-features`:
   drops ~3 min user-time saved (CaDiCaL bindgen + C++ build elided).
 - **What it taught us**: the dominant cost is nvcc (70 TUs × 2.5 min)
@@ -7984,28 +8004,397 @@ and the blocker (if any) that would re-open the investigation.
   with test-harness audit; not applied this round.
 - **Reproducer**: per `docs/research/build_speedup.md` §Reproducer.
 
+##### 13.11.23.11 Proof-producing SAT smoke (LANDED, externally checked)
+
+- **Implementation**: `crates/sat-explore/tests/k11_sub_proof_smoke.rs`.
+  The ignored integration test builds exact-size CNFs over the K=11
+  two-variable alphabet for K=1/3/5/7 and shape-sharded K=9.
+  It attaches CaDiCaL binary-DRAT tracing to every UNSAT solve, writes a
+  temporary DIMACS CNF, hashes it, checks each binary proof with nixpkgs
+  `drat-trim -i -L`, emits LRAT, records check time and SHA-256 hashes, then
+  removes the temporary CNF.
+- **Run**:
+  `nix develop .#cuda -c cargo test -p sat-explore --test k11_sub_proof_smoke k11_sub_minimality_binary_drat_smoke -- --ignored --nocapture`
+- **Measured 2026-05-25**: 18 proof records, 106,549,946 total binary-DRAT
+  bytes, 46,193,900 total LRAT bytes, 14/14 K=9 shape shards covered exactly
+  once, all checked by `drat-trim -i -L`. Debug test wall-clock with LRAT
+  checking: 29.26 s. Manifest + summary:
+  `target-audit/proof-smoke/k11_sub_minimality/{manifest.tsv,summary.json}`.
+- **Replay verifier**:
+  `nix develop .#cuda -c cargo test -p sat-explore --test k11_sub_proof_smoke k11_sub_minimality_replay_manifest_verifier -- --ignored --nocapture`
+  passed in 20.27 s. The verifier regenerates each CNF from the manifest,
+  compares the CNF/proof/LRAT SHA-256 hashes and byte counts, re-checks
+  binary DRAT with `drat-trim -i`, and independently checks LRAT with
+  `lrat-check`.
+- **Replay CLI**: `crates/sat-explore/src/proof_artifact.rs` and
+  `crates/sat-explore/src/bin/proof_replay.rs` factor the replay-critical
+  manifest parser, exact CNF regeneration, DRAT replay, LRAT replay, and
+  SHA-256 verification out of the ignored test. The library now also
+  classifies manifest coverage by finite expansion of the K=9 leaf-cube
+  cover, including row count, uncovered assignments, overlap assignments,
+  maximum cover multiplicity, and disjointness. Replay distinguishes the 18-row
+  `coverage=complete-k<11-lower-bound` artifact from a complete single
+  shape-shard split, arbitrary complete cube covers, and partial
+  completion-cube subspaces. The same classification can be run without
+  replaying proofs via
+  `proof_replay coverage <artifact-dir|manifest.tsv>`; `coverage-json`
+  emits finite coverage metadata as structured JSON for later
+  proof-composition tooling, but it now explicitly records
+  `scope=coverage-metadata-only` and `proof_replayed=false`. Use
+  `proof_replay replay-json <artifact-dir|manifest.tsv>` when downstream
+  tooling needs a structured report after full DRAT/LRAT/`lrat-check`/
+  `cake_lpr` replay succeeds. Reproducer:
+  `nix develop .#cuda -c cargo run -p sat-explore --bin proof_replay -- replay target-audit/proof-smoke/k11_sub_minimality`
+  passed on the 18-row minimality manifest, the complete shape-0 leaf split,
+  and both partial completion-cube manifests.
+- **Soundness guards in the smoke**: the checked-in K=11 reference witness
+  and solver-produced witness both post-check to `Sub(Var0, Var1)`. For each
+  lower exact size, the test brute-forces the canonicalization mirror and
+  aborts on either an exact target hit or a polynomial-hash collision before
+  trusting the fingerprint CNF result.
+- **Target-hash blocking encoding (measured win, 2026-05-26)**:
+  `proof_artifact.rs` now supports an explicit manifest `encoding_variant`.
+  Legacy rows default to `hash-implication-v1`; new rows can use
+  `target-hash-blocking-v1`, which projects the fixed target hash into one
+  blocking clause per nonmatching compatible `(shape, leaves)` assignment
+  instead of emitting 31 hash-bit implications for every assignment and relying
+  on later unit pins. New manifests write proof/LRAT paths relative to
+  `manifest.tsv` and include `path_base=manifest-dir` plus
+  `cake_lpr_checker_variant=cake_lpr`; the parser falls back to
+  repo-root-relative legacy paths and default checker metadata for older
+  artifacts. Reproducer:
+  `nix develop .#cuda -c cargo test -p sat-explore --test k11_sub_proof_smoke k11_sub_minimality_exact_blocking_smoke -- --ignored --nocapture`.
+  The resulting five-row full K<11 lower-bound artifact at
+  `target-audit/proof-smoke/k11_sub_minimality_blocking_eval/` replays as
+  `coverage=complete-k<11-lower-bound` with exact sizes `1,3,5,7,9`.
+  Totals: 16,063 clauses, 187,845 DRAT bytes, 542,058 LRAT bytes, 0.027 s
+  solver time, 0.280 s recorded `drat-trim -i -L`, and 0.087 s direct
+  `lrat-check`, versus the older 18-row hash-implication package's
+  6,268,705 clauses, 106,549,946 DRAT bytes, 46,193,900 LRAT bytes, and
+  218.01 s recorded proof-check time. A focused shape-10 run
+  (`k9_shape10_exact_blocking_shard_smoke`) writes
+  `target-audit/proof-smoke/k11_sub_shape10_blocking_eval/` and replays as a
+  complete disjoint 1024/1024 shape shard with one row, 1,095 clauses,
+  9,968 DRAT bytes, 37,142 LRAT bytes, 0.0025 s solver time, and 0.056 s
+  recorded proof-check time; the prior unsplit shape-10 hash-implication shard
+  was 7,568,201 DRAT bytes and 18.76 s. This changes the immediate priority:
+  optimize/prove the projected encoding and semantic side certificate before
+  adding more equality cube covers.
+- **Cube-split measurement**: the first shape/leaf cube split is negative.
+  `k9_shape0_leaf0_cube_split_binary_drat_smoke` split K=9 shape 0 into four
+  leaf-position-0 cubes and emitted
+  `target-audit/proof-smoke/k11_sub_cube_eval/{manifest.tsv,summary.json}`.
+  Aggregate cube artifacts were 29,698,982 DRAT bytes and 12,272,890 LRAT
+  bytes versus the unsplit shape-0 shard's 7,573,731 DRAT bytes and 3,275,879
+  LRAT bytes; aggregate recorded proof-check/LRAT time was 59.96 s versus
+  19.44 s. Replay verifier passed in 15.77 s and now reports
+  `coverage=complete-shape-shard internal=4 shape_id=0 split_leaf_pos=0`.
+  This split increases proof work, so future cube-and-conquer evaluation must
+  split on variables that materially simplify propagation rather than merely
+  partitioning the table.
+- **Complete shape-10 single-leaf split check**:
+  `k9_shape10_single_leaf_cube_splits_smoke` measured all five complete
+  four-row leaf-position splits for K=9 shape 10 and wrote per-leaf summaries
+  under `target-audit/proof-smoke/k11_sub_shape10_leaf_splits_eval/`. Replay
+  coverage classifies each leaf split as a disjoint 1024/1024 complete
+  shape-shard cover. All five are negative versus the unsplit shape-10
+  baseline. The best split is leaf 4: 29,695,142 DRAT bytes,
+  12,269,647 LRAT bytes, and 56.60 s recorded `drat-trim -i -L`, versus
+  unsplit shape 10's 7,568,201 DRAT bytes, 3,260,600 LRAT bytes, and
+  18.76 s. The split family therefore validates the coverage machinery but
+  does not preserve the partial-prefix propagation win.
+- **Adaptive prefix cover check**:
+  `k9_shape10_adaptive_prefix_cover_smoke` tested the natural first-mismatch
+  decision-tree cover around the fast prefix `(leaf0,leaf1,leaf2,leaf3) =
+  (0,0,1,0)`. This is a complete disjoint 13-row cover of all 1024 shape-10
+  leaf assignments: 12 complement cubes plus the known four-leaf prefix cube.
+  It is also negative. Aggregate artifacts are 84,481,814 DRAT bytes and
+  39,266,465 LRAT bytes, with 141.19 s recorded `drat-trim -i -L`, versus the
+  unsplit shape-10 shard's 7,568,201 DRAT bytes, 3,260,600 LRAT bytes, and
+  18.76 s. The four deepest prefix rows remain fast (~0.48-0.53 s each), but
+  the complement cubes dominate. This rules out a simple "fast prefix plus
+  first mismatch complement" cover as a proof-work reduction.
+- **Propagation-aware cube measurement**:
+  `k9_shape10_all_but_one_completion_cube_smoke` was initially named too
+  loosely: the code pins K=9 shape 10 plus all five leaf positions, enumerating
+  the last leaf as four complete assignment cubes around the known
+  `Ln(Var0)`-side prefix. The active table row is therefore fully determined
+  in each subproblem. The result is mixed but useful: aggregate proof bytes
+  increased versus unsplit shape 10 (22,855,292 DRAT bytes vs 7,568,201;
+  12,004,104 LRAT bytes vs 3,260,600), while aggregate recorded
+  proof-check/LRAT time dropped sharply (1.85 s vs 18.76 s; direct
+  `lrat-check` adds 0.74 s). This is a partial subspace proof, not a full
+  shape-shard split: 4/1024 leaf assignments are covered. Manifest + summary:
+  `target-audit/proof-smoke/k11_sub_propagation_cube_eval/{manifest.tsv,summary.json}`.
+  Replay verifier, including independent `lrat-check`, passed in 1.26 s and
+  reports `coverage=partial-cubes` with 4/1024 assignments for shape 10.
+- **True all-but-one prefix cube measurement**:
+  `k9_shape10_four_leaf_prefix_cube_smoke` pins the same shape-10 prefix
+  leaves 0..3 and leaves leaf 4 free, so one proof row covers the same 4/1024
+  assignments as the four fully pinned rows above. Measured 2026-05-25:
+  5,713,633 DRAT bytes, 3,001,019 LRAT bytes, recorded `drat-trim -i -L`
+  time 0.421 s, direct `lrat-check` 0.189 s, replay verifier passed in
+  1.24 s, and `proof_replay coverage` reports
+  `shape_cube_coverage=internal=4:shape_id=10:covered=4/1024`. This corrects
+  the prior "all-but-one" interpretation and is the better local split for
+  this prefix. It still does not certify a whole shape shard. A complete
+  one-free-leaf prefix partition for one K=9 shape would need `4^4 = 256`
+  such rows; linear extrapolation from this row is about 1.46 GB DRAT,
+  768 MB LRAT, and 108 s of recorded `drat-trim` time for one shape shard
+  before considering all 14 K=9 shapes.
+- **Coarser prefix-cube scaling check**: increasing coverage by freeing more
+  leaves destroys most of the checker-time win. `k9_shape10_three_leaf_prefix_cube_smoke`
+  pins leaves 0..2 and covers 16/1024 assignments with 5,713,532 DRAT bytes,
+  3,002,540 LRAT bytes, 13.62 s recorded `drat-trim -i -L`, and 0.182 s
+  direct `lrat-check`. `k9_shape10_two_leaf_prefix_cube_smoke` pins leaves
+  0..1 and covers 64/1024 assignments with 7,405,059 DRAT bytes, 3,015,700
+  LRAT bytes, 15.42 s recorded `drat-trim -i -L`, and 0.181 s direct
+  `lrat-check`. The unsplit shape-10 baseline is 7,568,201 DRAT bytes,
+  3,260,600 LRAT bytes, and 18.76 s recorded check time. Conclusion:
+  prefix cubes are only attractive when they make the table row essentially
+  unit-propagating; coarser prefixes approach the unsplit proof cost while
+  still failing to cover the full shape shard.
+- **Native CaDiCaL LRAT checker probe**: `k9_shape10_two_leaf_prefix_direct_lrat_checker_probe`
+  confirms the local `rustsat-cadical` build exposes `ProofFormat::Lrat`,
+  but the emitted 16,032,858-byte ASCII LRAT is rejected by nixpkgs
+  `lrat-check` (`lrat_check_success=false`, 0.161 s to reject). The prior
+  devshell had `drat-trim` and `lrat-check` only; no FRAT/GRAT/LIDRUP checker
+  was available. A follow-up Nixpkgs search (`frat|grat|lrat|drat|veripb|cake_lpr|cadical|kissat`,
+  filtered by package attr/name to avoid `grat` matching "integration") found
+  no `frat`, `grat`, `veripb`, `cake_lpr`, `lrat-check`, or `lrat-trim`
+  package attr; the only proof-checker package hit is still `drat-trim`.
+  Nixpkgs does package proof-capable solvers (`cadical` 3.0.0, `kissat`
+  4.0.4, `cryptominisat` 5.11.21 with FRAT output, and `picosat` with proof
+  support), so `pkgs.cadical`, `pkgs.kissat`, and `pkgs.cryptominisat` were
+  added to the devshell and probed directly. A toy UNSAT CNF's
+  `cadical --lrat --no-binary` proof is accepted by `lrat-check`, but the
+  real K=9 shape-10 two-leaf-prefix CNF is rejected even with
+  `--externallrat=true`: `lrat-check` sees an introduced variable outside the
+  original 121-variable DIMACS space (`122 -24 0`) and reports
+  `NOT VERIFIED`. The top missing checker, `cake_lpr`, is now packaged in the
+  local flake from `tanyongkiam/cake_lpr` and available in both devshells; a
+  tiny DRAT→LRAT proof prints `s VERIFIED UNSAT`. `frat-rs` is also now
+  packaged locally from `digama0/frat` and available in both devshells; both
+  the tiny contradictory CNF and the real K=9 shape-10 two-leaf-prefix CNF
+  pass `frat-rs from-drat` → `frat-rs elab` → `frat-rs lratchk` →
+  `cake_lpr`. A follow-up external-DRAT comparison on the same CNF wrote
+  `target-audit/proof-smoke/k11_sub_external_drat_compare_prefix2_eval/summary.json`:
+  Nixpkgs CaDiCaL 3.0 produced a 7,414,556-byte binary DRAT checked by
+  `drat-trim -i -L` in 15.23 s; the emitted 3,021,178-byte LRAT was again
+  rejected by `lrat-check`, but accepted by `cake_lpr`. Nixpkgs Kissat 4.0.4
+  produced a 7,403,632-byte binary DRAT, `drat-trim -i -L` took 14.91 s, and
+  the 3,017,492-byte LRAT passed both `lrat-check` and `cake_lpr`. Therefore
+  direct native LRAT/FRAT/LIDRUP/VeriPB output is not yet an acceptable
+  replacement without a compatible converter/checker, but the conservative
+  binary DRAT → `drat-trim -L` → `cake_lpr` path now works for both external
+  CaDiCaL and Kissat on the real prefix CNF. `lrat-check` should remain a fast
+  diagnostic checker, not the final authority for extended-variable LRATs.
+  The `frat-rs` comparison on the same DRAT proofs wrote
+  `target-audit/proof-smoke/k11_sub_external_frat_rs_compare_prefix2_eval/summary.json`:
+  binary DRAT → `frat-rs from-drat` → `frat-rs elab` produced the same
+  acceptance pattern (Kissat passes `frat-rs lratchk`, `lrat-check`, and
+  `cake_lpr`; CaDiCaL passes `frat-rs lratchk` and `cake_lpr`, but not
+  `lrat-check`) while cutting two-solver LRAT elaboration from 30.14 s to
+  11.25 s. The generated intermediate FRAT files total 30,693,738 bytes and
+  LRAT totals 6,030,327 bytes, nearly the same LRAT size as `drat-trim`.
+  A native CryptoMiniSat 5.11.21 FRAT probe on the same CNF wrote
+  `target-audit/proof-smoke/k11_sub_cryptominisat_frat_prefix2_eval/summary.json`:
+  solve time 0.430 s, native FRAT 48,012,208 bytes, `frat-rs elab` 3.70 s,
+  LRAT 3,008,883 bytes, and all three checkers (`frat-rs lratchk`,
+  `lrat-check`, `cake_lpr`) accept.
+  A GRAT comparison on the same external CaDiCaL/Kissat DRAT proofs wrote
+  `target-audit/proof-smoke/k11_sub_external_grat_compare_prefix2_eval/summary.json`:
+  total binary DRAT 14,818,188 bytes, total GRAT 2,865,681 bytes,
+  `gratgen -b` 7.12 s, and `gratchk unsat` 0.83 s; both rows are verified
+  UNSAT. The full existing 18-row K<11 manifest now has a checker-stack replay
+  at `target-audit/proof-smoke/k11_sub_checker_stack_replay/summary.json`:
+  retained LRAT is accepted by `cake_lpr`, post-hoc DRAT→FRAT→LRAT accepts
+  under `frat-rs lratchk`, `lrat-check`, and `cake_lpr` for all 18 rows, and
+  post-hoc DRAT→GRAT accepts under `gratchk unsat` for all 18 rows. Aggregate
+  post-hoc FRAT is 220,264,852 bytes with 91.39 s `frat-rs elab`; aggregate
+  GRAT is 22,610,911 bytes with 59.10 s `gratgen` and 6.01 s `gratchk`.
+  A native full-lower-bound CryptoMiniSat run wrote
+  `target-audit/proof-smoke/k11_sub_cryptominisat_frat_full/summary.json`:
+  all 18 rows are UNSAT with native FRAT, total solver time is 6.78 s, FRAT
+  bytes are 680,206,377, LRAT elaboration is 55.20 s, LRAT bytes are
+  44,073,000, and all rows pass `frat-rs lratchk`, `lrat-check`, and
+  `cake_lpr`.
+- **Checker packaging priorities from current sources**: SAT Competition 2025
+  requires UNSAT certificates and routes `proof.out` through DPR/cake_lpr,
+  GRAT, or VeriPB pipelines
+  ([SAT 2025 output format](https://satcompetition.github.io/2025/output.html)).
+  The highest-priority missing package was therefore `cake_lpr`; it is now
+  packaged locally. It is a CakeML/HOL4-verified LRAT/LPR checker, and the
+  competition instructions use
+  `drat-trim input.cnf input.drat -L input.lrat` followed by
+  `cake_lpr input.cnf input.lrat`
+  ([cake_lpr checker note](https://satcompetition.github.io/2025/downloads/checkers/cakelpr.pdf)).
+  `frat-rs`/FRAT tooling is now packaged and measured as the next
+  proof-conversion layer. The local result matches the paper's direction:
+  real-prefix DRAT→FRAT→LRAT is 2.7× faster than `drat-trim -i -L` for
+  LRAT emission on the two-solver comparison, and native CryptoMiniSat FRAT
+  emits LRAT in 3.70 s for one solver row. FRAT is designed to reduce
+  elaboration to LRAT (>84% median elaboration-time reduction and >94% median
+  peak-memory reduction in the FRAT paper)
+  ([FRAT LMCS 2022](https://lmcs.episciences.org/9357)). The VeriPB/CakePB
+  stack is also now packaged: `veripb` 3.0.2 builds from crates.io, and
+  `cake_pb`, `cake_pb_cnf`, and `cake_pb_wcnf` build from the CakePB assembly
+  release. Smoke test: `veripb --elaborate` on upstream `version3/rup`,
+  `veripb` rechecks the elaborated kernel proof, and `cake_pb` accepts it.
+  This is the candidate path for certified richer/PB reasoning if symmetry
+  breaking or cardinality reasoning moves out of clausal DRAT
+  ([VeriPB](https://veripb.org/),
+  [CakeML checkers](https://cakeml.org/checkers.html)).
+  GRAT (`gratgen` + `gratchk`) is packaged as an independent formally
+  verified DRAT-level cross-check. Smoke test: tiny CaDiCaL binary DRAT →
+  `gratgen -b` → `gratchk unsat` prints `s VERIFIED UNSAT`; the same pipeline
+  now also passes both the real prefix probe and all 18 existing lower-bound
+  proof rows. The 2025 checker note describes the same DRAT/binary-DRAT to
+  GRAT pipeline with a verified SML checker and competition-scale measurements
+  ([GRAT checker note](https://satcompetition.github.io/2025/downloads/checkers/grat.pdf)).
+  Upstream/current CaDiCaL and Kissat remain solver packages worth tracking:
+  CaDiCaL-SC2025 and Kissat-VSA were the top UNSAT solvers in the 2025 result
+  slides, while `kissat-sc2024` led the 2024 main track and CaDiCaL remained a
+  strong baseline
+  ([SAT 2025 slides](https://satcompetition.github.io/2025/satcomp25slides.pdf),
+  [SAT 2024 results](https://satcompetition.github.io/2024/results.html)).
+- **Propagation-aware control**: `k9_shape1_wrong_side_completion_cube_smoke`
+  repeats the same all-leaves-pinned structure with the `Ln`-like suffix on
+  the wrong side. It shows the same pattern: 22,855,292 DRAT bytes and
+  12,004,104 LRAT bytes versus the unsplit shape-1 shard's 7,571,694 DRAT
+  bytes and 3,275,129 LRAT bytes, but recorded proof-check/LRAT time drops
+  from 14.29 s to 1.80 s (direct `lrat-check`: 0.75 s). This supports the
+  narrower conclusion that completion cubes help checker time through
+  propagation, not artifact size; they still require explicit coverage
+  certificates before they can replace full-shape lower-bound shards. Replay
+  reports `coverage=partial-cubes` with 4/1024 assignments for shape 1.
+- **Proof-practice audit**: parallel source review confirms the conservative
+  path remains binary DRAT emission plus checked LRAT retention. `drat-trim`
+  documents binary DRAT input (`-i`) and LRAT output (`-L`)
+  ([drat-trim README](https://github.com/marijnheule/drat-trim)), while LRAT's
+  clause IDs/propagation hints make independent checking simpler than DRAT
+  ([Cruz-Filipe/Heule/Hunt/Kaufmann/Schneider-Kamp 2017](https://arxiv.org/abs/1612.02353)).
+  CaDiCaL 2.0 has broader native proof-format support including DRAT, LRAT,
+  FRAT, and VeriPB
+  ([Biere et al. 2024](https://link.springer.com/chapter/10.1007/978-3-031-65627-9_7)),
+  and `rustsat-cadical` exposes `trace_proof` plus incremental solving under
+  assumptions
+  ([docs.rs](https://docs.rs/rustsat-cadical/latest/rustsat_cadical/struct.CaDiCaL.html)).
+  Cube proof composition should be treated as a separate certificate layer:
+  checked subproblem proofs plus an explicit finite cube-coverage proof, not
+  concatenated DRAT files.
+- **AND/OR scaffold**: `crates/sat-explore/src/and_or.rs` landed as a small
+  certificate-shape prototype. It models the OR witness at K and the AND
+  closed frontier of exact-size lower-bound evidence, with unit tests for the
+  K=11 `Sub(Var0,Var1)` certificate shape and gap rejection. It is not yet an
+  AO* search implementation.
+- **Adversarial soundness audit (2026-05-26)**: reviewers confirmed the proof
+  artifacts currently certify regenerated fingerprint CNFs, not standalone EML
+  semantics. The smoke's brute-force target-hit/hash-collision checks are
+  necessary but still depend on the `sat-explore::Canon` mirror. Concrete
+  fixes from the audit landed: `Canon` now represents `PosInf` and handles the
+  extended-real edge cases needed by the proof alphabet; the generated egglog
+  `HasUndef` rules now render binary disjunction scopes as left/right faithful
+  rules instead of one over-strong conjunction; reduced blocking manifests are
+  artifact-relative; `coverage-json` is explicitly metadata-only; and a
+  representative solver test checks `target-hash-blocking-v1`,
+  `hash-implication-v1`, and direct exhaustive hash enumeration agree on
+  representative K<=9 scopes. A representative Canon-vs-kernel/egglog
+  crosscheck also passes, including `Undef` and `PosInf` cases. The direct
+  raw-tree exhaustive check initially timed out, and a first transition audit
+  exposed a real oracle bug: egglog lacked the `Add`/`Mul` commutative unions
+  needed to model runtime commutative child canonicalization. After adding
+  those rules, the K<11 proof alphabet passed as an inductive transition audit:
+  15,764 raw trees dedupe to 8,409 unique
+  `canonical_eml(left,right)` transitions, checked across eight parallel
+  shards. Follow-up required before calling these semantic lower-bound
+  certificates fully bundled: record the sidecar audit output, rule-set/version
+  hash, leaf vocabulary, target AST, and collision enumeration in the proof
+  bundle; and make the AND/OR certificate scaffold consume replay-produced
+  proof summaries rather than trusting raw external manifest paths. The audit
+  also narrows the cube conclusion: current equality/prefix covers lose on
+  total proof work, but that does not rule out parallel-latency wins or
+  assumption/lookahead cubing once the reduced blocking encoding is the
+  baseline.
+- **Online solver/encoding research refresh (2026-05-26)**: current sources
+  support prioritizing encoding/proof composition over another blind solver
+  swap. Best next candidates are incremental/assumption proof composition with
+  CaDiCaL/rustsat, IPASIR-UP-style user propagation for canonical/fingerprint
+  constraints, and OPB/PB experiments using proof-logging solvers such as
+  RoundingSat or Exact now that VeriPB/CakePB checkers are packaged. PySAT is
+  a good diagnostic layer for MUS/MCS/core extraction and cube selection, not a
+  final certificate path. FRAT/GRAT/Cake-LPR remain valuable
+  certificate-throughput layers; Mallob/Gimsatul-style parallel proof solvers,
+  lookahead cube-and-conquer, and d-DNNF/model-counting are better treated as
+  scale/cube diagnostics until they emit independently checkable complete
+  covers. Sources consulted:
+  proof-producing/distributed LRAT work on MallobSat
+  ([JAR 2025](https://satres.kikit.kit.edu/papers/2025-jar-producing.pdf)),
+  real-time checking for distributed incremental SAT
+  ([TACAS 2026 preprint](https://satres.kikit.kit.edu/papers/2026-tacas-distrincproof.pdf)),
+  IPASIR-UP user propagators
+  ([SAT 2023](https://drops.dagstuhl.de/entities/document/10.4230/LIPIcs.SAT.2023.8)),
+  practical PB proof logging for RoundingSat/Sat4j plus VeriPB/CakePB
+  ([CP 2025](https://drops.dagstuhl.de/storage/00lipics/lipics-vol340-cp2025/html/LIPIcs.CP.2025.21/LIPIcs.CP.2025.21.html)),
+  SAT Competition 2025 checker/solver context
+  ([output format](https://satcompetition.github.io/2025/output.html)), and
+  standard CnC/lookahead tooling
+  ([CnC repository](https://github.com/marijnheule/CnC)). Concrete next
+  experiments, in priority order: emit one OPB version of an existing
+  `target-hash-blocking-v1` shard and check it with VeriPB/CakePB; add a
+  RustSAT/CaDiCaL assumption-mode driver for the five K<11 rows; use PySAT to
+  mine cores/MCSs on the K=9 shape-10 split failures; prototype one
+  IPASIR-UP-style canonicalization explanation clause; and use d4/Ganak only
+  to rank cube covers before re-certifying them with the existing manifest
+  classifier plus proof stack.
+- **Remaining gap / blocker**: LRAT is independently checked and
+  manifest-level finite cube coverage is classified. The Canon-vs-kernel
+  transition side audit now passes, but `replay-json` intentionally reports
+  `semantic_replayed=false` because proof replay does not run or record that
+  sidecar evidence. The immediate bottleneck moved from "checker availability",
+  "naive cube split choice", and "semantic transition drift" to packaging the
+  semantic sidecar with the reduced blocking manifests and then testing
+  incremental/assumption proof composition on top of that smaller formula
+  family. Native CaDiCaL LRAT is not accepted by `lrat-check`, but
+  `frat-rs`, GRAT, `cake_lpr`, and CryptoMiniSat native FRAT already validate
+  the older full lower-bound package. VeriPB/CakePB is packaged and
+  smoke-tested but not yet integrated into real EML proof shards.
+
 #### 13.11.23 net project-level conclusions
 
 1. **One class-change measured-LANDED**: per-operator narrowing for
-   kernel-faithful K-feasible targets (49,938× / 12,494× / 7,541× /
-   459× on different targets).
-2. **All other class-change candidates DROPPED with structural
-   proofs**: operadic OGF, FTA intersection, STG rewriting, TA-with-
-   constraints D-finite, SGP, D-finite |R_K| at low order. ~12
-   distinct candidates DROPPED across rounds.
-3. **|R_K| measured kernel-faithful through K=19** (anchor table in
-   §13.11.22). K=21 measurement no longer needed for closing the
-   D-finite question (NL3 watertight); only motivated by streaming-
-   frontier engineering goals per `STATUS.md §2.1`.
+   `sat-explore` representable-subset K-feasible targets. Current
+   post-fix release scale is about 7,298× on K=15 Add, 12,533× on
+   K=11 Sub, and 456× on K=11 Ln; the 49,938× Add number is
+   historical pre-fix context.
+2. **Other investigated explicit-frontier class-change candidates DROPPED with
+   structural proofs**: operadic OGF, FTA intersection, STG rewriting,
+   TA-with-constraints D-finite, SGP, D-finite |R_K| at low order for the
+   replay input. The current target-directed ALG prototype queue is:
+   AO*-style AND/OR search with proved admissible K lower bounds;
+   bidirectional abstract pruning only for finite/bounded inverse fragments;
+   proof-producing SAT certificates (initial externally checked binary-DRAT
+   smoke landed in §13.11.23.11); CDCL(T)/IPASIR-UP canonicalization
+   propagation only after the proof pipeline exists; CATA-style SMT-annotated
+   FTA / equality-constrained WTAc; and CP/LCG form-level encoding.
+3. **|R_K| measured through K=19 in context-labeled variants**
+   (anchor table in §13.11.22). K=21 measurement is not needed for the
+   historical replay-input D-finite rectangle at `r ≤ 3, d ≤ 2`, but the
+   current F4 count context must be regenerated before promoting that result;
+   K=21 remains motivated by streaming-frontier engineering goals per
+   `STATUS.md §2.1`.
 4. **Citation hygiene**: 36% defect rate in agent-reported citations
    (V1 Haiku audit). Policy in `literature_index.md` requires
    WebFetch verification before propagation.
-5. **Build infrastructure speedups**: ~10× cold rebuild improvement.
+5. **Build infrastructure speedups**: large cold rebuild improvement; E2's
+   isolated default `gpu-search --lib` audit is 4m47.41s, while the older
+   BT5 foreground run measured 3m44s for its EML-only path.
 6. **The K~100 ambition is bounded by**: (a) per-K combinatorial growth
-   ~10×/K (kernel-faithful), (b) streaming-frontier engineering for
+   ~10×/K in the audited count contexts, (b) streaming-frontier engineering for
    K≥21 RAM headroom, (c) `register_only_kernels.md` Move 1 for
    per-kernel-thread cost (scaffolded + audits closed, implementation
-   pending). No remaining algorithmic-class candidates known.
+   pending). No remaining measured class-change is known for full `|R_K|`
+   census; target-directed exact minimality still has ALG prototype leads.
 
 ---
 

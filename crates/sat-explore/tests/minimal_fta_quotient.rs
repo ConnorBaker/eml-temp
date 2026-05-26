@@ -99,6 +99,7 @@ enum Tag {
     Var0,
     Var1,
     NegInf,
+    PosInf,
     Zero,
     Undef,
     Exp,
@@ -116,6 +117,7 @@ impl Tag {
             Canon::Var0 => Tag::Var0,
             Canon::Var1 => Tag::Var1,
             Canon::NegInf => Tag::NegInf,
+            Canon::PosInf => Tag::PosInf,
             Canon::Zero => Tag::Zero,
             Canon::Undef => Tag::Undef,
             Canon::Exp(_) => Tag::Exp,
@@ -159,9 +161,13 @@ impl Fta {
             return id;
         }
         let kids: (Option<StateId>, Option<StateId>) = match c {
-            Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => {
-                (None, None)
-            }
+            Canon::One
+            | Canon::Var0
+            | Canon::Var1
+            | Canon::NegInf
+            | Canon::PosInf
+            | Canon::Zero
+            | Canon::Undef => (None, None),
             Canon::Exp(x) | Canon::Ln(x) | Canon::Recip(x) => (Some(self.intern(x, index)), None),
             Canon::Sub(a, b) | Canon::Mul(a, b) | Canon::Add(a, b) => {
                 let la = self.intern(a, index);

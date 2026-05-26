@@ -30,9 +30,9 @@
 //!    the Recip(Mul(Recip(x), Recip(y))) ≡ Mul(x, y) identity that
 //!    would seem to unlock K=17 Mul is actually a kernel-FAITHFUL
 //!    rule, not kernel-approximate. The SAT-explore mirror is
-//!    therefore missing it from `canonical_recip` (see
-//!    `crates/sat-explore/src/k5.rs:495-502`). Fixing that mirror
-//!    bug is orthogonal to the approximate-rule question.
+//!    expected to include it in `canonical_recip` (see
+//!    `crates/sat-explore/src/k5.rs`). The historical mirror bug is
+//!    fixed; the fix is orthogonal to the approximate-rule question.
 //!
 //! 2. `k17_mul_via_approximate_path_uses_free_variable` — shows
 //!    that the K=17 Mul reference tree's reduction to `Mul(V0,V1)`
@@ -109,7 +109,7 @@ fn k17_mul_ref_tree_canon_diff_proves_sub_x_sub_x_y_in_path() {
 }
 
 /// Pin: the kernel-approximate set rendered by
-/// `crates/dag/src/kernel_syntax.rs` contains exactly 12 rules. If
+/// `crates/dag/src/kernel_syntax.rs` contains exactly 9 rules. If
 /// this count changes, the inversion catalog in
 /// `crates/sat-explore/docs/kernel_approximate_inversion.md` must be
 /// re-audited.
@@ -125,7 +125,7 @@ fn kernel_approximate_rule_count_pinned() {
         .count();
     eprintln!("kernel-approximate named rules: {approximate_count}");
     assert_eq!(
-        approximate_count, 12,
+        approximate_count, 9,
         "kernel-approximate rule count changed — re-audit \
          crates/sat-explore/docs/kernel_approximate_inversion.md"
     );

@@ -92,8 +92,10 @@
 //! * **Output memory roughly doubled**: from 9 B per thread (8 B fp +
 //!   1 B valid, single-channel) to 17 B per thread after the 128-bit
 //!   hash. The optional `form_class` side channel adds another 1 B when
-//!   enabled. At K=19 (~1.17 B pairs in the largest decomp) the required
-//!   output buffer is ~20 GB (~21 GB with classes); combined with ~19 GB
+//!   enabled. At K=19 the measured layer-total pair count is ~1.17 B,
+//!   while the largest single decomp is ~365.6 M pairs; the largest
+//!   per-launch output buffer is therefore ~6.2 GB (~6.6 GB with
+//!   classes). Combined with ~19 GB
 //!   of R_17 witnesses on-device, K=19 is near or over a 24 GB card's
 //!   budget — must be processed layer-at-a-time with the witness arena
 //!   on host, not simultaneously resident.

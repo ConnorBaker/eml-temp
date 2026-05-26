@@ -88,6 +88,9 @@ pub const DISC_RECIP: u64 = 50;
 /// Discriminant for the literal rational zero (`Rat 0`). K=3 only needed
 /// `One`/`Var0`/`NegInf`; K=5 introduces `0` via `Ln(1) → 0`.
 pub const DISC_ZERO: u64 = 60;
+/// Discriminant for positive infinity (`+∞`). The proof alphabet does not use
+/// `PosInf` as a leaf, but kernel-faithful extended-real rules can produce it.
+pub const DISC_POSINF: u64 = 65;
 /// Discriminant for the canonical `Undef` sentinel (e.g. `Ln(-∞)`).
 pub const DISC_UNDEF: u64 = 70;
 /// Discriminant for `Mul`. Introduced at K=7 via `SubLnLn` collapse
@@ -131,6 +134,7 @@ pub enum Canon {
     Var0,
     Var1,
     NegInf,
+    PosInf,
     Zero,
     Undef,
     Exp(Box<Canon>),
@@ -150,6 +154,7 @@ impl Canon {
             Canon::Var0 => poly_hash_leaf(DISC_VAR0),
             Canon::Var1 => poly_hash_leaf(DISC_VAR1),
             Canon::NegInf => poly_hash_leaf(DISC_NEGINF),
+            Canon::PosInf => poly_hash_leaf(DISC_POSINF),
             Canon::Zero => poly_hash_leaf(DISC_ZERO),
             Canon::Undef => poly_hash_leaf(DISC_UNDEF),
             Canon::Exp(x) => poly_hash_node(DISC_EXP, x.hash(), 0),
@@ -191,6 +196,7 @@ impl Canon {
                 Canon::Var0 => DISC_VAR0.hash(&mut h),
                 Canon::Var1 => DISC_VAR1.hash(&mut h),
                 Canon::NegInf => DISC_NEGINF.hash(&mut h),
+                Canon::PosInf => DISC_POSINF.hash(&mut h),
                 Canon::Zero => DISC_ZERO.hash(&mut h),
                 Canon::Undef => DISC_UNDEF.hash(&mut h),
                 Canon::Exp(x) => {
@@ -262,6 +268,8 @@ pub fn canonical_exp(x: Canon) -> Canon {
     match x {
         // ExpNegInf: Exp(-∞) → 0
         Canon::NegInf => Canon::Zero,
+        // ExpPosInf: Exp(+∞) → +∞
+        Canon::PosInf => Canon::PosInf,
         // ExpLn: Exp(Ln(y)) → y
         Canon::Ln(y) => *y,
         // ExpUndef: Exp(Undef) → Undef
@@ -283,6 +291,8 @@ pub fn canonical_ln(x: Canon) -> Canon {
         Canon::Exp(y) => *y,
         // LnNegInf: Ln(-∞) → Undef
         Canon::NegInf => Canon::Undef,
+        // LnPosInf: Ln(+∞) → +∞
+        Canon::PosInf => Canon::PosInf,
         // LnZero: Ln(0) → -∞
         Canon::Zero => Canon::NegInf,
         // LnUndef: Ln(Undef) → Undef
@@ -313,19 +323,16 @@ fn canonical_sub(a: Canon, b: Canon) -> Canon {
     if matches!(a, Canon::Undef) || matches!(b, Canon::Undef) {
         return Canon::Undef;
     }
-    // SubXZero: Sub(x, 0) → x
-    if matches!(b, Canon::Zero) {
-        return a;
+    // SubNegInfNegInf / SubPosInfPosInf: indeterminate infinities.
+    if matches!(
+        (&a, &b),
+        (Canon::NegInf, Canon::NegInf) | (Canon::PosInf, Canon::PosInf)
+    ) {
+        return Canon::Undef;
     }
     // SubSelf: Sub(x, x) → 0
     if a == b {
         return Canon::Zero;
-    }
-    // SubZeroLn: Sub(0, Ln(y)) → Ln(Recip(y))
-    if matches!(a, Canon::Zero) {
-        if let Canon::Ln(y) = b {
-            return canonical_ln(canonical_recip(*y));
-        }
     }
     // SubZeroSubZeroX: Sub(0, Sub(0, x)) → x
     if matches!(a, Canon::Zero) {
@@ -333,6 +340,30 @@ fn canonical_sub(a: Canon, b: Canon) -> Canon {
             if matches!(**bl, Canon::Zero) {
                 return (**br).clone();
             }
+        }
+    }
+    // SubXZero: Sub(x, 0) → x
+    if matches!(b, Canon::Zero) {
+        return a;
+    }
+    // Extended-real fallbacks. These must precede the deeper Sub/Ln patterns,
+    // matching the generated kernel program order.
+    if matches!(b, Canon::NegInf) {
+        return Canon::PosInf;
+    }
+    if matches!(b, Canon::PosInf) {
+        return Canon::NegInf;
+    }
+    if matches!(a, Canon::PosInf) {
+        return Canon::PosInf;
+    }
+    if matches!(a, Canon::NegInf) {
+        return Canon::NegInf;
+    }
+    // SubZeroLn: Sub(0, Ln(y)) → Ln(Recip(y))
+    if matches!(a, Canon::Zero) {
+        if let Canon::Ln(y) = b {
+            return canonical_ln(canonical_recip(*y));
         }
     }
     // SubXSubXY: Sub(x, Sub(x, y)) → y    (covers SubSelf-of-the-outer too)
@@ -392,7 +423,7 @@ fn canonical_sub(a: Canon, b: Canon) -> Canon {
 #[inline]
 fn canon_priority(c: &Canon) -> u8 {
     match c {
-        Canon::Undef | Canon::NegInf => 0,
+        Canon::Undef | Canon::NegInf | Canon::PosInf => 0,
         Canon::Zero | Canon::One => 1,
         Canon::Var0 | Canon::Var1 => 2,
         Canon::Exp(_)
@@ -432,7 +463,25 @@ pub fn canonical_mul(a: Canon, b: Canon) -> Canon {
     if matches!(a, Canon::Undef) || matches!(b, Canon::Undef) {
         return Canon::Undef;
     }
-    // MulAbsorber: Mul(0, x) → 0 (and symmetric)
+    // Infinite products before zero absorption: 0 * ±∞ is undefined.
+    if matches!(
+        (&a, &b),
+        (Canon::NegInf, Canon::NegInf) | (Canon::PosInf, Canon::PosInf)
+    ) {
+        return Canon::PosInf;
+    }
+    if matches!(
+        (&a, &b),
+        (Canon::NegInf, Canon::PosInf) | (Canon::PosInf, Canon::NegInf)
+    ) {
+        return Canon::NegInf;
+    }
+    if (matches!(a, Canon::NegInf | Canon::PosInf) && matches!(b, Canon::Zero))
+        || (matches!(b, Canon::NegInf | Canon::PosInf) && matches!(a, Canon::Zero))
+    {
+        return Canon::Undef;
+    }
+    // MulAbsorber: Mul(0, x) → 0 for finite x (and symmetric)
     if matches!(a, Canon::Zero) || matches!(b, Canon::Zero) {
         return Canon::Zero;
     }
@@ -458,6 +507,9 @@ pub fn canonical_mul(a: Canon, b: Canon) -> Canon {
     if matches!(a, Canon::NegInf) || matches!(b, Canon::NegInf) {
         return Canon::NegInf;
     }
+    if matches!(a, Canon::PosInf) || matches!(b, Canon::PosInf) {
+        return Canon::PosInf;
+    }
     Canon::Mul(Box::new(a), Box::new(b))
 }
 
@@ -475,6 +527,13 @@ pub fn canonical_add(a: Canon, b: Canon) -> Canon {
     };
     // AddUndefPropagation: Add(_, Undef) or Add(Undef, _) → Undef
     if matches!(a, Canon::Undef) || matches!(b, Canon::Undef) {
+        return Canon::Undef;
+    }
+    // AddNegInfPosInf: opposite infinities are indeterminate.
+    if matches!(
+        (&a, &b),
+        (Canon::NegInf, Canon::PosInf) | (Canon::PosInf, Canon::NegInf)
+    ) {
         return Canon::Undef;
     }
     // AddIdentity: Add(0, x) → x (and symmetric)
@@ -496,6 +555,10 @@ pub fn canonical_add(a: Canon, b: Canon) -> Canon {
     if matches!(a, Canon::NegInf) || matches!(b, Canon::NegInf) {
         return Canon::NegInf;
     }
+    // AddPosInfX: Add(+∞, x) → +∞
+    if matches!(a, Canon::PosInf) || matches!(b, Canon::PosInf) {
+        return Canon::PosInf;
+    }
     Canon::Add(Box::new(a), Box::new(b))
 }
 
@@ -504,6 +567,9 @@ pub fn canonical_recip(x: Canon) -> Canon {
     match x {
         Canon::Recip(y) => *y, // RecipRecip (line 609): Recip(Recip(y)) → y
         Canon::Undef => Canon::Undef,
+        Canon::NegInf | Canon::PosInf => Canon::Zero,
+        Canon::Zero => Canon::Undef,
+        Canon::One => Canon::One,
         // RecipMul (line 660): Recip(Mul(a, b)) → Mul(Recip(a), Recip(b)).
         // Kernel-faithful per `standard_rules.cuh::RecipMul` and the
         // generated egglog rule `recip_mul` in `kernel_syntax.rs:1165`.
@@ -740,6 +806,15 @@ mod tests {
             Canon::Recip(Box::new(Canon::Var0)),
             "recip must canonicalize to Recip(Var0)"
         );
+    }
+
+    #[test]
+    fn sub_x_neginf_canonicalizes_to_posinf() {
+        // EML(Var0, EML(NegInf, One)) reduces the right subtree to zero,
+        // then the outer `Ln(0)` exposes Sub(_, -inf) -> +inf.
+        let inner = canonical_eml(leaf_canon(LeafKind::NegInf), leaf_canon(LeafKind::One));
+        let outer = canonical_eml(leaf_canon(LeafKind::Var0), inner);
+        assert_eq!(outer, Canon::PosInf);
     }
 
     #[test]

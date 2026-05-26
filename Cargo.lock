@@ -1739,6 +1739,7 @@ dependencies = [
  "rayon",
  "rustsat",
  "rustsat-cadical",
+ "serde_json",
 ]
 
 [[package]]

@@ -113,6 +113,91 @@ pub fn reduce_kernel(
         .ok_or_else(|| "no output from extract".to_string())
 }
 
+/// Return whether two kernel expressions end up in the same e-class under the
+/// generated kernel rule schedule.
+pub fn kernel_equivalent(
+    preamble: &str,
+    lhs: &str,
+    rhs: &str,
+    include_approximate: bool,
+) -> Result<bool, String> {
+    Ok(kernel_equivalence_mismatches(
+        preamble,
+        &[(lhs.to_owned(), rhs.to_owned())],
+        include_approximate,
+    )?
+    .is_empty())
+}
+
+/// Return the indices of kernel expression pairs that do not end up in the same
+/// e-class under the generated kernel rule schedule.
+pub fn kernel_equivalence_mismatches(
+    preamble: &str,
+    pairs: &[(String, String)],
+    include_approximate: bool,
+) -> Result<Vec<usize>, String> {
+    let mut egraph = EGraph::default();
+    egraph.seminaive = true;
+
+    let commands = egraph
+        .parse_program(None, preamble)
+        .map_err(|e| format!("parse rules: {e}"))?;
+    egraph
+        .run_program(commands)
+        .map_err(|e| format!("load rules: {e}"))?;
+
+    let mut inject = String::new();
+    for (idx, (lhs, rhs)) in pairs.iter().enumerate() {
+        inject.push_str(&format!("(let $lhs{idx} {lhs}) (let $rhs{idx} {rhs})\n"));
+    }
+    let commands = egraph
+        .parse_program(None, &inject)
+        .map_err(|e| format!("parse inject: {e}"))?;
+    egraph
+        .run_program(commands)
+        .map_err(|e| format!("inject: {e}"))?;
+
+    let sched_id = egraph.add_scheduler(Box::new(BoundedScheduler {
+        max_matches_per_rule: pairs.len().saturating_mul(16).max(16),
+    }));
+    run_kernel_schedule(&mut egraph, sched_id, include_approximate)?;
+
+    let mut mismatches = Vec::new();
+    collect_equivalence_mismatches(&mut egraph, 0, pairs.len(), &mut mismatches)?;
+    Ok(mismatches)
+}
+
+fn collect_equivalence_mismatches(
+    egraph: &mut EGraph,
+    start: usize,
+    end: usize,
+    mismatches: &mut Vec<usize>,
+) -> Result<(), String> {
+    if start == end {
+        return Ok(());
+    }
+
+    let mut checks = String::new();
+    for idx in start..end {
+        checks.push_str(&format!("(check (= $lhs{idx} $rhs{idx}))\n"));
+    }
+    let commands = egraph
+        .parse_program(None, &checks)
+        .map_err(|e| format!("parse equality checks {start}..{end}: {e}"))?;
+    if egraph.run_program(commands).is_ok() {
+        return Ok(());
+    }
+
+    if end - start == 1 {
+        mismatches.push(start);
+        return Ok(());
+    }
+
+    let mid = start + (end - start) / 2;
+    collect_equivalence_mismatches(egraph, start, mid, mismatches)?;
+    collect_equivalence_mismatches(egraph, mid, end, mismatches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +233,48 @@ mod tests {
         assert_eq!(
             approximate, "(Rat (bigrat (from-string \"0\") (from-string \"1\")))",
             "sub_self should only fire when kernel-approximate is included"
+        );
+    }
+
+    #[test]
+    fn kernel_equivalent_reports_rule_reachability() {
+        let preamble = KernelBasis::Eml.render_kernel_rules();
+        assert!(kernel_equivalent(&preamble, "(Ln (Exp (Var0)))", "(Var0)", false).unwrap());
+        assert!(
+            kernel_equivalent(
+                &preamble,
+                "(Add (Exp (Var0)) (Var1))",
+                "(Add (Var1) (Exp (Var0)))",
+                false
+            )
+            .unwrap()
+        );
+        assert!(
+            kernel_equivalent(
+                &preamble,
+                "(Mul (Exp (Var0)) (Var1))",
+                "(Mul (Var1) (Exp (Var0)))",
+                false
+            )
+            .unwrap()
+        );
+        assert!(
+            !kernel_equivalent(
+                &preamble,
+                "(Sub (Var0) (Var0))",
+                "(Rat (bigrat (bigint 0) (bigint 1)))",
+                false
+            )
+            .unwrap()
+        );
+        assert!(
+            kernel_equivalent(
+                &preamble,
+                "(Sub (Var0) (Var0))",
+                "(Rat (bigrat (bigint 0) (bigint 1)))",
+                true
+            )
+            .unwrap()
         );
     }
 

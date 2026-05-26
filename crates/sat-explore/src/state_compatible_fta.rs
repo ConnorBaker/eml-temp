@@ -326,10 +326,19 @@ fn sub_default_fallthrough_applies(a: &Canon, b: &Canon) -> bool {
     if matches!(a, Canon::Undef) || matches!(b, Canon::Undef) {
         return false;
     }
-    if matches!(b, Canon::Zero) {
+    if matches!(
+        (a, b),
+        (Canon::NegInf, Canon::NegInf) | (Canon::PosInf, Canon::PosInf)
+    ) {
         return false;
     }
     if a == b {
+        return false;
+    }
+    if matches!(b, Canon::Zero) {
+        return false;
+    }
+    if matches!(b, Canon::NegInf | Canon::PosInf) || matches!(a, Canon::NegInf | Canon::PosInf) {
         return false;
     }
     if matches!(a, Canon::Zero) && matches!(b, Canon::Ln(_)) {

@@ -1083,7 +1083,9 @@ const KERNEL_RULE_STATIC_TAIL: &str = r#"
 (rule ((= e (Rat ?r)) (= ?r (bigrat (bigint 0) (bigint 1)))) ((rat-zero e)) :ruleset kernel-approximate)
 (rule ((= e (Rat ?r)) (!= ?r (bigrat (bigint 0) (bigint 1)))) ((rat-nonzero e)) :ruleset kernel-approximate)
 ;; op Mul
-(rule ((= e (Mul ?v0 ?v1)) (has-undef ?v0) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-approximate :name "mul_undef_propagation")
+(rule ((= e (Mul ?v0 ?v1))) ((union e (Mul ?v1 ?v0))) :ruleset kernel-faithful :name "mul_commutative")
+(rule ((= e (Mul ?v0 ?v1)) (has-undef ?v0)) ((union e (Undef))) :ruleset kernel-faithful :name "mul_undef_propagation_left")
+(rule ((= e (Mul ?v0 ?v1)) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-faithful :name "mul_undef_propagation_right")
 (rule ((= e (Mul (NegInf) (NegInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_neginf_neginf")
 (rule ((= e (Mul (NegInf) (PosInf)))) ((union e (NegInf))) :ruleset kernel-faithful :name "mul_neginf_posinf")
 (rule ((= e (Mul (PosInf) (PosInf)))) ((union e (PosInf))) :ruleset kernel-faithful :name "mul_posinf_posinf")
@@ -1103,7 +1105,8 @@ const KERNEL_RULE_STATIC_TAIL: &str = r#"
 ;;   terminal Mul
 
 ;; op Sub
-(rule ((= e (Sub ?v0 ?v1)) (has-undef ?v0) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-approximate :name "sub_undef_propagation")
+(rule ((= e (Sub ?v0 ?v1)) (has-undef ?v0)) ((union e (Undef))) :ruleset kernel-faithful :name "sub_undef_propagation_left")
+(rule ((= e (Sub ?v0 ?v1)) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-faithful :name "sub_undef_propagation_right")
 (rule ((= e (Sub ?v0 ?v1)) (is-Rat ?v0) (is-Rat ?v1) (= ?v0 (Rat ?r0)) (= ?v1 (Rat ?r1))) ((union e (Rat (- ?r0 ?r1)))) :ruleset kernel-approximate :name "sub_rat_rat")
 (rule ((= e (Sub (NegInf) (NegInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "sub_neginf_neginf")
 (rule ((= e (Sub (PosInf) (PosInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "sub_posinf_posinf")
@@ -1124,7 +1127,9 @@ const KERNEL_RULE_STATIC_TAIL: &str = r#"
 ;;   terminal Sub
 
 ;; op Add
-(rule ((= e (Add ?v0 ?v1)) (has-undef ?v0) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-approximate :name "add_undef_propagation")
+(rule ((= e (Add ?v0 ?v1))) ((union e (Add ?v1 ?v0))) :ruleset kernel-faithful :name "add_commutative")
+(rule ((= e (Add ?v0 ?v1)) (has-undef ?v0)) ((union e (Undef))) :ruleset kernel-faithful :name "add_undef_propagation_left")
+(rule ((= e (Add ?v0 ?v1)) (has-undef ?v1)) ((union e (Undef))) :ruleset kernel-faithful :name "add_undef_propagation_right")
 (rule ((= e (Add ?v0 ?v1)) (is-Rat ?v0) (is-Rat ?v1) (= ?v0 (Rat ?r0)) (= ?v1 (Rat ?r1))) ((union e (Rat (+ ?r0 ?r1)))) :ruleset kernel-approximate :name "add_rat_rat")
 (rule ((= e (Add (NegInf) (PosInf)))) ((union e (Undef))) :ruleset kernel-faithful :name "add_neginf_posinf")
 (rule ((= e (Add (PosInf) ?v0))) ((union e (PosInf))) :ruleset kernel-faithful :name "add_posinf_x")

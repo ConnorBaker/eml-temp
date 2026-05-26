@@ -1,5 +1,6 @@
 # Build artifacts
 /target/
+/target-audit/
 .lake/
 
 # Compiled objects

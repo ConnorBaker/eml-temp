@@ -34,8 +34,8 @@
 //!    silent canonicalization changes upstream (e.g. a kernel-rule
 //!    addition that merges K=17 canons more aggressively).
 //!
-//! `#[ignore]`-gated because the ~30–90 s build is too expensive
-//! for the default `cargo test` flow. Run with:
+//! `#[ignore]`-gated because the ~5.6 min / ~91 GB first build is too
+//! expensive for the default `cargo test` flow. Run with:
 //!
 //! ```
 //! nix develop .#cuda --command cargo test -p sat-explore --release \
@@ -89,7 +89,7 @@ const R_17_GPU_LOWER_BOUND: usize = 91_400_000;
 const TOLERANCE_PCT: f64 = 5.0;
 
 #[test]
-#[ignore = "builds the K=17 canon_size_class map (~30–90 s, ~10–15 GB peak RSS)"]
+#[ignore = "builds the K=17 canon_size_class map (~5.6 min, ~91 GB peak RSS)"]
 fn canon_size_class_through_k17_first_build() {
     eprintln!("=== canon_size_class_through_k17 first-build bench ===");
     eprintln!();
@@ -220,7 +220,7 @@ fn canon_size_class_through_k17_first_build() {
 #[test]
 #[ignore = "depends on the first-build cache; run after canon_size_class_through_k17_first_build"]
 fn canon_size_class_through_k17_second_call_cached() {
-    // First build (may take ~30–90 s).
+    // First build (may take ~5.6 min and ~91 GB RSS).
     let t_first = Instant::now();
     let _ = canon_size_class_through_k17();
     let first_ms = t_first.elapsed().as_secs_f64() * 1000.0;

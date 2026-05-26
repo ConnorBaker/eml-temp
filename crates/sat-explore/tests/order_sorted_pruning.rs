@@ -49,7 +49,9 @@ use sat_explore::k11::CATALAN;
 fn contains_undef(c: &Canon) -> bool {
     match c {
         Canon::Undef => true,
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero => false,
+        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::PosInf | Canon::Zero => {
+            false
+        }
         Canon::Exp(x) | Canon::Ln(x) | Canon::Recip(x) => contains_undef(x),
         Canon::Sub(a, b) | Canon::Mul(a, b) | Canon::Add(a, b) => {
             contains_undef(a) || contains_undef(b)

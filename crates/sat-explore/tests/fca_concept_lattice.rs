@@ -172,7 +172,13 @@ fn has_zero_leaf(c: &Canon) -> bool {
 
 fn depth(c: &Canon) -> u32 {
     match c {
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => 0,
+        Canon::One
+        | Canon::Var0
+        | Canon::Var1
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::Undef => 0,
         Canon::Exp(x) | Canon::Ln(x) | Canon::Recip(x) => 1 + depth(x),
         Canon::Sub(a, b) | Canon::Mul(a, b) | Canon::Add(a, b) => {
             1 + std::cmp::max(depth(a), depth(b))
@@ -191,9 +197,13 @@ fn walk_any(c: &Canon, pred: &dyn Fn(&Canon) -> bool) -> bool {
         return true;
     }
     match c {
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => {
-            false
-        }
+        Canon::One
+        | Canon::Var0
+        | Canon::Var1
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::Undef => false,
         Canon::Exp(x) | Canon::Ln(x) | Canon::Recip(x) => walk_any(x, pred),
         Canon::Sub(a, b) | Canon::Mul(a, b) | Canon::Add(a, b) => {
             walk_any(a, pred) || walk_any(b, pred)

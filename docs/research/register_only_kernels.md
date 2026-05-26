@@ -166,16 +166,12 @@ in total):
   via `r.disc == Sub` + `r.left_disc == Zero` + `r.right_disc == ?`
   with the rewrite returning `r.right_*` (a slot we already track).
 
-**Open audit**: every rule's `act::Return<act::Ref<N>>` returns one of
-the operands. The returned operand's `(left_disc, right_disc)` are
-*not* tracked in the current slot schema — they would be the
-grandchildren of the original combine site. If any rule fires on the
-*output* of a `Ref<N>`-returning rule and requires peek-1 of the
-inner operand, the schema needs a third tier. **A static audit of
-the rule chain compositions in `theory/common/standard_rules.cuh`
-must precede Move 1 implementation.** Conjecture: no such chain
-exists, because the rule set is engineered to terminate at depth ≤ 2.
-If the audit confirms, the slot schema is sufficient.
+**Audit status (2026-05-25): closed for the current rule set.** The
+later §5 audit found that the third-tier worry was a misreading: a
+captured operand slot carries its own `left_disc` / `right_disc`, so
+peek-2 of a peek-1 slot is already represented. The static rule-chain
+audit over `theory/common/standard_rules.cuh` found no registered
+basis requiring deeper metadata before Move 1.
 
 **What needs building.**
 - `rewrite::fp_action::*` AST adjacent to `rewrite::action::*`.
@@ -515,10 +511,12 @@ expectations stop at K = 17). This is a follow-on item, not a Move
 ### 4.5 Frontier K = 21 — Move 3 is necessary, not optional
 
 Frontier work at K = 21 = pairs = |R_19| × |R_2| + |R_17| × |R_4| +
-… ≈ 10¹¹ ordered pairs across the partition. Each pair runs the
-bytecode walk. At GB10's current 146 ms / K = 17 frontier kernel,
-naive scaling predicts ~16 hours for K = 21 — and that's before
-the divergence problem makes it worse.
+… across the partition. Earlier drafts extrapolated the K=17 kernel
+directly and projected ~16 hours; the newer streaming-frontier model
+supersedes that wall-clock estimate with measured sort/merge rates and
+K=19 anchors. Treat Move 3 here as a per-pair-cost and divergence
+reduction lever, not as the sole thing separating K=21 from a 16-hour
+run.
 
 Move 3's warp-cooperative redesign:
 - Reduces per-pair time by the divergence factor (1/0.27 → 1/0.50,
@@ -526,7 +524,7 @@ Move 3's warp-cooperative redesign:
 - Doesn't directly change pair count, but the coalesced output
   writes also halve the global-memory traffic from kernel output.
 
-Move 3 is the difference between "K = 21 frontier is feasible on
+Move 3 is still the difference between "K = 21 frontier is feasible on
 GB10" and "K = 21 frontier requires a 4090-class chip." Take this
 seriously: the slot schema audit and codegen work in Move 1 don't
 matter at K = 21 if the frontier kernel can't keep up. Move 3
@@ -787,9 +785,9 @@ separable.
   The pool-based path stays compiled for regression and A/B
   comparison until each feature's equivalence harness is green.
 
-## 5. Open audits required before implementation
+## 5. Closed audits before implementation
 
-These are the conjectures that need to be confirmed against the
+These were the conjectures that needed confirmation against the
 actual rule set before locking the slot schema:
 
 1. **No rule chain in `theory/common/standard_rules.cuh` requires

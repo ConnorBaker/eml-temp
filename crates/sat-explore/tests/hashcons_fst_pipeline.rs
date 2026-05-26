@@ -43,6 +43,7 @@ enum HCanon {
     Var0,
     Var1,
     NegInf,
+    PosInf,
     Zero,
     Undef,
     Exp(HConsed<HCanon>),
@@ -60,6 +61,7 @@ fn from_canon(c: &Canon, factory: &mut HConsign<HCanon>) -> HConsed<HCanon> {
         Canon::Var0 => factory.mk(HCanon::Var0),
         Canon::Var1 => factory.mk(HCanon::Var1),
         Canon::NegInf => factory.mk(HCanon::NegInf),
+        Canon::PosInf => factory.mk(HCanon::PosInf),
         Canon::Zero => factory.mk(HCanon::Zero),
         Canon::Undef => factory.mk(HCanon::Undef),
         Canon::Exp(x) => {
@@ -102,6 +104,7 @@ fn serialize_structural(c: &Canon, out: &mut Vec<u8>) {
         Canon::One => out.push(3),
         Canon::Var0 => out.push(4),
         Canon::Var1 => out.push(5),
+        Canon::PosInf => out.push(6),
         Canon::Exp(x) => {
             serialize_structural(x, out);
             out.push(10);
@@ -146,6 +149,7 @@ fn serialize_uids(node: &HConsed<HCanon>, out: &mut Vec<u8>) {
         HCanon::One => out.push(3),
         HCanon::Var0 => out.push(4),
         HCanon::Var1 => out.push(5),
+        HCanon::PosInf => out.push(6),
         HCanon::Exp(x) => {
             out.extend_from_slice(&(x.uid() as u32).to_le_bytes());
             out.push(10);

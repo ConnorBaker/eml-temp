@@ -44,9 +44,13 @@ struct OpCounts {
 fn op_counts(c: &Canon) -> OpCounts {
     fn rec(c: &Canon, in_sub_chain: u32, out: &mut OpCounts) {
         match c {
-            Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => {
-                out.leaves += 1
-            }
+            Canon::One
+            | Canon::Var0
+            | Canon::Var1
+            | Canon::NegInf
+            | Canon::PosInf
+            | Canon::Zero
+            | Canon::Undef => out.leaves += 1,
             Canon::Exp(x) => {
                 out.exp += 1;
                 rec(x, 0, out);
@@ -208,6 +212,7 @@ fn root_tag(c: &Canon) -> &'static str {
         Canon::Var0 => "Var0",
         Canon::Var1 => "Var1",
         Canon::NegInf => "NegInf",
+        Canon::PosInf => "PosInf",
         Canon::Zero => "Zero",
         Canon::Undef => "Undef",
         Canon::Exp(_) => "Exp",

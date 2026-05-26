@@ -1,32 +1,35 @@
 //! Narrowing class-change generalization at K=17 Mul.
 //!
 //! Companion to `tests/narrowing_k15_add.rs`. The K=15 add test established
-//! that the unique-rule decomposition (SubXSubZeroY) produces a 49,938×
-//! speedup over the pruned-SAT baseline. This test asks: does the same
-//! class-change generalize to a *different* non-Sub-rooted target whose
-//! source path is structurally different?
+//! that the unique-rule decomposition (SubXSubZeroY) changes the search
+//! class. The original 49,938× figure was pre-fix; the current audited
+//! post-fix K=15 Add release replay is about 7,298× over the pruned-SAT
+//! baseline. This test asks whether the same class-change generalizes to a
+//! *different* non-Sub-rooted target whose source path is structurally
+//! different.
 //!
 //! ## Target
 //!
 //! `Mul(Var0, Var1)`. Per CLAUDE.md's K-results table, `x*y` is K=17 under
 //! the GPU kernel (which uses BOTH `kernel-faithful` and `kernel-approximate`
-//! rules). This test runs against the SAT-explore Canon, which mirrors ONLY
-//! the kernel-faithful subset (see `crates/sat-explore/src/k5.rs::canonical_*`).
+//! rules). This test runs against the `sat-explore` Canon representable subset,
+//! not the full GPU standard theory (see
+//! `crates/sat-explore/src/k5.rs::canonical_*`).
 //!
 //! ## Empirical finding
 //!
-//! Under kernel-faithful canonicalization, `Mul(Var0, Var1)` is NOT reachable
-//! at K=17 — the K-feasible bound is K=21 (derived analytically below) and
+//! Under the `sat-explore` representable subset, `Mul(Var0, Var1)` is NOT
+//! reachable at K=17 — the K-feasible bound is K=21 (derived analytically below) and
 //! empirically confirmed by `tests/k17_prune_audit.rs::k17_prune_quick_sample`
 //! which reports `matching kept: 0` across all 3 sampled shapes at K=17 with
 //! target `Mul(Var0, Var1)`.
 //!
-//! ## Analytical K-floor for Mul(Var0, Var1) (kernel-faithful only)
+//! ## Analytical K-floor for Mul(Var0, Var1) (`sat-explore` subset)
 //!
 //! - `Mul(_, _)` at the canonical root requires the outer Sub to fire SubXZero
 //!   (R = One) with `canon(Exp(L)) = Mul(_, _)`. The only canonical_exp output
 //!   matching Mul is via ExpLn, so `L_canon = Ln(Mul(_, _))`.
-//! - `Ln(Mul(p, c))` (kernel-faithful) only arises from SubLnLn, which produces
+//! - `Ln(Mul(p, c))` only arises from SubLnLn, which produces
 //!   `canonical_ln(canonical_mul(a, canonical_recip(b)))`. To get `Mul(Var0, Var1)`
 //!   in the Ln-wrapper we need `a = Var0` and `canonical_recip(b) = Var1`, so
 //!   `b = Recip(Var1)`. Then `L_canon = Ln(Ln(Var0))` and `R_canon = Recip(Var1)`.
@@ -38,16 +41,16 @@
 //!
 //! ## What this means for class-change generalization
 //!
-//! The K=17 prune audit's `target = Mul(Var0, Var1)` is INFEASIBLE under
-//! kernel-faithful rules. The CLAUDE.md "K=17 for x*y" line measures the
+//! The K=17 prune audit's `target = Mul(Var0, Var1)` is INFEASIBLE under the
+//! `sat-explore` subset. The CLAUDE.md "K=17 for x*y" line measures the
 //! GPU kernel WITH kernel-approximate rules, where additional identities
 //! (Recip(Mul(Recip(x), Recip(y))) ≡ Mul(x, y), etc.) bring the K-min down.
 //!
 //! This test therefore measures a NEGATIVE empirical signal: narrowing
 //! correctly reports infeasibility (returns None) for a target that's
-//! genuinely outside the kernel-faithful R_17. The class-change does
+//! genuinely outside the `sat-explore` R_17. The class-change does
 //! generalize to non-Sub-rooted unique-rule targets WITHIN the kernel-
-//! faithful K-feasible space; it does NOT magically extend the K-feasible
+//! faithful representable K-feasible space; it does NOT magically extend the K-feasible
 //! space itself.
 //!
 //! Pipeline:

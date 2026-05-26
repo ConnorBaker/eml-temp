@@ -39,6 +39,7 @@ fn serialize(c: &Canon, out: &mut Vec<u8>) {
         Canon::One => out.push(3),
         Canon::Var0 => out.push(4),
         Canon::Var1 => out.push(5),
+        Canon::PosInf => out.push(6),
         Canon::Exp(x) => {
             serialize(x, out);
             out.push(10);

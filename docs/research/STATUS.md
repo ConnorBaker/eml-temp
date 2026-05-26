@@ -1,17 +1,21 @@
 # Research Status Index
 
-Consolidated view of the four research documents under `docs/research/`.
+Consolidated view of the streaming/frontier engineering research documents
+under `docs/research/`.
 Answers three questions:
 
 1. What is known (MEASURED)?
 2. What is not yet known, and what's blocking each measurement?
 3. What bugs exist in the code that ships behind feature flags?
 
-This file is the **source of truth for pending work**. The per-doc
-§Measurement sections contain the detailed acceptance criteria and
-MEASURED blocks; this page indexes across all four.
+This file is the **source of truth for streaming/frontier pending work**. For
+the full research-doc map and consolidated current status, start at
+`docs/research/README.md`. The per-doc §Measurement sections contain detailed
+acceptance criteria and MEASURED blocks.
 
-Updated: 2026-04-27.
+Updated: 2026-05-26. Streaming/frontier status is unchanged; current
+proof-producing SAT and semantic-sidecar status lives in
+`docs/research/README.md` and `docs/research/ONBOARDING.md`.
 
 ---
 
@@ -34,7 +38,10 @@ No open bugs. **Bug 5** (Scheme A serial cross-layer filter) was discovered duri
 | Measurement | What needs building | Effort | Unlocks |
 |-------------|---------------------|--------|---------|
 | **Candidate A full build** (per-partition disk + per-partition registry merge + arena-build-from-partitions on top of the existing scatter-kernel surface) | Per-partition spill files, per-partition `all_fps_sorted.run` update, and the partitioned arena assembly that composes the scatter kernel output into a `FrontierLevel`. | ~2000 LOC | `radix_partitioning.md` §10 E6 side-by-side at K=17 (wall-clock + LOC) against Candidate-Ext, which is the decision rule for the partitioning design |
-| **K=19 in-memory comparison** with 128-bit vs Scheme A | Port the new bounded-retention path to the Scheme A frontier workspace and add a matching K=19 dump/bench harness. | ~100-200 LOC | Pins whether Scheme A buys meaningful extra headroom or wall-clock at the first billion-form layer |
+
+The K=19 in-memory comparison is no longer blocked: the 2026-05-24
+GB10/sm_121 run preserved set identity, saved about 9 GB RSS with Scheme A, and
+was about 30% slower than 128-bit on that host.
 
 ### 2.3 Blocked on design decision (would produce a useful number but we haven't chosen the design)
 
@@ -122,6 +129,7 @@ After those four, the remaining experiments (nvCOMP bandwidth, mmap vs Vec uploa
 - **Tooling instructions** — each tool's README / module doc has its own invocation details. This page indexes status, not how to run.
 - **Long-form motivation** — the four research briefs retain their own §0 / §1 / §2 sections for why. This file is purely an index.
 - **Architecture decisions** — those live in the four research briefs' §Recommendation sections. When a MEASURED result contradicts a Recommendation, the Recommendation is updated (usually as a SUPERSEDED banner), not indexed here.
+- **Full research status** — use `docs/research/README.md`.
 
 ---
 
@@ -244,13 +252,15 @@ collisions (the K=17 set-identity end-to-end test runs the scan with
 length 1 in every iteration), so the multi-rep code path is exercised
 by review only, not empirically.
 
-Acceptance plan: confirm at K=19 (~0.03 expected pairs — likely 0
-observed) and K=21 (~2.7 expected). A pure-CPU regression test that
-seeds a `FrontierIndexSchemeA` with a synthetic duplicate-fp entry
-and exercises the cross-layer recheck would close this gap without
-hardware; not landed because the cross-layer recheck is currently
-private to `launch_frontier::scheme_a_impl` and would need a public
-test seam (~50 LOC refactor).
+K=19 set identity is now measured, but it did not close this gap:
+the expected true multi-rep fp64 collision rate is still near zero at
+K=19, and the run kept zero collisions after recheck. K=21 would raise
+the expected count to ~2.7. A pure-CPU regression test that seeds a
+`FrontierIndexSchemeA` with a synthetic duplicate-fp entry and exercises
+the cross-layer recheck would close this gap without hardware; not
+landed because the cross-layer recheck is currently private to
+`launch_frontier::scheme_a_impl` and would need a public test seam
+(~50 LOC refactor).
 
 ### 7.2 `scheme_a_set_identity_k7` lib + integration tests pass via fallback paths
 

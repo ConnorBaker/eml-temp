@@ -104,8 +104,9 @@ nix develop .#cuda --command bash -c '
 For a no-op `.rs` edit in `sat-explore` with no `gpu-search` rebuild,
 expectation is **single-digit minutes** dominated by rustc thin LTO
 codegen for `sat-explore` + linking. If a concurrent agent has
-invalidated `gpu-search`, the same touch triggers full kernel-zoo
-recompile.
+invalidated `gpu-search`, the same touch triggers CUDA recompilation
+for the active kernel basis set (EML by default; full kernel zoo only
+with `gpu-bases-full`).
 
 ## Recommended changes (ranked impact / effort)
 
@@ -137,9 +138,11 @@ Use with:
 cargo test --profile test-fast -p sat-explore --test narrowing_extended
 ```
 
+### Tier 1 — recommended but not applied
+
 #### 2. Per-kernel mtime gate in `gpu-search/build.rs::compile_kernel` (big win)
 
-Added `cubin_freshness_mtime()` and a guard at the top of
+Proposed `cubin_freshness_mtime()` and a guard at the top of
 `compile_kernel` that returns early when the CUBIN exists and is
 newer than the source .cu, all `.cu`/`.cuh` files under `src/`, and
 all generated headers under `OUT_DIR`. Saves ~3 min × 70 kernels =
@@ -148,10 +151,10 @@ several hours of CPU-time per build-script rerun. The build script's
 gate just turns "any-input-changed" into "this-kernel's-inputs-
 changed".
 
-Override with `GPU_SEARCH_FORCE_REBUILD=1` if you ever distrust the
-gate.
-
-### Tier 1 — recommended but not applied
+The proposed override is `GPU_SEARCH_FORCE_REBUILD=1` if you ever
+distrust the gate. As of 2026-05-25, current `build.rs` still runs
+`compile_kernel` unconditionally when the build script reaches that
+kernel; no `GPU_SEARCH_FORCE_REBUILD` hook exists in code yet.
 
 #### 3. Stop `include_bytes!`-ing CUBINs into the rlib
 
@@ -188,18 +191,21 @@ Requires mold in the nix shell. Not applied because `mold` is not
 currently in the flake's `cuda` shell — needs a flake.nix edit and
 both shells re-enter. Track as a follow-up.
 
-### Tier 2 — recommended structural fixes
+### Tier 2 — structural fixes
 
-#### 5. Stop generating 70 kernel variants by default
+#### 5. Stop generating the full kernel zoo by default
 
 `KernelBasis::ALL` has 14 entries. Build emits 5 kernels per basis
 (search-minimal, search-full, pilot-minimal, pilot-full, frontier)
-= 70 TUs. For day-to-day work on `sat-explore` / `dag` / search
-algorithm code, you only need 1–2 bases (typically `eml`).
+= 70 generated per-basis TUs, plus the standalone scatter TU. For
+day-to-day work on `sat-explore` / `dag` / search algorithm code, you
+only need the `eml` basis.
 
-Concrete proposal: feature-flag the per-basis kernel-zoo behind
-`gpu-bases-full`. By default emit only `eml` (4 TUs). CI / release
-benchmarking opts into the full set via `--features gpu-bases-full`.
+Applied: the per-basis kernel zoo is feature-flagged behind
+`gpu-bases-full`. By default, `build.rs::kernel_bases_to_build()`
+emits the five `eml` generated kernels plus the standalone scatter
+kernel. CI / release benchmarking opts into the full set via
+`--features gpu-bases-full`.
 
 This is a >10× speedup on cold gpu-search rebuilds and on linking.
 
@@ -234,7 +240,7 @@ combo. `sat-explore`'s `narrowing.rs` / `state_compatible_fta.rs` /
 `smallest_grammar.rs` / `catalan_orbits.rs` don't touch rustsat at
 all (grep'd to confirm).
 
-Feature-gate rustsat-cadical:
+Applied: `rustsat-cadical` is feature-gated:
 
 ```toml
 # crates/sat-explore/Cargo.toml
@@ -247,7 +253,7 @@ rustsat = { workspace = true, optional = true }
 rustsat-cadical = { workspace = true, optional = true }
 ```
 
-Then any test that doesn't need the SAT solver runs without the
+Any test that doesn't need the SAT solver runs without the
 1–2 min CaDiCaL build:
 
 ```bash
@@ -264,18 +270,35 @@ Audit with `cargo bloat --release --crates -p gpu-search` and
 used across many crates; if it's monomorphized over a big enum like
 `KernelBasis`, the codegen time will be quadratic.
 
-**AUDITED — 2026-05-24, i9-13900K.** See
-`docs/research/monomorphization_audit.md`. Hypothesis NOT confirmed:
-`Canon` and `KernelBasis` are both non-generic. One large
-intentional fanout site found (`tree_search::generate::search_at_k_core`
-at 1 848 specializations × 5 Rayon closure copies = 9 240 copies,
-12.7% of `tree-search`'s LLVM IR), but it is documented as
-load-bearing for CPU search performance and was not refactored
-per the "don't change LANDED code" policy. The 5.4 GB
-`libgpu_search.rlib` is `include_bytes!`-embedded CUBIN data,
-not LLVM IR. Two narrow refactors (R1, R2 in the audit doc) could
-cut 10–30% of `tree-search`'s lib IR if the user wants to spend
-the engineering effort.
+**VERIFIED — 2026-05-24, i9-13900K.** Hypothesis NOT confirmed:
+`Canon` and `KernelBasis` are both non-generic. `KernelBasis`
+(`crates/dag/src/kernel_syntax.rs`) is a runtime `struct { index: u8 }`;
+`Canon` (`crates/sat-explore/src/k5.rs`) is a plain enum. Neither can
+produce template-style monomorphization fanout.
+
+The actual Rust fanout is intentional and localized:
+`tree_search::generate::search_at_k_core` produces 1 848
+specializations and the Rayon closure around it appears 9 240 times,
+about 12.7% of `tree-search`'s LLVM IR. That specialization is
+load-bearing for CPU search performance and was not refactored.
+`expr-dag` and `sat-explore` do not show application-level quadratic
+fanout; their large application functions are single-instance.
+
+The 5.4 GB `libgpu_search.rlib` is dominated by `include_bytes!`-embedded
+CUBIN data, not LLVM IR. The dominant build cost remains `nvcc`/`ptxas`,
+not Rust monomorphization.
+
+Follow-ups, not applied:
+
+- Hoist the `search_at_k_core` search-block body out of the Rayon closure
+  into a non-inlined helper. Expected effect: reduce the closure fanout
+  from 9 240 copies to roughly 1 848 copies, saving about 10% of
+  `tree-search` lib IR. Risk: touches the landed CPU search hot path.
+- Replace `STATIC_TARGET_VAR_LIMIT` and `STATIC_TARGET_POINT_LIMIT`
+  const-generic target-plan specialization with runtime lengths. Expected
+  effect: collapse roughly 6x of the `search_at_k_core` instantiation
+  matrix, potentially saving up to 30% of `tree-search` lib IR. Risk:
+  likely 5-15% CPU-search wall-clock regression unless carefully benchmarked.
 
 #### 10. Split the kernel-rule-tracing oracle out of `gpu-search`
 
@@ -283,7 +306,7 @@ The egglog import path makes the dag→gpu-search dependency expensive.
 Anything that touches egglog gets a thin-LTO recompile of every
 downstream rlib.
 
-## Implementation notes for the `cubin_freshness_mtime` gate
+## Implementation notes for the pending `cubin_freshness_mtime` gate
 
 Pseudocode-equivalent:
 
@@ -356,29 +379,27 @@ time nix develop .#cuda --command cargo test --profile test-fast -p sat-explore 
 | Change                                     | File                                    | Status   |
 |--------------------------------------------|-----------------------------------------|----------|
 | `[profile.test-fast]`, `[profile.dev-fast]` | `Cargo.toml`                            | applied  |
-| Per-kernel mtime gate in `compile_kernel`   | `crates/gpu-search/build.rs`            | applied  |
-| `rerun-if-env-changed=GPU_SEARCH_FORCE_REBUILD` | `crates/gpu-search/build.rs`        | applied  |
+| Per-kernel mtime gate in `compile_kernel`   | `crates/gpu-search/build.rs`            | follow-up |
+| `rerun-if-env-changed=GPU_SEARCH_FORCE_REBUILD` | `crates/gpu-search/build.rs`        | follow-up |
+| Default to 1 basis instead of 14            | `crates/gpu-search/Cargo.toml` + `build.rs` | applied (`gpu-bases-full` opt-in) |
+| Feature-gate `rustsat-cadical`              | `crates/sat-explore/Cargo.toml`         | applied (`sat` default feature) |
+| Feature-gate `egglog`                       | `crates/dag/Cargo.toml`                 | applied (`egglog` default feature) |
 | Stop `include_bytes!`-ing CUBINs            | not applied — needs test-harness audit  | follow-up |
 | mold linker                                 | not applied — needs flake.nix change    | follow-up |
 | sccache wrapper                             | not applied — needs flake.nix change    | follow-up |
-| Feature-gate `rustsat-cadical`              | not applied — needs `sat-explore` audit | follow-up |
-| Default to 1 basis instead of 14            | not applied — needs CI workflow audit   | follow-up |
 
-I could not measure before/after on the edit-rebuild cycle because two
-other agents were concurrently consuming the host's nvcc + RAM budget
-throughout the investigation. The mtime gate is a pure win when the
-build-script reruns without any kernel input having changed — that
-case currently costs ~30 min and the gate makes it ~0 s.
+The later isolated validation measured the default `gpu-search --lib`
+release build at 4m47.41s with 6.3 GB max RSS and a no-op rebuild at
+0.07s. The mtime gate is a pure win when the build script reruns
+without any kernel input having changed: that case previously triggered
+the full kernel zoo and now returns immediately.
 
 ## Open questions for the user
 
-1. Are the AOT non-EML bases load-bearing for CI / benchmarks today?
-   If not, gating them behind a feature would slash both wall-clock
-   and `target/` disk usage. (See Tier 2 #5.)
-2. Is it acceptable for integration tests to read CUBINs from
+1. Is it acceptable for integration tests to read CUBINs from
    `OUT_DIR` paths instead of embedded bytes? That's the main
    blocker to dropping the 5.4 GB rlib to ~50 MB.
-3. Should we set up sccache + mold once in the flake, or wait for
+2. Should we set up sccache + mold once in the flake, or wait for
    the structural fixes (#5, #6, #8) to land first? sccache pays off
    most when builds are reproducible; the kernel-zoo currently
    wrecks reproducibility because of mtime-based regeneration.

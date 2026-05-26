@@ -193,6 +193,8 @@ type MemoVal = Option<SyntacticTree>;
 pub struct NarrowCtx<'a> {
     pub size_class: &'a HashMap<Canon, usize>,
     pub memo: HashMap<MemoKey, MemoVal>,
+    trace_enabled: bool,
+    trace: Vec<NarrowEvent>,
     /// Lazy-cached largest K covered by `size_class` (max value in the map).
     /// Computed on first use because iterating ~10⁶-10⁷ HashMap entries to
     /// compute `max()` adds ~1-30 ms; we only need this for the fast-fail
@@ -205,7 +207,32 @@ impl<'a> NarrowCtx<'a> {
         Self {
             size_class,
             memo: HashMap::new(),
+            trace_enabled: false,
+            trace: Vec::new(),
             size_class_max_k: std::cell::Cell::new(None),
+        }
+    }
+
+    /// Enable in-memory trace collection for audit/prototype runs.
+    ///
+    /// Tracing is disabled by default and does not affect narrowing semantics.
+    pub fn enable_trace(&mut self) {
+        self.trace_enabled = true;
+    }
+
+    /// Events recorded since this context was created or `clear_trace` ran.
+    pub fn trace(&self) -> &[NarrowEvent] {
+        &self.trace
+    }
+
+    /// Drop all currently recorded trace events.
+    pub fn clear_trace(&mut self) {
+        self.trace.clear();
+    }
+
+    fn emit(&mut self, build: impl FnOnce() -> NarrowEvent) {
+        if self.trace_enabled {
+            self.trace.push(build());
         }
     }
 
@@ -223,9 +250,18 @@ impl<'a> NarrowCtx<'a> {
     /// Top-level entry point. Returns `Some(tree)` iff a syntactic
     /// EML tree of EXACTLY size `k_max` canonicalizes to `target`.
     pub fn narrow(&mut self, target: &Canon, k_max: usize) -> Option<SyntacticTree> {
-        if let Some(v) = self.memo.get(&(target.clone(), k_max)) {
-            return v.clone();
+        if let Some(v) = self.memo.get(&(target.clone(), k_max)).cloned() {
+            self.emit(|| NarrowEvent::MemoHit {
+                target: target.clone(),
+                k: k_max,
+                success: v.is_some(),
+            });
+            return v;
         }
+        self.emit(|| NarrowEvent::Enter {
+            target: target.clone(),
+            k: k_max,
+        });
         // Insert a tentative None to break cycles (no cycles can actually
         // arise in well-formed narrowing — every recursive call strictly
         // decreases K — but the guard keeps the memo total).
@@ -238,11 +274,21 @@ impl<'a> NarrowCtx<'a> {
     fn narrow_impl(&mut self, target: &Canon, k_max: usize) -> Option<SyntacticTree> {
         // K=1 base case: only the four leaf canons are reachable.
         if k_max == 1 {
-            return leaf_for(target).map(SyntacticTree::Leaf);
+            let result = leaf_for(target).map(SyntacticTree::Leaf);
+            self.emit(|| NarrowEvent::BaseLeaf {
+                target: target.clone(),
+                k: k_max,
+                success: result.is_some(),
+            });
+            return result;
         }
 
         // K must be odd (every Eml adds 2 to the leaf count: K = 2*internal+1).
         if k_max % 2 == 0 {
+            self.emit(|| NarrowEvent::RejectEvenK {
+                target: target.clone(),
+                k: k_max,
+            });
             return None;
         }
 
@@ -260,6 +306,12 @@ impl<'a> NarrowCtx<'a> {
         // immediately, avoiding the max-K computation entirely — preserves
         // the sub-millisecond K=15 Add wall-clock.
         if !self.size_class.contains_key(target) && k_max <= self.size_class_max_k() {
+            let covered_k = self.size_class_max_k();
+            self.emit(|| NarrowEvent::SizeClassFastFail {
+                target: target.clone(),
+                k: k_max,
+                covered_k,
+            });
             return None;
         }
 
@@ -272,7 +324,7 @@ impl<'a> NarrowCtx<'a> {
         // K=7 has 5 × 4^4 = 1280 trees; K=9 has 14 × 4^5 = 14336. Both
         // canonicalize in microseconds total.
         if k_max <= ENUM_THRESHOLD {
-            return enumerate_for_canon(k_max, target);
+            return self.enumerate_with_trace(k_max, target, EnumReason::Threshold);
         }
 
         // Compute candidate (sub_left, sub_right) splits per root operator.
@@ -283,11 +335,25 @@ impl<'a> NarrowCtx<'a> {
         // cases (Recip-via-RecipRecip, etc.) without further refactoring.
         let splits = narrow_split_canons(target);
         if splits.is_empty() {
-            // No structural inverse; fall back to enumeration.
-            return enumerate_for_canon(k_max, target);
+            // No safe structural inverse; fall back to enumeration.
+            let reason = match target {
+                Canon::Sub(a, b) if !sub_default_fallthrough_applies(a, b) => {
+                    EnumReason::RejectedIrreducibility
+                }
+                _ => EnumReason::NoStructuralInverse,
+            };
+            return self.enumerate_with_trace(k_max, target, reason);
         }
 
         for split in &splits {
+            self.emit(|| NarrowEvent::SplitGenerated {
+                target: target.clone(),
+                k: k_max,
+                rule: split.rule,
+                sub_left: split.sub_left.clone(),
+                sub_right: split.sub_right.clone(),
+                split_kind: split.k_split_kind,
+            });
             // Determine k_left, k_right per split.
             //
             // For unique-rule operators with a "filler" leaf (Exp/Recip/Mul/Ln):
@@ -299,9 +365,11 @@ impl<'a> NarrowCtx<'a> {
             // split. Otherwise we enumerate (k_left, k_right) with k_left +
             // k_right = k_max - 1.
             let assembled_opt: Option<SyntacticTree> = match split.k_split_kind {
-                KSplitKind::LeftK1 => self.try_fixed_split(split, 1, k_max - 2, k_max),
-                KSplitKind::RightK1 => self.try_fixed_split(split, k_max - 2, 1, k_max),
-                KSplitKind::BothCarry => self.try_both_carry_split(split, k_max),
+                NarrowSplitKind::LeftK1 => self.try_fixed_split(target, split, 1, k_max - 2, k_max),
+                NarrowSplitKind::RightK1 => {
+                    self.try_fixed_split(target, split, k_max - 2, 1, k_max)
+                }
+                NarrowSplitKind::BothCarry => self.try_both_carry_split(target, split, k_max),
             };
 
             if let Some(tree) = assembled_opt {
@@ -320,16 +388,38 @@ impl<'a> NarrowCtx<'a> {
         // structural inverses correctly determine infeasibility.
         const ENUM_FALLBACK_CAP: usize = 13;
         if k_max <= ENUM_FALLBACK_CAP {
-            enumerate_for_canon(k_max, target)
+            self.enumerate_with_trace(k_max, target, EnumReason::SafetyNet)
         } else {
             None
         }
+    }
+
+    fn enumerate_with_trace(
+        &mut self,
+        k_max: usize,
+        target: &Canon,
+        reason: EnumReason,
+    ) -> Option<SyntacticTree> {
+        self.emit(|| NarrowEvent::EnumerateStart {
+            target: target.clone(),
+            k: k_max,
+            reason,
+        });
+        let result = enumerate_for_canon(k_max, target);
+        self.emit(|| NarrowEvent::EnumerateDone {
+            target: target.clone(),
+            k: k_max,
+            reason,
+            success: result.is_some(),
+        });
+        result
     }
 
     /// Helper: try a split with fixed `k_left`/`k_right`, returning the
     /// assembled Eml tree iff both children narrow.
     fn try_fixed_split(
         &mut self,
+        target: &Canon,
         split: &NarrowSplit,
         k_left: usize,
         k_right: usize,
@@ -341,35 +431,112 @@ impl<'a> NarrowCtx<'a> {
         // K-minimal size already exceeds the budget. (Cheap; avoids work.)
         if let Some(&k_first) = self.size_class.get(&split.sub_left) {
             if k_first > k_left {
+                self.emit(|| NarrowEvent::BudgetPruned {
+                    target: target.clone(),
+                    k: k_max,
+                    rule: split.rule,
+                    side: NarrowSide::Left,
+                    child_target: split.sub_left.clone(),
+                    child_k: k_left,
+                    known_min: k_first,
+                });
                 return None;
             }
         }
         if let Some(&k_first) = self.size_class.get(&split.sub_right) {
             if k_first > k_right {
+                self.emit(|| NarrowEvent::BudgetPruned {
+                    target: target.clone(),
+                    k: k_max,
+                    rule: split.rule,
+                    side: NarrowSide::Right,
+                    child_target: split.sub_right.clone(),
+                    child_k: k_right,
+                    known_min: k_first,
+                });
                 return None;
             }
         }
 
-        let left_tree = self.narrow(&split.sub_left, k_left)?;
-        let right_tree = self.narrow(&split.sub_right, k_right)?;
+        let left_tree = self.narrow(&split.sub_left, k_left);
+        self.emit(|| NarrowEvent::ChildResult {
+            target: target.clone(),
+            k: k_max,
+            rule: split.rule,
+            side: NarrowSide::Left,
+            child_target: split.sub_left.clone(),
+            child_k: k_left,
+            success: left_tree.is_some(),
+        });
+        let left_tree = left_tree?;
+
+        let right_tree = self.narrow(&split.sub_right, k_right);
+        self.emit(|| NarrowEvent::ChildResult {
+            target: target.clone(),
+            k: k_max,
+            rule: split.rule,
+            side: NarrowSide::Right,
+            child_target: split.sub_right.clone(),
+            child_k: k_right,
+            success: right_tree.is_some(),
+        });
+        let right_tree = right_tree?;
+
         let assembled = SyntacticTree::Eml(Box::new(left_tree), Box::new(right_tree));
         debug_assert_eq!(assembled.size(), k_max);
+        self.emit(|| NarrowEvent::Assemble {
+            target: target.clone(),
+            k: k_max,
+            rule: split.rule,
+            success: true,
+        });
         Some(assembled)
     }
 
     /// Helper: BothCarry split — try size_class-informed assignment first,
     /// then enumerate (k_left, k_right) pairs as a fallback.
-    fn try_both_carry_split(&mut self, split: &NarrowSplit, k_max: usize) -> Option<SyntacticTree> {
+    fn try_both_carry_split(
+        &mut self,
+        target: &Canon,
+        split: &NarrowSplit,
+        k_max: usize,
+    ) -> Option<SyntacticTree> {
         // Size_class-informed split: if both sub-targets are in size_class
         // and their K's + 1 == k_max, narrow at exactly those K's.
         let kl_min = self.size_class.get(&split.sub_left).copied();
         let kr_min = self.size_class.get(&split.sub_right).copied();
         if let (Some(kl), Some(kr)) = (kl_min, kr_min) {
             if kl + kr + 1 == k_max {
-                if let Some(lt) = self.narrow(&split.sub_left, kl) {
-                    if let Some(rt) = self.narrow(&split.sub_right, kr) {
+                let left_tree = self.narrow(&split.sub_left, kl);
+                self.emit(|| NarrowEvent::ChildResult {
+                    target: target.clone(),
+                    k: k_max,
+                    rule: split.rule,
+                    side: NarrowSide::Left,
+                    child_target: split.sub_left.clone(),
+                    child_k: kl,
+                    success: left_tree.is_some(),
+                });
+                if let Some(lt) = left_tree {
+                    let right_tree = self.narrow(&split.sub_right, kr);
+                    self.emit(|| NarrowEvent::ChildResult {
+                        target: target.clone(),
+                        k: k_max,
+                        rule: split.rule,
+                        side: NarrowSide::Right,
+                        child_target: split.sub_right.clone(),
+                        child_k: kr,
+                        success: right_tree.is_some(),
+                    });
+                    if let Some(rt) = right_tree {
                         let assembled = SyntacticTree::Eml(Box::new(lt), Box::new(rt));
                         debug_assert_eq!(assembled.size(), k_max);
+                        self.emit(|| NarrowEvent::Assemble {
+                            target: target.clone(),
+                            k: k_max,
+                            rule: split.rule,
+                            success: true,
+                        });
                         return Some(assembled);
                     }
                 }
@@ -381,10 +548,36 @@ impl<'a> NarrowCtx<'a> {
         // or kl + kr + 1 ≠ k_max; cost = k_max/2 narrow() calls per child).
         for kl in (1..k_max - 1).step_by(2) {
             let kr = k_max - 1 - kl;
-            if let Some(lt) = self.narrow(&split.sub_left, kl) {
-                if let Some(rt) = self.narrow(&split.sub_right, kr) {
+            let left_tree = self.narrow(&split.sub_left, kl);
+            self.emit(|| NarrowEvent::ChildResult {
+                target: target.clone(),
+                k: k_max,
+                rule: split.rule,
+                side: NarrowSide::Left,
+                child_target: split.sub_left.clone(),
+                child_k: kl,
+                success: left_tree.is_some(),
+            });
+            if let Some(lt) = left_tree {
+                let right_tree = self.narrow(&split.sub_right, kr);
+                self.emit(|| NarrowEvent::ChildResult {
+                    target: target.clone(),
+                    k: k_max,
+                    rule: split.rule,
+                    side: NarrowSide::Right,
+                    child_target: split.sub_right.clone(),
+                    child_k: kr,
+                    success: right_tree.is_some(),
+                });
+                if let Some(rt) = right_tree {
                     let assembled = SyntacticTree::Eml(Box::new(lt), Box::new(rt));
                     debug_assert_eq!(assembled.size(), k_max);
+                    self.emit(|| NarrowEvent::Assemble {
+                        target: target.clone(),
+                        k: k_max,
+                        rule: split.rule,
+                        success: true,
+                    });
                     return Some(assembled);
                 }
             }
@@ -393,9 +586,48 @@ impl<'a> NarrowCtx<'a> {
     }
 }
 
+/// Why a narrowing run used exact enumeration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EnumReason {
+    /// Target is at or below the configured small-K enumeration threshold.
+    Threshold,
+    /// No structural inverse exists for the target root/operator shape.
+    NoStructuralInverse,
+    /// A candidate inverse exists syntactically, but irreducibility rejected it
+    /// because that preimage would canonicalize through another rule.
+    RejectedIrreducibility,
+    /// Structural inverses failed and the safety-net cap still allows
+    /// enumeration.
+    SafetyNet,
+}
+
+/// Side of an EML child subgoal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NarrowSide {
+    Left,
+    Right,
+}
+
+/// Structural inverse rule used by narrowing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NarrowRule {
+    AddSubXSubZeroY,
+    ExpSubXZero,
+    RecipSubXZero,
+    MulViaLn,
+    LnSubZeroLn,
+    LnSubLnLn,
+    SubDefaultFallthrough,
+}
+
 /// Whether the narrowing split puts the filler leaf on the left, right, or
 /// neither (Add — both children carry information).
-enum KSplitKind {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NarrowSplitKind {
     /// k_left = 1 (filler leaf), k_right = k_max - 2.
     LeftK1,
     /// k_right = 1 (filler leaf), k_left = k_max - 2.
@@ -407,9 +639,82 @@ enum KSplitKind {
 /// What we derived from a unique-rule narrowing step. K split is decided
 /// in `narrow_impl` using `k_split_kind`.
 struct NarrowSplit {
+    rule: NarrowRule,
     sub_left: Canon,
     sub_right: Canon,
-    k_split_kind: KSplitKind,
+    k_split_kind: NarrowSplitKind,
+}
+
+/// Trace event emitted by `NarrowCtx` when tracing is enabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NarrowEvent {
+    Enter {
+        target: Canon,
+        k: usize,
+    },
+    MemoHit {
+        target: Canon,
+        k: usize,
+        success: bool,
+    },
+    BaseLeaf {
+        target: Canon,
+        k: usize,
+        success: bool,
+    },
+    RejectEvenK {
+        target: Canon,
+        k: usize,
+    },
+    SizeClassFastFail {
+        target: Canon,
+        k: usize,
+        covered_k: usize,
+    },
+    EnumerateStart {
+        target: Canon,
+        k: usize,
+        reason: EnumReason,
+    },
+    EnumerateDone {
+        target: Canon,
+        k: usize,
+        reason: EnumReason,
+        success: bool,
+    },
+    SplitGenerated {
+        target: Canon,
+        k: usize,
+        rule: NarrowRule,
+        sub_left: Canon,
+        sub_right: Canon,
+        split_kind: NarrowSplitKind,
+    },
+    BudgetPruned {
+        target: Canon,
+        k: usize,
+        rule: NarrowRule,
+        side: NarrowSide,
+        child_target: Canon,
+        child_k: usize,
+        known_min: usize,
+    },
+    ChildResult {
+        target: Canon,
+        k: usize,
+        rule: NarrowRule,
+        side: NarrowSide,
+        child_target: Canon,
+        child_k: usize,
+        success: bool,
+    },
+    Assemble {
+        target: Canon,
+        k: usize,
+        rule: NarrowRule,
+        success: bool,
+    },
 }
 
 /// Irreducibility constraint for the Sub default-fallthrough narrowing:
@@ -428,12 +733,23 @@ fn sub_default_fallthrough_applies(a: &Canon, b: &Canon) -> bool {
     if matches!(a, Canon::Undef) || matches!(b, Canon::Undef) {
         return false;
     }
-    // SubXZero
-    if matches!(b, Canon::Zero) {
+    // SubNegInfNegInf / SubPosInfPosInf
+    if matches!(
+        (a, b),
+        (Canon::NegInf, Canon::NegInf) | (Canon::PosInf, Canon::PosInf)
+    ) {
         return false;
     }
     // SubSelf
     if a == b {
+        return false;
+    }
+    // SubXZero
+    if matches!(b, Canon::Zero) {
+        return false;
+    }
+    // SubXNegInf / SubXPosInf / SubPosInfX / SubNegInfX
+    if matches!(b, Canon::NegInf | Canon::PosInf) || matches!(a, Canon::NegInf | Canon::PosInf) {
         return false;
     }
     // SubZeroLn: a=Zero, b=Ln(_)
@@ -520,9 +836,10 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
             let sub_left = Canon::Ln(x.clone());
             let sub_right = Canon::Exp(Box::new(Canon::Sub(Box::new(Canon::Zero), y.clone())));
             vec![NarrowSplit {
+                rule: NarrowRule::AddSubXSubZeroY,
                 sub_left,
                 sub_right,
-                k_split_kind: KSplitKind::BothCarry,
+                k_split_kind: NarrowSplitKind::BothCarry,
             }]
         }
 
@@ -530,9 +847,10 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
         // canon(Exp L) = Exp(x)  ⇒  L synthesizes x directly.
         // R synthesizes One (K=1).
         Canon::Exp(x) => vec![NarrowSplit {
+            rule: NarrowRule::ExpSubXZero,
             sub_left: (**x).clone(),
             sub_right: Canon::One,
-            k_split_kind: KSplitKind::RightK1,
+            k_split_kind: NarrowSplitKind::RightK1,
         }],
 
         // ---- Recip: outer Sub collapses via SubXZero with canon(Exp L) = Recip(x) ----
@@ -540,9 +858,10 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
         Canon::Recip(x) => {
             let sub_left = Canon::Ln(Box::new(Canon::Recip(x.clone())));
             vec![NarrowSplit {
+                rule: NarrowRule::RecipSubXZero,
                 sub_left,
                 sub_right: Canon::One,
-                k_split_kind: KSplitKind::RightK1,
+                k_split_kind: NarrowSplitKind::RightK1,
             }]
         }
 
@@ -552,9 +871,10 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
         Canon::Mul(_, _) => {
             let sub_left = Canon::Ln(Box::new(target.clone()));
             vec![NarrowSplit {
+                rule: NarrowRule::MulViaLn,
                 sub_left,
                 sub_right: Canon::One,
-                k_split_kind: KSplitKind::RightK1,
+                k_split_kind: NarrowSplitKind::RightK1,
             }]
         }
 
@@ -590,9 +910,10 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
                 _ => Canon::Recip(arg.clone()),
             };
             splits.push(NarrowSplit {
+                rule: NarrowRule::LnSubZeroLn,
                 sub_left: Canon::NegInf,
                 sub_right: sub_right_a,
-                k_split_kind: KSplitKind::LeftK1,
+                k_split_kind: NarrowSplitKind::LeftK1,
             });
 
             // Inverse B: SubLnLn-inverse. Only fires when arg is Mul(p, c)-shaped.
@@ -603,9 +924,10 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
                 };
                 let sub_left_b = Canon::Ln(Box::new(Canon::Ln(p.clone())));
                 splits.push(NarrowSplit {
+                    rule: NarrowRule::LnSubLnLn,
                     sub_left: sub_left_b,
                     sub_right: q,
-                    k_split_kind: KSplitKind::BothCarry,
+                    k_split_kind: NarrowSplitKind::BothCarry,
                 });
             }
 
@@ -630,17 +952,22 @@ fn narrow_split_canons(target: &Canon) -> Vec<NarrowSplit> {
             let sub_left = Canon::Ln(a.clone());
             let sub_right = Canon::Exp(b.clone());
             vec![NarrowSplit {
+                rule: NarrowRule::SubDefaultFallthrough,
                 sub_left,
                 sub_right,
-                k_split_kind: KSplitKind::BothCarry,
+                k_split_kind: NarrowSplitKind::BothCarry,
             }]
         }
 
         // ---- Leaves: only K=1 (handled before reaching this fn). ----
         // Zero/Undef at K>=3: multi-rule, defer.
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => {
-            Vec::new()
-        }
+        Canon::One
+        | Canon::Var0
+        | Canon::Var1
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::Undef => Vec::new(),
     }
 }
 
@@ -728,5 +1055,69 @@ mod tests {
         assert_eq!(tree.size(), 3);
         assert_eq!(tree.canonicalize(), target);
         assert!(memo > 0);
+    }
+
+    #[test]
+    fn trace_records_enumeration_without_changing_result() {
+        let target = Canon::Exp(Box::new(Canon::Var0));
+        let size_class: HashMap<Canon, usize> = HashMap::new();
+        let mut ctx = NarrowCtx::new(&size_class);
+        ctx.enable_trace();
+
+        let tree = ctx.narrow(&target, 3).expect("Exp(Var0) at K=3");
+        assert_eq!(tree.size(), 3);
+        assert_eq!(tree.canonicalize(), target);
+
+        assert!(matches!(
+            ctx.trace().first(),
+            Some(NarrowEvent::Enter {
+                target: t,
+                k: 3,
+            }) if *t == Canon::Exp(Box::new(Canon::Var0))
+        ));
+        assert!(ctx.trace().iter().any(|event| matches!(
+            event,
+            NarrowEvent::EnumerateDone {
+                target: t,
+                k: 3,
+                reason: EnumReason::Threshold,
+                success: true,
+            } if *t == Canon::Exp(Box::new(Canon::Var0))
+        )));
+
+        ctx.clear_trace();
+        assert!(ctx.trace().is_empty());
+    }
+
+    #[test]
+    fn trace_disabled_records_nothing() {
+        let target = Canon::Exp(Box::new(Canon::Var0));
+        let size_class: HashMap<Canon, usize> = HashMap::new();
+        let mut ctx = NarrowCtx::new(&size_class);
+
+        let tree = ctx.narrow(&target, 3).expect("Exp(Var0) at K=3");
+        assert_eq!(tree.canonicalize(), target);
+        assert!(ctx.trace().is_empty());
+    }
+
+    #[test]
+    fn trace_records_memo_hits() {
+        let target = Canon::Exp(Box::new(Canon::Var0));
+        let size_class: HashMap<Canon, usize> = HashMap::new();
+        let mut ctx = NarrowCtx::new(&size_class);
+        ctx.enable_trace();
+
+        let first = ctx.narrow(&target, 3);
+        let second = ctx.narrow(&target, 3);
+        assert!(first.is_some());
+        assert_eq!(first, second);
+        assert!(ctx.trace().iter().any(|event| matches!(
+            event,
+            NarrowEvent::MemoHit {
+                target: t,
+                k: 3,
+                success: true,
+            } if *t == Canon::Exp(Box::new(Canon::Var0))
+        )));
     }
 }

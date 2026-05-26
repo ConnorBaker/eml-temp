@@ -163,5 +163,6 @@ under composition under restrictions), not LSTAs. Worth a separate
 investigation slot (~2-day lit review). **For Item 40 specifically:
 drop; the dismissal in §13.11.15's force-map was overstated, but the
 correct answer is still that LSTAs do not give us R_K composition
-closure.** Leave a one-line pointer in `STATUS.md` noting the
-investigation and redirecting future readers to MTTs.
+closure.** Current status belongs in `docs/research/README.md`,
+`docs/research/ONBOARDING.md`, and `docs/research/not_pursued.md`;
+`STATUS.md` is reserved for streaming/frontier engineering.

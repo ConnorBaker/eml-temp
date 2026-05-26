@@ -401,9 +401,8 @@ struct ScopeEntry {
     /// True iff the domain's coverage is a conjunction of per-child
     /// kind conditions. The renderer emits one AND-conjoined rule for
     /// conjunction domains. Disjunction domains (e.g. HasUndef —
-    /// covers iff *some* child is Undef) can't be expressed as a
-    /// single `:when` clause; the rule is downgraded to
-    /// `:ruleset kernel-approximate`.
+    /// covers iff *some* child is Undef) are emitted as one rule per
+    /// covered child alternative.
     bool        is_conjunction;
 };
 
@@ -414,13 +413,6 @@ inline std::vector<ScopeEntry>& scope_stack() {
 
 inline bool scope_stack_is_decidable() {
     for (auto& e : scope_stack()) if (!e.decidable) return false;
-    return true;
-}
-
-inline bool scope_stack_is_all_conjunction() {
-    for (auto& e : scope_stack()) {
-        if (e.decidable && !e.is_conjunction) return false;
-    }
     return true;
 }
 
@@ -850,20 +842,16 @@ struct EgglogRuleRenderer {
 
         const bool non_linear  = is_non_linear<M>();
         const bool scope_ok    = scope_stack_is_decidable();
-        const bool scope_conj  = scope_stack_is_all_conjunction();
         constexpr Fidelity stat = static_rule_fidelity<M, A>();
         // A rule is Faithful only when every source of approximation
         // is absent:
         //   * static_rule_fidelity (matcher/action structural checks)
         //   * no non-linear Var bindings (e-class vs pool-handle gap)
-        //   * every enclosing Scoped is decidable from kinds AND uses
-        //     conjunction semantics (AND across bound vars; egglog's
-        //     :when is conjunctive). Disjunction scopes (HasUndef,
-        //     HasOneInfinite) render a single rule that's too-strict
-        //     vs. the kernel; faithful emission would need N rules
-        //     per bound var.
+        //   * every enclosing Scoped is decidable from kinds. Conjunction
+        //     scopes emit one rule with AND conditions; disjunction scopes
+        //     emit one rule per child alternative.
         const Fidelity fid =
-            (stat == Fidelity::Faithful && !non_linear && scope_ok && scope_conj)
+            (stat == Fidelity::Faithful && !non_linear && scope_ok)
                 ? Fidelity::Faithful
                 : Fidelity::Approximate;
 
@@ -882,13 +870,26 @@ struct EgglogRuleRenderer {
         bound_indices.erase(std::unique(bound_indices.begin(),
                                          bound_indices.end()),
                             bound_indices.end());
-        std::vector<std::string> scope_whens;
+        std::vector<std::vector<std::string>> scope_when_alternatives(1);
         for (auto& e : scope_stack()) {
             if (!e.decidable) continue;
-            for (int idx : bound_indices) {
-                scope_whens.push_back(
-                    std::string{"("} + e.predicate + " "
-                    + var_name(idx) + ")");
+            if (e.is_conjunction) {
+                for (int idx : bound_indices) {
+                    std::string cond = std::string{"("} + e.predicate + " "
+                                     + var_name(idx) + ")";
+                    for (auto& alt : scope_when_alternatives) alt.push_back(cond);
+                }
+            } else {
+                std::vector<std::vector<std::string>> next;
+                for (int idx : bound_indices) {
+                    std::string cond = std::string{"("} + e.predicate + " "
+                                     + var_name(idx) + ")";
+                    for (auto alt : scope_when_alternatives) {
+                        alt.push_back(cond);
+                        next.push_back(std::move(alt));
+                    }
+                }
+                scope_when_alternatives = std::move(next);
             }
         }
 
@@ -903,20 +904,28 @@ struct EgglogRuleRenderer {
         using ExtractionIndices = compute_extraction_indices_t<A>;
         egglog_detail::emit_rat_extractions(rat_extractions, ExtractionIndices{});
 
-        std::string out = "(rule ((= e ";
-        out += mr.pattern;
-        out += ")";
-        for (auto& w : mr.where)         { out += " "; out += w; }
-        for (auto& w : scope_whens)      { out += " "; out += w; }
-        for (auto& w : rat_extractions)  { out += " "; out += w; }
-        out += ") ((union e ";
-        out += rhs;
-        out += "))";
-        out += " :ruleset ";
-        out += ruleset_name(fid);
-        out += " :name \"";
-        out += Me::name;
-        out += "\")\n";
+        std::string out;
+        for (std::size_t alt_idx = 0; alt_idx < scope_when_alternatives.size(); ++alt_idx) {
+            auto& scope_whens = scope_when_alternatives[alt_idx];
+            out += "(rule ((= e ";
+            out += mr.pattern;
+            out += ")";
+            for (auto& w : mr.where)         { out += " "; out += w; }
+            for (auto& w : scope_whens)      { out += " "; out += w; }
+            for (auto& w : rat_extractions)  { out += " "; out += w; }
+            out += ") ((union e ";
+            out += rhs;
+            out += "))";
+            out += " :ruleset ";
+            out += ruleset_name(fid);
+            out += " :name \"";
+            out += Me::name;
+            if (scope_when_alternatives.size() > 1) {
+                out += "_";
+                out += std::to_string(alt_idx);
+            }
+            out += "\")\n";
+        }
         return out;
     }
 
@@ -991,10 +1000,9 @@ struct EgglogFidelityRenderer {
 
         const bool non_linear   = is_non_linear<M>();
         const bool scope_ok     = scope_stack_is_decidable();
-        const bool scope_conj   = scope_stack_is_all_conjunction();
         constexpr Fidelity stat = static_rule_fidelity<M, A>();
         const Fidelity fid =
-            (stat == Fidelity::Faithful && !non_linear && scope_ok && scope_conj)
+            (stat == Fidelity::Faithful && !non_linear && scope_ok)
                 ? Fidelity::Faithful
                 : Fidelity::Approximate;
 
@@ -1005,7 +1013,6 @@ struct EgglogFidelityRenderer {
         else if constexpr (!action_computes_faithful<A>::value)
             reason = "OverflowSensitiveCompute";
         else if (!scope_ok) reason = "OpaqueScope";
-        else if (!scope_conj) reason = "DisjunctionScope";
 
         std::string scope_name;
         for (auto& e : scope_stack()) {
@@ -1220,9 +1227,8 @@ inline std::string emit_has_undef_rule_in(const char* rs) {
     // predicate checks whether a bound child's IMMEDIATE kind is
     // Undef — not a recursive property. (Rules under
     // Scoped<HasUndef, …> additionally require has-undef on SOME
-    // bound var; the renderer emits the scope as an AND which is
-    // stricter than the kernel, hence the rule is classified
-    // Approximate — see EgglogRuleRenderer::render_rule.)
+    // bound var; EgglogRuleRenderer emits one rule per bound-var
+    // alternative for disjunction scopes.
     if (std::string_view{K::egglog_name} == std::string_view{"Undef"}) {
         return std::string{"(rule ((= e "}
              + kind_constructor_pattern<K>()

@@ -35,6 +35,7 @@ const OP_ZERO: Op = Op(2);
 const OP_ONE: Op = Op(3);
 const OP_VAR0: Op = Op(4);
 const OP_VAR1: Op = Op(5);
+const OP_POSINF: Op = Op(6);
 const OP_EXP: Op = Op(10);
 const OP_LN: Op = Op(11);
 const OP_RECIP: Op = Op(12);
@@ -52,6 +53,7 @@ fn op_name(op: Op) -> &'static str {
         OP_ONE => "One",
         OP_VAR0 => "Var0",
         OP_VAR1 => "Var1",
+        OP_POSINF => "PosInf",
         OP_EXP => "Exp",
         OP_LN => "Ln",
         OP_RECIP => "Recip",
@@ -91,6 +93,7 @@ impl Dag {
         let (op, l, r) = match c {
             Canon::Undef => (OP_UNDEF, NONE_ID, NONE_ID),
             Canon::NegInf => (OP_NEGINF, NONE_ID, NONE_ID),
+            Canon::PosInf => (OP_POSINF, NONE_ID, NONE_ID),
             Canon::Zero => (OP_ZERO, NONE_ID, NONE_ID),
             Canon::One => (OP_ONE, NONE_ID, NONE_ID),
             Canon::Var0 => (OP_VAR0, NONE_ID, NONE_ID),
@@ -211,6 +214,7 @@ fn serialize(c: &Canon, out: &mut Vec<u8>) {
         Canon::One => out.push(3),
         Canon::Var0 => out.push(4),
         Canon::Var1 => out.push(5),
+        Canon::PosInf => out.push(6),
         Canon::Exp(x) => {
             serialize(x, out);
             out.push(10);

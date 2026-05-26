@@ -68,7 +68,7 @@ use std::hash::{Hash, Hasher};
 
 use sat_explore::LeafKind;
 use sat_explore::k5::{
-    Canon, DISC_ADD, DISC_LN, DISC_MUL, DISC_RECIP, DISC_SUB, DISC_UNDEF, DISC_ZERO,
+    Canon, DISC_ADD, DISC_LN, DISC_MUL, DISC_POSINF, DISC_RECIP, DISC_SUB, DISC_UNDEF, DISC_ZERO,
 };
 use sat_explore::k11::{CATALAN, build_tree_from_id};
 use sat_explore::{
@@ -89,6 +89,7 @@ fn poly_ac_hash(c: &Canon) -> u64 {
         Canon::Var0 => poly_hash_leaf(DISC_VAR0),
         Canon::Var1 => poly_hash_leaf(DISC_VAR1),
         Canon::NegInf => poly_hash_leaf(DISC_NEGINF),
+        Canon::PosInf => poly_hash_leaf(DISC_POSINF),
         Canon::Zero => poly_hash_leaf(DISC_ZERO),
         Canon::Undef => poly_hash_leaf(DISC_UNDEF),
         Canon::Exp(x) => poly_step(DISC_EXP, poly_ac_hash(x), 0),
@@ -136,6 +137,7 @@ fn siphash_ac(c: &Canon) -> u64 {
             Canon::Var0 => DISC_VAR0.hash(&mut h),
             Canon::Var1 => DISC_VAR1.hash(&mut h),
             Canon::NegInf => DISC_NEGINF.hash(&mut h),
+            Canon::PosInf => DISC_POSINF.hash(&mut h),
             Canon::Zero => DISC_ZERO.hash(&mut h),
             Canon::Undef => DISC_UNDEF.hash(&mut h),
             Canon::Exp(x) => {
@@ -408,9 +410,13 @@ fn ac_hash_collision_eval() {
 
 fn reverse_add_mul(c: &Canon) -> Canon {
     match c {
-        Canon::One | Canon::Var0 | Canon::Var1 | Canon::NegInf | Canon::Zero | Canon::Undef => {
-            c.clone()
-        }
+        Canon::One
+        | Canon::Var0
+        | Canon::Var1
+        | Canon::NegInf
+        | Canon::PosInf
+        | Canon::Zero
+        | Canon::Undef => c.clone(),
         Canon::Exp(x) => Canon::Exp(Box::new(reverse_add_mul(x))),
         Canon::Ln(x) => Canon::Ln(Box::new(reverse_add_mul(x))),
         Canon::Recip(x) => Canon::Recip(Box::new(reverse_add_mul(x))),

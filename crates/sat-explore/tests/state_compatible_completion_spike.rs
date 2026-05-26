@@ -5,7 +5,7 @@
 //!
 //! 1. `Sub(Var0, Var1)` at K=11 — the existing per-operator narrowing
 //!    benchmark. Compares state count + wall-clock against
-//!    `narrowing::NarrowCtx` (71.9 µs measured baseline).
+//!    `narrowing::NarrowCtx` (current audited release replay: 71.648 µs).
 //!
 //! 2. A target where per-operator narrowing FAILS to invert — e.g.
 //!    `Sub(Var1, Var0)` or other targets in canon_size_class that
@@ -31,8 +31,9 @@ fn completion_k1_leaves() {
 #[test]
 fn completion_k15_add_var0_var1() {
     // The K=15 Add benchmark from `tests/narrowing_k15_add.rs`. Per-operator
-    // narrowing achieved a ~50,000× speedup (227.7 µs vs 11.37 s pruned-SAT).
-    // FTA should match or beat that wall-clock if the procedure is sane.
+    // narrowing achieved a class-change speedup. The old ~50,000× number was
+    // pre-fix; current audited K=15 Add release replay is about 7,298×.
+    // FTA should match or beat the current wall-clock if the procedure is sane.
     let target = Canon::Add(Box::new(Canon::Var0), Box::new(Canon::Var1));
     let size_class = canon_size_class();
 

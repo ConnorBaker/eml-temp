@@ -61,12 +61,10 @@ mul target, RTX 4090, filter on):
    u64 fp (measured ~0.93×/byte of u128 at §6.C; same throughput
    per byte means 2× entries/s).
 2. **Kernel rate: 92.5M pairs / 598 ms = ~6.5 ns/pair at K=17.**
-   About 12× slower than the 0.547 ns/pair measurement quoted in
-   CLAUDE.md for the K=19 largest-decomp run (640 ms / 1.17×10⁹).
-   The gap reflects kernel launch overhead at smaller batch sizes
-   — K=17's largest single decomp is smaller than K=19's. At
-   K=19+ where batches are in the 10⁹+ range, the per-pair rate
-   should approach the ~0.5 ns asymptote.
+   Earlier drafts compared this to a mislabelled K=19
+   "largest-decomp" figure. The measured K=19 **layer-total** pair
+   count is 1,168,995,736; the largest single decomp from the measured
+   per-level counts is `|R_1| * |R_17| = 365,562,016` pairs.
 3. **Filter effectiveness.** ~8% of pairs at K=17 are filtered
    out pre-kernel by the BasisFrontierHooks (NegInf-root) filter.
    The absolute number (8M filtered) dwarfs the prior layer's
@@ -97,8 +95,9 @@ buffers and sort scratch. The rough paper budget was:
 - All prior arenas K=1..17 cumulative: ~1.56 GB (measured)
 - K=19 arena projection: ~17 GB
 - K=19 all_fps (u128 new + cumulative): ~17 GB
-- K=19 kernel output buffer (largest decomp ~1.17×10⁹ pairs ×
-  18 B/pair): ~21 GB
+- K=19 kernel output buffer (largest measured decomp 365,562,016 pairs ×
+  18 B/pair): ~6.6 GB; aggregate layer output is ~21 GB if materialized
+  across all decomps
 - K=19 accumulated scatter/sort scratch, Rust allocator
   overhead: ~5-10 GB
 
@@ -142,21 +141,14 @@ and `kernel_frontier.cuh`'s join emit path, wired through
 `fp_lo: u64` (8 B) + `fp_hi: u64` (8 B) + `valid: u8` (1 B)
 + `form_class: u8` (1 B) = **18 B/pair**.
 
-Pair count per decomp scales with `num_a × num_b`. At K=19 the
-largest single decomp is |R_1| × |R_17| ≈ 4 × 9.14×10⁷ ≈ 3.66×10⁸
-pairs before filtering — grown by filter headroom to the
-**1.17×10⁹ pairs** quoted in the `launch_frontier` module doc
-for that specific decomp (the module's documented measured
-largest-decomp pair count). Note this is the largest-decomp
-pair count, NOT the K=19 layer-total pair count. That largest
-decomp emits ~1.17×10⁹ × 18 B ≈ 21 GB of
-`(fp_lo, fp_hi, valid, form_class)`. The **K=19 layer-total
-pair count is UNMEASURED**; method-dependent estimates span
-**3-6×10⁹** (see §3.A for the derivation), yielding ~54-108 GB
-of aggregate D→H traffic. This brief carries a middle-branch
-working number of ~5×10⁹ pairs (≈ 90-100 GB aggregate output)
-while flagging the range explicitly in every downstream
-section that touches the layer-total.
+Pair count per decomp scales with `num_a × num_b`. At K=19, using
+the measured per-level counts, the largest single decomp is
+`|R_1| × |R_17| = 4 × 91,390,504 = 365,562,016` pairs. The measured
+K=19 **layer-total** is **1,168,995,736 pairs**, producing
+~21.0 GB of aggregate `(fp_lo, fp_hi, valid, form_class)` output at
+18 B/pair if every decomp's raw output is materialized. The older
+3-6×10⁹ layer-total projection and the "1.17×10⁹ largest decomp"
+phrasing are superseded by this measurement.
 
 Hardware envelope: RTX 4090 (24 GB VRAM, 1008 GB/s HBM peak,
 PCIe 4.0 x16 with ~25-26 GB/s effective host↔device after
@@ -184,8 +176,10 @@ The two hard asks of this brief:
 1. Build `R_k` **without** keeping `all_fps` as a single
    contiguous `Vec<u128>` at peak cardinality.
 2. Process a single `(k_a, k_b)` join **without** requiring the
-   full kernel output buffer (~21 GB per largest decomp at K=19,
-   hundreds of GB at K=21) to fit in VRAM.
+   full kernel output buffer to fit in VRAM. K=19's measured largest
+   decomp is ~6.6 GB, but the K=21 largest-decomp projection is
+   ~77 GB (`4 * |R_19| * 18 B`) before headroom and therefore still
+   exceeds a 24 GB card.
 
 This brief is **composed with two sibling documents**:
 
@@ -206,8 +200,8 @@ This brief is **composed with two sibling documents**:
   match that design's (see §5).
 
 **Collision safety is non-negotiable.** FNV-128 form-to-form
-collision rate at the K=19 UNMEASURED projection |R₁₉| ≈ 10⁹
-is ~**1.5×10⁻²¹** under ideal-independence (the standard
+collision rate at the measured K=19 scale |R₁₉| ≈ 1.065×10⁹
+is ~**1.7×10⁻²¹** under ideal-independence (the standard
 birthday formula N²/2¹²⁹); at K=21 under |R₂₁| ≈ 10¹⁰ the
 figure is ~**1.5×10⁻¹⁹**. The in-source comments in
 `launch_frontier.rs` (the module-level doc and the kernel-wiring
@@ -502,17 +496,16 @@ below derive from UNMEASURED |R_k| projections.
   VRAM.
 
 **Wall clock for K=19 layer (see §3.D for full derivation).**
-- Frontier kernel raw time: **0.547 ns/pair empirical** from a
-  measured K=19 mul run (640 ms for 1.17×10⁹ pairs in the
-  largest decomp, as recorded in the `launch_frontier` module
-  doc). Summed over all K=19 decomps under the ~5×10⁹ layer-
-  total working number (range 3-6×10⁹, UNMEASURED) with
-  realistic filtering: **~3 s of pure compute**.
+- Frontier kernel raw time: the current measured layer total is
+  **1,168,995,736 pairs**. The older 0.547 ns/pair value was tied to a
+  mislabelled 1.17×10⁹ "largest decomp" and should not be used as a
+  proof-quality rate. Carry the measured K=19 end-to-end layer wall for
+  planning until a per-decomp timing log is captured.
 - Scatter pass: VRAM→VRAM, ~1 TB/s → **~0.2 s per decomp**.
-- D→H transfer of partitioned output: ~90-100 GB aggregate
-  at 25 GB/s PCIe → **~4 s**.
-- Per-partition host sort: **~3.6 s** at 4.42 GB/s u128
-  throughput measured in §6.C (16 GB total u128 / 4.42 GB/s).
+- D→H transfer of partitioned output: ~21 GB aggregate
+  at 25 GB/s PCIe → **~0.85 s**.
+- Per-partition host sort: **~3.8 s** at 4.42 GB/s u128
+  throughput measured in §6.C (16.8 GB total u128 / 4.42 GB/s).
   This supersedes the earlier 1.5 GB/s u128 assumption and
   the derived ~11 s estimate.
 - Per-partition disk merge: 64 GB total sequential I/O (see
@@ -600,10 +593,10 @@ on the layer that first produces it. Integration must be:
 
 ### Candidate D — Unified Memory (UVM) with prefetch advice
 
-**Sketch.** Promote kernel output buffers to
-`cudaMallocManaged`. Kernel writes spill to host automatically
-when VRAM fills; `cudaMemAdvise` + `cudaMemPrefetchAsync`
-hint the runtime.
+**Sketch.** §6.A now splits the original UVM idea into two different cases:
+D-read (`all_fps` in managed memory) and D-write (kernel output in managed
+memory). D-read is viable for K=19-style in-memory fallback; D-write is
+rejected for the current plan.
 
 **Memory budgets (K=19).** Physical VRAM remains 24 GB; UVM
 provides a larger *virtual* address space with page-fault-
@@ -614,79 +607,27 @@ it migrates 4 KiB pages on demand). At K=19 the combined
 VRAM+host working set (kernel output + fingerprint registry)
 fits under the 94 GB target host RAM envelope.
 
-**Wall clock — honest analysis.**
-- *Kernel-output path (sequential write, coalesced):* best case
-  for UVM. Polars's 1.2-1.3× overhead applies. Pacing via
-  `cudaMemPrefetchAsync` for write-back on full SMs keeps the
-  kernel from stalling.
-- *Host dedup path (binary search into managed `all_fps`):*
-  **this is UVM's worst case.** Binary search issues log₂(|R|)
-  random reads. At K=19 |R| ≈ 10⁹ (UNMEASURED) → 30 compares ×
-  10⁹ probes = 3×10¹⁰ 16-byte random-address loads across
-  16 GB of managed memory. Each cold page fault is a 4 KiB
-  page migration at an **UNMEASURED planning figure of ~6 µs
-  per page-fault round-trip on sm_8x** (to be validated by
-  §6.A's benchmark; the round-trip includes TLB shootdown,
-  page-migrate RPC, and PCIe page transfer, but we have no
-  first-party number on RTX 4090 / DDR5-4800).
+**Wall clock — measured split.**
+- *Kernel-output path (D-write):* rejected. §6.A measured managed sequential
+  write at **4.81 GB/s**, **5.3× slower** than pinned + memcpy at 25.55 GB/s.
+  The earlier Polars-style 1.2-1.3× assumption does not hold for this kernel
+  output path.
+- *Host dedup path (D-read, binary search into managed `all_fps`):* viable as
+  a K=19 in-memory fallback. §6.A measured managed random binary search at
+  **1.49× pinned** and page-fault-like overhead at **~0.25 µs/page**, replacing
+  the old 6 µs planning model.
 
-  The slowdowns below are computed against the **full K=19
-  layer wall-clock for Candidate A under rayon-parallel merge**:
-  **~17 s** (§3.D, parallel-merge column). This is the canonical
-  baseline — end-to-end, kernel+scatter+D→H+sort+merge —
-  against which any alternative's "time per layer" must be
-  compared. Under the single-threaded merge baseline (~44 s)
-  the slowdowns below scale proportionally smaller.
+**Verdict.** Candidate D survives only as **D-read**: keep `all_fps` in managed
+memory when that simplifies a K=19 in-memory fallback, but keep kernel outputs
+on the current pinned + memcpy path. It does not help at K=21: the aggregate
+fingerprint registry and output footprint exceed the target host envelope even
+if managed reads are cheap.
 
-  Upper-bound page-fault rate: if every probe lands on a fresh
-  page, 3×10¹⁰ × 6 µs = 1.8×10⁵ s ≈ **50 hours per layer** ≈
-  2 days. Against the 17 s parallel-merge Candidate-A baseline
-  this is 50 hr / 17 s ≈ **~10,600× slowdown** (or ~4,100×
-  against the 44 s single-threaded merge baseline).
+**Candidate E below targets the same scale as Candidate A by going out-of-core
+(disk-backed) with an explicit sort-merge.** The distinction:
 
-  Lower-bound page-fault rate (with `advise=SetReadMostly` and
-  32 GB of host page cache: the upper half of the binary
-  search tree — roughly the top 20 levels × 16 B per node at
-  1M tree nodes = 16 MB — stays cached; the bottom 10 levels
-  fault): 10⁹ × 10 faults × 6 µs = 6×10⁴ s ≈ **17 hours/layer**.
-  Against 17 s parallel-merge that is **~3,600× slowdown** (or
-  ~1,400× against 44 s). Both slowdown figures are governed
-  by the UNMEASURED 6 µs planning number — if the measured
-  round-trip is e.g. 2 µs, slowdowns fall proportionally; if
-  15 µs, they rise proportionally.
-
-  The Polars 1.2-1.3× number does not apply — their workload
-  is sequential DataFrame scan, not random probe.
-
-**Mitigation (revised Candidate D).** Use UVM **only for the
-kernel-output buffer** (where access is coalesced-sequential
-write from the kernel and single-pass sequential read from the
-host dedup thread). Keep `all_fps` in explicit host-pinned
-memory and serve binary search from CPU caches. This
-specialization retains the "flip-a-switch" benefit for the
-~21 GB per-launch output while preserving fast dedup.
-
-**Verdict.** D is a **tactical, minimal-code K=19 stopgap
-targeting the kernel-output VRAM-overflow problem** — it is a
-runtime-only change (promote one allocation from
-`cudaMalloc` to `cudaMallocManaged`, add prefetch hints)
-that lets the driver spill the ~21 GB per-decomp output buffer
-to host automatically, with no partitioning, no scatter, and
-no disk format. **Candidate E below targets the same problem
-at larger scale by going out-of-core (disk-backed) with an
-explicit sort-merge.** The distinction:
-
-- **D = keep kernel code unchanged, let the CUDA runtime
-  spill to host-pinned memory for one launch-sized output.**
-  No disk, no partitioning, no sort. Does not help at K=21:
-  the largest single K=21 decomp is |R_1| × |R_19| ≈ 4×10⁹
-  pairs × 18 B ≈ **~72 GB output** (UNMEASURED; scales
-  linearly with the UNMEASURED |R_19|), and once the
-  aggregate fingerprint registry (~160 GB at K=21) plus that
-  output and concurrent parent uploads are considered, the
-  combined footprint exceeds the 94 GB target host envelope.
-  It is the aggregate working set, not a single decomp's
-  output, that overflows.
+- **D-read = managed-memory `all_fps` for K=19 fallback.** No disk,
+  no partitioning, no sort-format change, but also no K=21 capacity win.
 - **E = explicit external-memory sort with temp-files on
   NVMe, partitioning absent.** Scales indefinitely via
   disk but serializes all I/O.
@@ -746,47 +687,37 @@ disk-merge budget consistently.
 
 PCIe 4.0 x16 sustains **25-26 GB/s** after framing overhead,
 empirical on sm_89 + Ryzen 7950X / Xeon boards. K=19 raw
-output for the **largest decomp** (measured via the
-`launch_frontier` module doc's quoted 1.17×10⁹ pairs for the
-|R_1| × |R_17| direction): **21.1 GB**.
+output for the **largest measured decomp** is
+365,562,016 pairs × 18 B = **6.58 GB**. The aggregate K=19
+layer output is 1,168,995,736 pairs × 18 B = **21.04 GB** if
+every decomp's raw output is materialized.
 
 Number of decomps at K=19: pair (a,b) with `a+b+1=k` odd and
 a ≥ 1. Including asymmetric swaps (a,b) and (b,a), decomps
 are {(1,17),(17,1),(3,15),(15,3),(5,13),(13,5),(7,11),(11,7),
 (9,9)} = 9 distinct decomps.
 
-Pair-count structure: under the UNMEASURED |R_k| growth curve
-used throughout this brief (~10× per 2 layers; see §3.E), the
-dominant decomps are **asymmetric** where one side's |R| is
-the largest available, not balanced (9×9 is small because
-|R_9| and |R_7| are much smaller than |R_17|; the actual
-figures are UNMEASURED and pending pilot). Two of the nine
-K=19 decomps involve R_17: (1,17) and (17,1). The largest
-single decomp is |R_1| × |R_17| ≈ 4 × 9.14×10⁷ ≈ 3.66×10⁸
-pairs; with filter-headroom the kernel overprovisions to the
-1.17×10⁹ documented in the `launch_frontier` module doc.
+Pair-count structure: the dominant decomps are **asymmetric** where
+one side's |R| is the largest available, not balanced. The measured
+per-level counts give the following exact K=19 layer-total:
 
-**K=19 layer-total pair count — UNMEASURED, range 3-6×10⁹.**
-Method-dependent estimates:
-- *Direct expansion of the 9 decomps with projected |R_k|
-  values* (sum of products): ≈ 3-4×10⁹ pairs, dominated by
-  the (1,17) and (17,1) pair at ~1.2×10⁹ each plus the
-  (3,15)/(15,3), (5,13)/(13,5), (7,11)/(11,7) middle
-  decomps. This branch corresponds to the ~3-4×10⁹ lower
-  end of the range.
-- *Aggregate output sizing back-solved from ~90-100 GB
-  D→H budget at 18 B/pair*: ≈ 5-6×10⁹ pairs (the upper
-  end), consistent with filter-headroom-expanded middle
-  decomps contributing more than naive products suggest.
+```text
+(1,17)/(17,1): 2 * 4 * 91,390,504
+(3,15)/(15,3): 2 * 12 * 7,997,537
+(5,13)/(13,5): 2 * 80 * 717,650
+(7,11)/(11,7): 2 * 671 * 66,560
+(9,9):          6,464 * 6,464
+total:          1,168,995,736 pairs
+```
 
-**Working number carried in this brief: ~5×10⁹ pairs layer-
-total (≈ 90-100 GB D→H aggregate).** The Chernoff example
-in §4.A.3 uses this 5×10⁹ figure rather than the earlier
-inconsistent mix of 10⁹ and 5.6×10⁹ values.
+The older K=19 range **3-6×10⁹** and "largest decomp 1.17×10⁹"
+were projection errors. Use **1.168995736×10⁹ layer-total pairs**
+and **3.65562016×10⁸ largest-decomp pairs** for K=19.
 
-Aggregate K=19 output: **~90-100 GB total** D→H at 25 GB/s =
-**~4 s**. Individual tiling reduces the per-launch peak but
-does not change the total bandwidth bill.
+Aggregate K=19 output: **~21 GB total** D→H at 25 GB/s =
+**~0.85 s** if every raw output buffer crosses PCIe. Individual
+tiling reduces the per-launch peak but does not change the total
+bandwidth bill.
 
 ### 3.B. Per-partition host sort throughput
 
@@ -852,13 +783,13 @@ infeasibility.
 
 | Phase | Single-threaded merge code (measured) | Rayon-parallel merge (measured §6.D.1 + derived cycle) |
 |-------|---------------------------------------|---------------------------------------------------------|
-| Kernel (frontier join, compute only; ~5×10⁹ pairs at 0.547 ns/pair) | ~3 s | ~3 s |
+| Kernel (frontier join, compute only; 1.168995736×10⁹ measured K=19 pairs) | per-decomp timing log pending | per-decomp timing log pending |
 | Scatter (VRAM→VRAM) | ~0.2 s | ~0.2 s |
-| D→H transfer (~90-100 GB at 25 GB/s) | ~4 s | ~4 s |
-| Per-partition host sort (u128, measured 4.42 GB/s, §6.C) | ~3.6 s | ~3.6 s |
+| D→H transfer (~21 GB at 25 GB/s) | ~0.85 s | ~0.85 s |
+| Per-partition host sort (u128, measured 4.42 GB/s, §6.C) | ~3.8 s | ~3.8 s |
 | Per-partition disk merge (64 GB I/O, P=256; §6.D / §3.C) | ~32 s | ~12-13 s |
 | Dedup-and-merge Rust code overhead | ~2 s | ~2 s |
-| **Total per K=19 layer** | **~44 s** | **~25-26 s** |
+| **Total per K=19 layer** | **pending recompute with corrected K=19 pair count** | **pending recompute with corrected K=19 pair count** |
 
 **Bottleneck identification.** Under the current single-threaded
 merge code the disk-merge step is the dominant cost (~72% of
@@ -878,19 +809,18 @@ in-memory path.
 
 ### 3.E. K=21 extrapolation
 
-**Pair-count scaling is asymmetric-dominant, not quadratic
-(UNMEASURED).** Adopting `radix_partitioning.md`'s cross-check:
-|R_k| projects to grow ~10× per 2 layers (|R_17| = 9.14×10⁷
-measured; |R_19| ≈ 10⁹ and |R_21| ≈ 10¹⁰ UNMEASURED).
+**Pair-count scaling is asymmetric-dominant, not quadratic.**
+K=19 is now measured: `|R_19| ≈ 1.065×10⁹` and the layer-total
+pair count is `1.168995736×10⁹`. K=21 remains unmeasured; the
+working projection is still `|R_21| ≈ 10¹⁰`.
 Dominant pair terms at each K are asymmetric
 (`|R_1| × |R_{k-2}|` plus the few largest middle decomps),
 so **pairs grow like `|R|` — ~10× per 2 layers**, not `|R|²`
 (which would give 100×). `radix_partitioning.md` takes the
 conservative middle value; this brief aligns:
 
-- K=19 total pairs: **UNMEASURED**, ~3-6×10⁹ range
-  (see §3.A); this brief carries ~5×10⁹ as the working
-  number. Largest launch ~1.17×10⁹.
+- K=19 total pairs: **MEASURED**, 1,168,995,736 pairs
+  (see §3.A). Largest decomp: 365,562,016 pairs.
 - K=21 total pairs ≈ **~10¹⁰** (UNMEASURED), matching
   `radix_partitioning.md`'s middle estimate. An upper
   branch at ~10¹¹ under quadratic-|R| growth remains an
@@ -898,34 +828,20 @@ conservative middle value; this brief aligns:
   upper, not a K=23 extrapolation); §6 covers the
   disambiguating pilot.
 
-**Note on the K=19 → K=21 pair-count ratio.** The stated
-scaling rule is ~10× per 2-layer step in |R|, which should
-propagate to a ~10× jump in pair count under dominant-
-asymmetric decomps. The K=19 working number (~5×10⁹) and
-K=21 point estimate (~10¹⁰) give a ~2× ratio, not 10×. This
-is because the K=19 figure is filter-headroom-inflated
-(the kernel overprovisions output buffers to ~1.17×10⁹ in
-the largest decomp alone, so layer-total pair-count
-estimates capture that headroom) while the K=21 point
-estimate is a cleaner extrapolation from |R_{k-2}|. The
-true K=19 → K=21 ratio is UNMEASURED and depends on how
-the filter headroom scales; the discrepancy between the
-stated 10× rule and the ~2× ratio reflects this
-inconsistency.
+**Note on the K=19 → K=21 pair-count ratio.** With the corrected K=19
+measurement, the rough K=21 point estimate (~10¹⁰ layer-total pairs)
+is an ~8.6× step from K=19, consistent with the asymmetric-dominance
+rule of thumb. K=21 is still unmeasured and remains the next
+disambiguating pilot.
 
 Under **10¹⁰** pairs at K=21:
 
-- **Kernel + scatter:** the empirical K=19 rate is 640 ms /
-  1.17×10⁹ pairs = **0.547 ns/pair** (post-128-bit-hash;
-  source: measured K=19 mul run in the `launch_frontier`
-  module doc). 10¹⁰ pairs × 0.547 ns ≈ **5-7 s kernel
-  compute** at K=21 under the 10¹⁰ estimate, broadening to
-  **~5-17 s range** once the 10¹⁰-vs-up-to-~3×10¹⁰ pair-
-  count uncertainty is carried explicitly (the same range
-  shown in `radix_partitioning.md`'s K=21 kernel budget,
-  anchored to the identical per-pair rate). This is a
-  kernel time, not a wall-clock total: D→H transfer and
-  host sort are computed separately below.
+- **Kernel + scatter:** K=21 remains a projection. The old
+  `0.547 ns/pair` anchor came from a mislabelled K=19 count and is no
+  longer a proof-quality rate. Keep the broad **~5-17 s** kernel
+  budget as a sensitivity placeholder until a per-decomp K=19/K=21
+  timing log pins the rate. This is a kernel time, not a wall-clock
+  total: D→H transfer and host sort are computed separately below.
 
   A prior draft of this section quoted "16,500 s = 4.6 hr"
   for the K=21 kernel and attributed it to "550 ns/pair ×
@@ -933,9 +849,8 @@ Under **10¹⁰** pairs at K=21:
   5.5 s and 550 ns × 10¹⁰ = 5,500 s, not 16,500 s; the
   16,500 s figure does not factor cleanly as
   `<rate> × 10¹⁰`. Rather than reconstruct the exact error,
-  the forensic paragraph is withdrawn; the corrected
-  5-17 s estimate above stands on its own from the measured
-  0.547 ns/pair rate.
+  the forensic paragraph is withdrawn; the corrected 5-17 s estimate
+  above is now a sensitivity range pending a clean rate measurement.
 - **D→H transfer:** 10¹⁰ × 18 B = 180 GB total at 25 GB/s =
   **~7 s**. (The largest per-tile launch clears VRAM well
   before a subsequent tile fills, so this is pipeline-style
@@ -975,7 +890,7 @@ comes from §6.D + §6.D.1; sort comes from §6.C measurement):**
 
 | Phase | Single-threaded merge (measured) | Rayon-parallel merge (measured §6.D.1 + derived cycle) |
 |-------|----------------------------------|---------------------------------------------------------|
-| Kernel compute (10¹⁰-pair range, 0.547 ns/pair) | 5-17 s | 5-17 s |
+| Kernel compute (10¹⁰-pair range; per-pair rate pending refresh) | 5-17 s sensitivity placeholder | 5-17 s sensitivity placeholder |
 | D→H transfer (180 GB at 25 GB/s) | ~7 s | ~7 s |
 | Per-partition host sort (u128, 160 GB at 4.42 GB/s §6.C) | ~36 s | ~36 s |
 | Per-partition disk merge (480 GB fp I/O, P=256; §6.D) | ~240 s | ~96 s |
@@ -992,7 +907,8 @@ microbench removes one uncertainty, but it does not erase the
 storage argument for a wider spill path. The "1-2 day" and "~4.6 hr kernel"
 figures in earlier drafts were off by three orders of
 magnitude; these numbers are bottom-up from §6.C / §6.D
-measurements plus the measured 0.547 ns/pair rate.
+measurements plus a kernel-rate sensitivity range that still needs a
+clean per-decomp refresh.
 
 **Arena disk footprint.** The K=21 *witness arena* on disk
 is ~190 GB raw → **~58 GB zstd -3** (3.24× measured). The
@@ -1021,15 +937,15 @@ prioritizes the pair-count pilot accordingly.
 
 ## 4. Risks and tightened design choices
 
-**Priority ordering.** Since K=19 in-memory is already OOM on
-the 94 GB target host (§0, measured 2026-04-22), the primary
-risk is **shipping Candidate A before the first K=19 run** —
-not "committing to K=19 or K=21 scope". The risks below are
+**Priority ordering.** Full-retention K=19 in-memory already OOMed on
+the 94 GB target host (§0, measured 2026-04-22), while the later
+bounded-retention K=19 path succeeded. The primary risk is now
+**shipping Candidate A without the K=17 Candidate-A-vs-Candidate-Ext
+side-by-side** — not "committing to K=19 or K=21 scope". The risks below are
 either (a) execution risks for the Candidate-A pipeline itself
 or (b) parametric uncertainties whose measurement has now
-been completed (§4.A.4 / §4.C / §4.F). Each subsection flags
-whether the risk is active, retired, or conditional on the
-remaining §6.A UVM measurement.
+been completed (§4.A.4 / §4.C / §4.F / §6.A). Each subsection flags
+whether the risk is active, retired, or conditional.
 
 ### 4.A. Bin-capacity slack (Chernoff-bounded, not 10%)
 
@@ -1048,19 +964,17 @@ overflow is rare enough that re-running the tile with
 `Pr[max X_p > (1+ε) μ] ≤ P · exp(-ε² μ / 3) ≤ τ`.
 Solving: `ε ≥ √((3/μ) · ln(P/τ))`.
 
-**Worked example: K=19, N derived from the ~5×10⁹ layer-total
-working number (§3.A).** Per-tile pair count ≈ 5×10⁹ / 9
-decomps × 0.5 tile-share ≈ 2.8×10⁸ pairs per tile, P=256,
+**Worked example: K=19, N derived from the measured 1,168,995,736
+layer-total pair count (§3.A).** Per-tile pair count ≈
+1.168995736×10⁹ / 9 decomps × 0.5 tile-share ≈ 6.5×10⁷ pairs per tile, P=256,
 τ = 1%. (Nine distinct decomps at K=19 per §3.A:
 {(1,17),(17,1),(3,15),(15,3),(5,13),(13,5),(7,11),(11,7),
 (9,9)}.)
-- μ = 2.8×10⁸ / 256 ≈ 1.09×10⁶.
+- μ = 6.5×10⁷ / 256 ≈ 2.54×10⁵.
 - ln(P/τ) = ln(25600) ≈ 10.15.
-- ε = √((3/1.09×10⁶) · 10.15) = √(2.79×10⁻⁵) ≈ 5.3×10⁻³.
-- **Required slack: 1.006×** — very tight because μ is large;
-  much less than the earlier 10% figure. (Even under the
-  lower-branch 3×10⁹ layer-total with μ ≈ 6.5×10⁵ per tile
-  per partition, the slack rises only to ~1.007×.)
+- ε = √((3/2.54×10⁵) · 10.15) = √(1.20×10⁻⁴) ≈ 1.1×10⁻².
+- **Required slack: 1.011×** — still tight because μ is large,
+  and far below the earlier 10% figure.
 
 **Worked example: K=21, N = 10⁸ pairs per tile (aggressive
 tiling to fit VRAM), P=256, τ = 1%.**
@@ -1169,8 +1083,10 @@ buffer. For `all_fps`, use explicit host-pinned memory (which
 binary-searches at DRAM speed, ~5 GB/s) or a memory-mapped
 file with `MADV_RANDOM` (which lets the OS page-cache the hot
 upper tree levels, giving ~90% hit rate for the top 20 levels
-× 16 B of the tree). **Candidate D is gated on §6.A —
-UNMEASURED as of 2026-04-22 (see §6.A).**
+× 16 B of the tree). **Candidate D is no longer the primary path:
+§6.A measured a split verdict. D-read is viable only as a constrained
+fallback, while D-write/kernel-output-buffer UVM is rejected for the
+current plan.**
 
 ### 4.B.1. Merge-code, swap, and fsync risks at K=21
 
@@ -1467,32 +1383,30 @@ minutes eliminating whole candidate branches before investing
 in longer pipeline runs.
 
 Ranking rationale (post-measurement status in brackets):
-1. **§6.A (UVM, 15 min) — STILL PENDING.** A negative result
-   demotes UVM to output-only; a strongly positive result
-   opens Candidate D as a K=19 in-memory alternative that
-   sidesteps Candidate A's full partition+disk pipeline. The
-   Candidate-D rationale in §7/§8 is gated on this
-   measurement.
+1. **§6.A (UVM, 15 min) — MEASURED, split verdict.** Managed memory
+   is viable as a read target for `all_fps` binary search at K=19
+   (1.49× pinned) but not viable as the kernel-output write path
+   (5.3× slower than pinned + memcpy).
 2. **§6.B (fp top-bit uniformity) — MEASURED, PASS at K=17
    (max/min = 1.012).**
 3. **§6.C (host sort) — MEASURED, PASS (u128 at 4.42 GB/s,
    u64 at 4.10 GB/s).** Reshapes §3.B / §3.D / §3.E cost
    models.
-4. **§6.D (NVMe merge) — MEASURED, partial pass.** Disk I/O
-   at 7.5–8 GB/s cold-disk `O_DIRECT` is healthy;
-   single-threaded merge code at 2 GB/s is the new binding
-   bottleneck. §6.D.1 (rayon-parallel merge) is the
-   remediation and is not yet measured.
-5. **§6.E (Scheme A end-to-end) — PENDING.** Requires a
-   minimal feature branch; validates the per-collision point
-   estimate (~2 µs warm / ~17 µs cold) from
-   `smaller_fingerprints.md` §2A.
+4. **§6.D (NVMe merge) — MEASURED, pass after remediation.** Disk I/O
+   at 7.5–8 GB/s cold-disk `O_DIRECT` is healthy; the original
+   single-threaded merge bottleneck is addressed by §6.D.1's measured
+   rayon-parallel merge at 32.13 GB/s, shifting the spill/update cycle
+   back to the disk path.
+5. **§6.E (Scheme A end-to-end) — MEASURED at K=19.** Set identity
+   holds on GB10/sm_121 with `|R_19| = 1,065,066,195` and 0 kept
+   collisions across 13.0M rechecks; memory drops by ~9 GB, but
+   wall-clock regresses versus 128-bit on that host.
 6. **§6.F (distribution stationarity) — MEASURED, PASS
    (KL = 1.7×10⁻⁵ nats).**
 7. **§6.G (Scheme A top-bit uniformity) — MEASURED, PASS
    (`fp_lo >> 56` max/min = 1.011).**
 
-### 6.A. UVM random-read micro-benchmark (STILL PENDING — PRIORITY)
+### 6.A. UVM random-read micro-benchmark (MEASURED — split verdict)
 
 **Setup.** Allocate 16 GB via `cudaMallocManaged`. Warm-touch
 to fault in pages on host. Then measure: (a) kernel-coalesced
@@ -1516,19 +1430,11 @@ Measure average page-fault round-trip (compare against the
   assumption holds); > 15 µs forces reworking the UVM cost
   model throughout §Candidate D and §4.B.
 
-**Positive-result pivot.** If UVM turns out fast enough for
-random probes (say, within 2× of pinned), then Candidate A's
-partitioned external-merge path is still the correct K=21
-design (pair counts at K=21 are too large for a managed
-allocation that fits under 94 GB target-host RAM), but
-Candidate D expands into a **"K=19 in-memory alternative"**
-option that may sidestep Candidate A's full pipeline at K=19:
-the K=19 `all_fps` at ~17 GB u128 fits in a
-`cudaMallocManaged` allocation, and partition/scatter/disk
-become unnecessary at that scale. In that branch, Candidate A's
-implementation cost is amortized across K=21 and later only.
-This pivot is **conditional on the §6.A measurement**; until
-§6.A runs, Candidate A stays the binding K=19 path.
+**Measured pivot.** The §6.A result partially triggers the old pivot. D-read
+is fast enough to remain a K=19 in-memory alternative, but D-write is rejected.
+Candidate A's partitioned external-merge path is still the correct K=21 design
+because pair counts and aggregate registry/output footprint exceed the 94 GB
+target-host envelope.
 
 **Time.** 15 minutes of scripted measurement.
 
@@ -1600,10 +1506,10 @@ sub-cases:
    fallback.
 
 2. **D-write: kernel output in managed memory** (MEASURED NOT
-   VIABLE). At 4.81 GB/s, a single K=19 largest-decomp output
-   (~21 GB at 18 B/pair × 1.17×10⁹) takes ~4.4 s — versus
+   VIABLE). At 4.81 GB/s, the measured K=19 aggregate raw output
+   (~21 GB at 18 B/pair × 1.168995736×10⁹) takes ~4.4 s — versus
    ~0.84 s under pinned + memcpy_dtoh (25 GB/s). The 5× slowdown
-   compounds per decomp (10 per layer) into ~44 s extra per K=19
+   applies to every output byte and compounds into seconds per K=19
    layer. Stick with the current pinned-host + memcpy_dtoh
    kernel-output path.
 
@@ -2061,7 +1967,7 @@ uncertainty.
 | **A — range-partitioned** | **~25-26 s/layer (rayon-parallel merge) / ~44 s (single-threaded merge, measured §6.D)** | **~146-158 s/layer (rayon-parallel merge, derived from §6.D.1); ~290-302 s under single-threaded merge** (sort ~36 s @ 4.42 GB/s §6.C, merge ~96 s at derived 5.0 GB/s cycle, kernel 5-17 s; see §3.E) | ~12 GB | ~16 GB (1 partition + pinned pool) | ~58 GB arena zstd-3 + ~160 GB fp u128 (~80 GB u64) | Exact |
 | B — LSM + Bloom | ~2 min/layer | adds Bloom-FP random-I/O on top of A's disk-merge budget | ~12 GB | ~20 GB (Bloom) | ~58 GB arena + ~160 GB fp | Safe (recheck) |
 | C — cuckoo VRAM prefilter | Stack with A | Stack with A | +2 GB (prefilter) | — | — | Safe iff recheck wired |
-| D — UVM output buffer / K=19 alt. | A's numbers + ~1 s (20-30% overhead on D→H) **OR** K=19 in-memory alternative if §6.A measures UVM random-probe as fast enough (PENDING) | Not sufficient alone at K=21 | 24 GB virtual | 94 GB | ~0 | Exact |
+| D — UVM read target / K=19 alt. | MEASURED split verdict: viable for `all_fps` random read at 1.49× pinned, rejected for kernel-output writes at 5.3× slower than pinned + memcpy | Not sufficient alone at K=21 | 24 GB virtual | 94 GB | ~0 | Exact |
 | E — external sort | ~50-60 s/layer | ~50-80 s RAID0 / ~130-180 s single NVMe (UNMEASURED; see Candidate E) | ~12 GB | ~32 GB | ~58 GB arena + ~200 GB fp | Exact |
 
 **Primary pressure at K=21** is now storage plus sort on the
@@ -2123,12 +2029,11 @@ Reasons:
    layer wall-clock drops from ~44 s (single-threaded merge)
    to ~17 s (parallel merge).
 
-6. **Scheme A buys 2× on the dominant dedup phase** under the
-   measured K=17 dedup:kernel = 7:1 ratio (§0). u64 sort
-   throughput per byte matches u128 (§6.C), so halving the
-   fingerprint width directly halves sort+merge wall-clock.
-   This is the primary Scheme A rationale at K=19 beyond the
-   50% storage reduction.
+6. **Scheme A is a memory-headroom win, not a K=19 wall-clock win.**
+   K=17 suggested a dedup speedup, but the measured K=19 GB10 run
+   saves ~9 GB while regressing from 67.26 s to 87.18 s due to
+   13.0M rechecks. Its remaining rationale is exact 64-bit storage
+   reduction and headroom for bounded-retention runs.
 
 7. **Partition boundaries shared across docs.** P=256 for all
    K ≥ 19, matching `radix_partitioning.md` and
@@ -2140,8 +2045,8 @@ Reasons:
    ~82-110 s/layer. Prior briefs' "1-2 day" and "~4.6 hr
    kernel" K=21 figures were errors; the refined numbers
    above are bottom-up from the §6.C/§6.D measurements plus
-   the measured 0.547 ns/pair rate. A pilot-driven
-   disambiguation of the pair-count between 10¹⁰ and 10¹¹ is
+   the measured K=19 layer-total pair count plus §6.C/§6.D rates.
+   A pilot-driven disambiguation of the pair-count between 10¹⁰ and 10¹¹ is
    still worth running before committing to K=21, because
    the 10¹¹ branch scales disk I/O linearly.
 
@@ -2152,28 +2057,18 @@ Reasons:
    Fingerprint streams are incompressible (1.00-1.05× zstd -3)
    and remain at raw size.
 
-**Secondary: Candidate D (UVM) — gating depends on §6.A
-(PENDING).** Two use cases depend on the UVM random-probe
-measurement:
+**Secondary: Candidate D (UVM) — §6.A measured split verdict.** The two
+candidate use cases now have different outcomes:
 
-- **UVM kernel-output buffer only** (no-dependency use):
-  tactical K=19 stopgap that promotes one allocation from
-  `cudaMalloc` to `cudaMallocManaged`. Gated on §6.A only
-  as far as the sequential-write path's overhead needs
-  confirmation (Polars 1.2-1.3× assumption). Low risk.
+- **UVM kernel-output buffer only**: rejected by §6.A for the current plan.
+  Managed writes measured 5.3× slower than pinned + memcpy, not the assumed
+  1.2-1.3× overhead.
 
 - **UVM as `all_fps` registry (K=19 in-memory alternative).**
-  Only becomes viable if §6.A measures UVM random-probe as
-  fast enough. At the UNMEASURED ~6 µs per-page-fault
-  planning figure, the projected slowdown against Candidate
-  A's ~17 s K=19 layer is **900-2,600×** (lower bound) or
-  **2,400-6,800×** (upper bound) — catastrophic. If §6.A
-  measures ≤ 2 µs per-page-fault, slowdown drops
-  proportionally and Candidate D could sidestep Candidate A
-  at K=19 (though K=21 still requires A because the aggregate
-  footprint exceeds 94 GB regardless of page-fault cost).
-  **The §6.A measurement is the gate; until it runs,
-  Candidate D remains a conditional alternative.**
+  Viable as a read target: random binary search measured 1.49× pinned and
+  page-fault-like overhead was ~0.25 µs/page, not the older 6 µs planning
+  assumption. Candidate D remains a conditional K=19 read-side alternative,
+  but no longer as a kernel-output spill path.
 
 Candidate E (external sort-merge) remains the non-partitioned
 fallback if Candidate A's scatter-on-device turns out harder

@@ -26,6 +26,7 @@
 
 #![allow(dead_code)]
 
+pub mod and_or;
 pub mod catalan_orbits;
 pub mod k11;
 pub mod k13;
@@ -34,6 +35,8 @@ pub mod k5;
 pub mod k7;
 pub mod k9;
 pub mod narrowing;
+#[cfg(feature = "sat")]
+pub mod proof_artifact;
 pub mod smallest_grammar;
 pub mod state_compatible_fta;
 

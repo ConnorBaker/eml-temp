@@ -15,13 +15,15 @@ Cross-references use `→§§13.11.X` to point at the strategies doc.
 ## Final state of the §13.11 research arc (post-round-7, 2026-05-24)
 
 **One algorithmic class-change LANDED**:
-- Per-operator narrowing for kernel-faithful K-feasible targets
-  (49,938× / 12,494× / 7,541× / 459× speedups on K=15 add / K=11 sub
-  / K=15 add post-mirror-fix / K=11 ln). 169-probe adversarial battery
-  + 9 extended-target tests: zero soundness or completeness bugs.
+- Per-operator narrowing for `sat-explore` representable-subset K-feasible
+  targets. Current post-fix release timings reproduce K=15 Add at ~7,298×,
+  K=11 Sub at ~12,533×, and K=11 Ln at ~456×; the older 49,938× Add headline
+  was pre-fix historical context. 169-probe adversarial battery + 9
+  extended-target tests: zero soundness or completeness bugs.
 
-**All other class-change candidates DROPPED with structural proofs**:
-1. Operadic OGF (Spike B) — infinite GB + D-algebraic ≤ D-finite
+**Other investigated explicit-frontier class-change candidates DROPPED with
+structural proofs**:
+1. Operadic OGF (Spike B) — infinite GB + D-algebraic does not imply D-finite
 2. FTA intersection (Spike C) — frontier-DP structural equivalence
 3. STG rewriting substrate (G3) — subtree-equality 12% flat
 4. TA-with-constraints + D-finite census (G4) — RETRACTED by A2
@@ -29,17 +31,18 @@ Cross-references use `→§§13.11.X` to point at the strategies doc.
    author; paper proves D-algebraic not D-finite)
 5. SGP K-min lower bound (A4) — 3-7× loose; canon forms too small
 6. **D-finite |R_K| recurrence at low order (O2 / NL1 / NL3 chain)**:
-   WATERTIGHT NEGATIVE at r ≤ 3, d ≤ 2 across N=8/9/10 measurements
+   negative for the historical NL3 replay input at r ≤ 3, d ≤ 2; rerun needed
+   before promoting the conclusion for the current F4 count context
 7. State-compatible FTA completion (SCA1) — 13× on K=11 Sub K-min
    but no coverage extension; kept as TRACK only
 
-**Measured \|R_K\| kernel-faithful anchors**:
+**Measured \|R_K\| anchors**:
 
 | K | \|R_K\| | Source |
 |---|---:|---|
-| 1-15 | 6, 18, 70, 671, 6400, 72946, 795592, 9777461 | r_k_inventory |
-| 17 | 103,019,380 | canon_size_class_through_k17 (O1, 5.6 min, 91 GB) |
-| 19 | 1,065,066,195 | SFC1 K=19 Scheme A bench (87.18 s, 69.2 GB; cross-host ±2 forms) |
+| 1-15 | 4, 13, 85, 722, 7,010, 72,946, 795,592, 9,777,461 | `sat-explore` exact-with-Undef context |
+| 17 | 103,019,380 | `sat-explore` K17 historical anchor; context-sensitive |
+| 19 | 1,065,066,195 | GPU frontier/Scheme A context (87.18 s, 69.2 GB; cross-host ±2 forms) |
 
 **Constant-factor LANDED**:
 - Items 8 + 31 SAT prune: 96.77% body-clause reduction at K=15;
@@ -47,9 +50,10 @@ Cross-references use `→§§13.11.X` to point at the strategies doc.
   matches K=15 at 96.7742%).
 
 **Build-speedup LANDED**:
-- gpu-search release build: 38m+ → **3m 44s** (10× via gpu-bases-full
-  feature + nvcc mtime gate + profile.test-fast + sat feature gate +
-  egglog feature gate).
+- Historical all-bases gpu-search release path was 38m+; the default EML path
+  is now isolated-audit reproducible at **4m47.41s** for `gpu-search --lib`
+  with 6.3 GB max RSS, and same-target no-op rebuild is **0.07s**. The older
+  BT5 foreground run measured **3m44s** for its EML-only path.
 
 **Citation hygiene**:
 - 5 hallucinated authorships caught (4 by A2, 1 by V1 Haiku audit)
@@ -58,13 +62,17 @@ Cross-references use `→§§13.11.X` to point at the strategies doc.
 - Total: ~36% citation defect rate before audit
 - See "CITATION-VERIFICATION POLICY" section below for the protocol.
 
-**The K~100 ambition is bounded by** (no remaining algorithmic-class
-candidates known):
+**The full-frontier K~100 ambition is bounded by**:
 - Per-K combinatorial growth ~10×/K (kernel-faithful); MEASURED
 - Streaming-frontier engineering for K ≥ 21 RAM headroom
   (`docs/research/STATUS.md §2.1`)
 - `register_only_kernels.md` Move 1 (scaffolded + audits closed
   2026-05-24, implementation pending)
+- No remaining measured class-change is known for full `|R_K|` census.
+  Target-directed exact minimality still has unmeasured prototype leads:
+  proof-producing bounded SAT/CEGAR, symbolic automata, finite/abstract
+  bidirectional pruning, and AO*-style AND/OR search with proved
+  admissible lower bounds.
 
 ---
 
@@ -182,8 +190,9 @@ these.
   - Confluent length-reducing TRS: STR is in **P** (Prop 3).
   - General confluent KBO-terminating: PSPACE-complete.
   - **Polynomial-order terminating: N2EXPTIME-complete worst case
-    (linear poly orders: NEXPTIME). EML uses polynomial-order
-    termination → N2EXPTIME floor.**
+    (linear poly orders: NEXPTIME). EML transfer remains conditional on an
+    explicit local polynomial-order termination mapping; treat as a worst-case
+    warning, not a proved EML floor.**
   - Confluence does NOT lower the polynomial-order bound.
   - [TRACK: per G5, if EML reformulable to KBO without special symbol,
     the floor drops to PSPACE-complete.]
@@ -301,13 +310,12 @@ these.
 - **Bostan-Chyzak-Salvy `gfun` (Maple)** + Yurkevich arXiv:2209.03059
   "The art of algorithmic guessing in gfun"
   - Algorithmic guessing of D-finite recurrences from sequence data.
-  - **NL1 round-6 MEASURED 2026-05-24** at N=9 terms (with O1's
-    kernel-faithful |R_17| = 103,019,380):
+  - **NL1 round-6 MEASURED 2026-05-24** at N=9 terms for the historical replay
+    input (with context-sensitive |R_17| = 103,019,380):
     - 7 (r,d) pairs ruled out (full rank, no nullspace)
     - (1, 3) curve-fit from O2 N=8 now OVERDETERMINED → REFUTED
-    - (2, 2) and (3, 1) still 1-slack underdetermined; need |R_19|
-      kernel-faithful (currently blocked: K=19 enumeration exceeds
-      94 GB host envelope per O1 measurement at K=17 = 91 GB)
+    - (2, 2) and (3, 1) were still 1-slack underdetermined at N=9; the later
+      N=10 replay with K=19 rejects them for the historical input.
   - See `docs/research/dfinite_guess_results.md`.
 
 ### Smallest grammar problem
@@ -316,9 +324,9 @@ these.
   "The Smallest Grammar Problem" (IEEE Trans Info Theory)
   - NP-hard to approximate within 8569/8568; **O(log(n/m*))-approx
     in poly-time** via LZ77.
-  - [OPEN-LEAD: gives a polynomial-time LOWER BOUND on K-minimal for
-    any specific tree. Could prune search by comparing lower bound
-    to upper bound.]
+  - [DROP §13.11.23.7 / not_pursued G.1: mathematically sound lower
+    bound, but measured 3-7x loose and operationally useless for current
+    compact canonical forms.]
 
 ---
 
@@ -367,6 +375,16 @@ TA with D-finite census GF. Corrected entries below.
   - Decidable emptiness / inclusion for AC-augmented TA.
   - [LANDED for the operational question; provides no GF result.]
 
+- **Jacquemard-Rusinowitch-Vigneron 2006/2008** — "Tree Automata with
+  Equality Constraints Modulo Equational Theories" (IJCAR 2006; JLAP 2008)
+  - Combines equality-test automata with automata modulo restricted
+    equational theories via Horn clauses/paramodulation; generalized
+    membership, hence emptiness, is decidable for the stated classes.
+  - Caveat: disequality and AC extensions are explicitly future-work /
+    conditional, so this is not a turnkey EML non-linear+AC theorem.
+  - [TRACK: best direct source for constrained+equational operational
+    transfer; no GF/census result.]
+
 - **arXiv:2407.08218 "Differential Tree Automata"** —
   Ait El Manssour, Cheval, Shirmohammadi, Worrell 2024/2025
   - **CORRECTED CITATION** (G4 fabricated "Frasca-Caccia 2024";
@@ -386,20 +404,28 @@ TA with D-finite census GF. Corrected entries below.
   - **CORRECTED CITATION** (G4 said "Höfner-Vogler 2022";
     author names appear swapped/wrong).
   - The actually-existing WTA-with-constraints paper.
+  - Extends tree automata with equality/inequality constraints to a
+    weighted setting; investigates closure properties and decision
+    problems.
   - **NO GF analysis** — just decidability/expressiveness.
-  - [TRACK]
+  - [TRACK: useful for equality-constrained lower-bound/prototype
+    search, not a census shortcut.]
 
 - **Lugiez 2003** — FoSSaCS LNCS 2620 "Counting and Equality
   Constraints for Multitree Automata"
-  - Counts-of-children constraints (NOT equality between subtrees).
-  - [TRACK]
+  - Unranked/unordered multitree automata with multiset counting/equality
+    constraints; decidable emptiness for a restricted counting fragment.
+  - [TRACK for ACU-like operational modeling; no GF/census result.]
 
-**Net status**: the OPERATIONAL question (decide normal-form
-recognition for non-linear + AC TRS) HAS a positive answer via
-Bogaert-Tison + Verma 2003 + Maletti-Nász. The ALGEBRAIC/ENUMERATION
-question (closed-form |R_K|) is an **open mathematical problem** —
-no published paper combines equational/AC TA with D-finite or
-D-algebraic census GF analysis.
+**Net status**: operational building blocks exist, but the cited papers do
+not establish a blanket decision procedure for EML's combined
+non-linear-plus-AC normal-form-recognition problem. Bogaert-Tison covers brother
+equality/disequality constraints for non-linearity; Verma/Goubault-Larrecq
+cover AC/equational tree automata with important restrictions; Lugiez gives
+an unranked/multiset constraint framework. Treat the combined EML transfer
+as [TRACK] pending an explicit construction and emptiness proof. The
+ALGEBRAIC/ENUMERATION question remains open: no published paper combines
+equational/AC constrained TA with D-finite or D-algebraic census GF analysis.
 
 ### Standard FTA
 
@@ -413,13 +439,69 @@ D-algebraic census GF analysis.
   Abstraction Refinement"
   (CORRECTED via Haiku audit 2026-05-24 — Singh had been omitted)
   - CEGAR over FTA.
-  - [TRACK — abstraction-refinement angle not tested against
-    frontier-DP yet; could potentially shrink |R_K| construction.]
+  - Builds a coarse abstract FTA and refines it with proofs of
+    incorrectness for spurious programs; reported 90x speedup over
+    Prose on matrix-manipulation benchmarks.
+  - [PROMOTE as prototype lane — only valuable for EML if abstraction
+    stays much smaller than the exact `|R_K|` quotient.]
+
+- **Miltner-Wang-Chaudhuri-Dillig 2024** — CAV "Relational Synthesis of
+  Recursive Programs via Constraint Annotated Tree Automata"
+  - Introduces CATA, an FTA variant where accepting runs induce SMT/FO
+    satisfiability constraints; implemented in Contata.
+  - Evaluation solves 22/30 recursive relational benchmarks vs 8/30 for
+    their baseline, but performance is sensitive to loose specifications
+    and expensive intersections.
+  - [TRACK/PROMOTE as a target-directed prototype design, not a frontier
+    census shortcut.]
 
 - **Koppel 2021** — arXiv:2107.12568 "Version Space Algebras are
   Acyclic Tree Automata"
   - VSAs = FTAs (structural equivalence).
   - [LANDED implicitly — frontier-DP's e-class registry IS the VSA.]
+
+- **Veanes-Bjørner 2015** — Information Processing Letters
+  "Symbolic Tree Automata"
+  - Generalizes finite tree automata to symbolic alphabets over a
+    background theory; Boolean operations lift uniformly.
+  - [DROP for current tiny EML operator alphabet; TRACK only if future
+    full-rational/data-leaf alphabets dominate.]
+
+- **Holík-Lengál-Šimáček-Vojnar 2011** — LNCS 6996
+  "Efficient Inclusion Checking on Explicit and Semi-Symbolic Tree Automata"
+  - Downward inclusion checking uses antichains and simulations and
+    often outperforms upward inclusion on their benchmarks.
+  - [TRACK only with a meaningful EML abstraction; raw fingerprints
+    are incomparable, so off-the-shelf antichains do not help.]
+
+- **Johnson-Krishnan-Reps-D'Antoni 2024** — arXiv:2408.15822
+  "Automating Pruning in Top-Down Enumeration for Program Synthesis
+  Problems with Monotonic Semantics"
+  - Gives sufficient conditions for automatic interval-style
+    abstraction-based pruning in SemGuS.
+  - [TRACK as an AO*/AND-OR lower-bound source; applicability to EML
+    depends on finding monotone abstract features despite Sub/Recip
+    cancellation. Any Moito-style abstraction must prove monotonicity/
+    admissibility for EML despite Sub/Recip cancellation; otherwise it is
+    scheduler-only, not a pruning/minimality certificate.]
+
+- **Kiesl-Reiter & Whalen 2023** — FMCAD "Proofs for incremental SAT with
+  inprocessing"
+  - Extends DRAT with restoration steps and postprocesses to standard
+    DRAT; proof generation can be faster than re-solving
+    non-incrementally, though proofs grow.
+  - [PROMOTE for minimality-certificate experiments with incremental
+    bounded SAT.]
+
+- **Wang-Weiss-Mu-Salzman 2025** — IJCAI "Bidirectional Search while
+  Ensuring Meet-In-The-Middle via Effective and Efficient-to-Compute
+  Termination Conditions"
+  - Tightens bidirectional heuristic-search termination while preserving
+    meet-in-the-middle and optimality guarantees.
+  - [TRACK as a termination/certificate design reference for
+    bidirectional abstract pruning. Use as a certificate/termination
+    reference only for finite or abstract backward relations; strategies
+    §9.6.3 still drops MEET as-is for unbounded EML backward branching.]
 
 - **Bille-Gawrychowski-Weimann 2019** — ISAAC LIPIcs 149 "Top Tree Compression of
   Tries"
@@ -575,7 +657,10 @@ CLAUDE.md describes two rule tiers:
 - `kernel-approximate` — audit/search oracle for additional merges
 
 The `sat-explore` Canon mirror in `crates/sat-explore/src/k5.rs`
-matches kernel-FAITHFUL only.
+matches the representable subset used by the SAT/narrowing experiments.
+It now includes `PosInf` for the proof/narrowing alphabet, but still omits
+general rationals and other full-GPU context, so do not treat its counts as
+the full GPU standard theory without an explicit context label.
 
 **O3 catalog of 12 kernel-approximate rules** (see
 `crates/sat-explore/docs/kernel_approximate_inversion.md`):
@@ -615,21 +700,18 @@ free-variable enumeration, etc.) — likely not class-changing.
 
 ## 7. Recent / Open leads (no PAPER pinned yet)
 
-- **D-finite guessing on |R_K| at 9 measured terms** — O2 round-5
-  closed with NEGATIVE result for r ≤ 3, d ≤ 2 at N=8 terms. With
-  O1's new K=17 kernel-faithful measurement (103,019,380) we now
-  have N=9, which makes (r=2, d=2) and (r=3, d=1) 1-slack honest
-  tests. **NL1 round-6 is re-running the sweep now.**
-  See `docs/research/dfinite_guess_results.md`.
+- **D-finite guessing on |R_K| at 9/10 replay terms** — O2/NL1/NL3 now close
+  the historical replay input negatively through the `r ≤ 3, d ≤ 2` rigid-test
+  rectangle. This is not current F4-context evidence until the stale low-K
+  prefix is regenerated. See `docs/research/dfinite_guess_results.md`.
 
 - **D-finite guessing at K=19+** — **MEASURED 2026-05-24 (SFC1)**:
   |R_19| kernel-faithful = 1,065,066,195 (Grace Blackwell host,
   Scheme A bench 87.18 s / 69.21 GB peak RSS; set-identity verified
   against 128-bit baseline; cross-host RTX 4090 anchor 1,065,066,193,
-  ±2 forms host-specific). K=19/K=17 ratio = 10.34. NL3 round-7
-  re-running dfinite_guess.py at N=10 — (r=2, d=2) and (r=3, d=1)
-  become **0-slack honest** at N=10. Outcome will close the
-  D-finite-at-low-order question definitively.
+  ±2 forms host-specific). K=19/K=17 ratio = 10.34. NL3's N=10 replay rejects
+  `(r=2, d=2)` and `(r=3, d=1)` by integer-output sanity checks; current count
+  context still needs regenerated provenance before promotion.
 
 - **Hybrid narrowing + SAT fallback for Sub-rooted targets** —
   narrowing covers Add/Mul/Recip/Exp at root (100% unique). Sub-rooted
@@ -690,12 +772,14 @@ EVERY ALGEBRAIC framework dies on EML's 6 non-linear rules:
 - Wilf-classes / Rowland pattern-avoiding: same → §13.11.19 dead-end
 - Species + plethystic substitution: same → §13.11.19 dead-end
 
-**TA-WITH-CONSTRAINTS handles the OPERATIONAL question** (decide
-normal-form recognition for non-linear + AC):
+**TA-WITH-CONSTRAINTS provides operational building blocks** for the
+combined non-linear + AC normal-form-recognition question:
 - Bogaert-Tison 1992 STACS: brother-equality TA for non-left-linear
   NF recognition.
 - Verma 2003 RTA / Goubault-Larrecq-Verma 2002 tech report: AC tree
   automata with decidable emptiness.
+- Jacquemard-Rusinowitch-Vigneron 2006/2008: equality constraints modulo
+  restricted equational theories.
 - Maletti-Nász 2023 arXiv:2302.03434: weighted version (no GF).
 
 **TA-with-constraints does NOT give a D-finite census GF (A2
@@ -714,8 +798,9 @@ opportunity. Closing it would be a publishable result.
 **Confirmed paths post-A2 retraction**:
 
 - Narrowing (operational, syntactic): LANDED §13.11.19/20 — class-
-  change for non-Sub roots (7,751× at K=15 Add) and Sub roots
-  (12,494× at K=11 Sub) under kernel-faithful canonicalization.
+  change for non-Sub roots and Sub roots under the `sat-explore`
+  representable-subset canonicalization; current post-fix release
+  scale is ~7,298× at K=15 Add and ~12,533× at K=11 Sub.
 - TA-with-constraints (operational, automaton-theoretic): could
   ANSWER recognition questions (is target T ∈ R_K?) in polynomial
   time IF the TA-with-constraints emptiness check applies. But
@@ -723,7 +808,7 @@ opportunity. Closing it would be a publishable result.
 
 The class-change candidate landscape AFTER A2 retraction:
 
-- LANDED: narrowing for kernel-faithful K-feasible targets
+- LANDED: narrowing for `sat-explore` representable-subset K-feasible targets
 - DROP: operadic OGF, FTA intersection, STG rewriting substrate,
   streaming-as-class-change, all algebraic-enumeration frameworks
 - OPEN: extending TA-with-constraints to give a D-finite census GF
@@ -770,7 +855,7 @@ frameworks fill it.
   mirror with mirror Add/Mul fix (§13.11.12)
 - `crates/sat-explore/src/k5.rs::Canon::ac_hash()` — collision-free
   SipHash u64 dedup
-- `crates/sat-explore/src/narrowing.rs` (734 LoC) — per-operator
+- `crates/sat-explore/src/narrowing.rs` — per-operator
   narrowing with memoization (LANDED §13.11.19 + soundness fix +
   multi-split architecture + size-class fast-fail §13.11.20-G2).
   **Scope**: kernel-FAITHFUL K-feasible targets only. Identifies
@@ -820,8 +905,10 @@ Systematic WebFetch-based verification of every entry with DOI/arXiv identifier,
 | Goubault-Larrecq-Verma 2002 AC tree automata | Goubault-Larrecq-Verma | Jean Goubault-Larrecq, Kumar Neeraj Verma | ✓ VERIFIED | LSV tech report 02-11; later published Information & Computation 205 (2007) |
 | Verma 2003 RTA equational tree automata AC | Verma (sole) | K.N. Verma | ✓ VERIFIED | RTA 2003, LNCS 2706, doi:10.1007/3-540-44881-0_14 |
 | Lugiez 2003 FoSSaCS counting equality constraints | Lugiez (sole) | Denis Lugiez | ✓ VERIFIED | FoSSaCS 2003, LNCS 2620, pp 328–342 |
+| Jacquemard-Rusinowitch-Vigneron 2006/2008 equality constraints modulo theories | Jacquemard-Rusinowitch-Vigneron | Florent Jacquemard, Michael Rusinowitch, Laurent Vigneron | ✓ VERIFIED | IJCAR 2006 and JLAP 75(2) 2008, doi:10.1016/j.jlap.2007.10.006 |
 | Wang-Dillig 2017 OOPSLA data completion tree automata | Wang-Dillig-Singh | Xinyu Wang, Isil Dillig, Rishabh Singh | ⚠ PARTIAL | OOPSLA 2017, arXiv:1707.01469 — **third author Singh omitted from index** |
 | Wang-Dillig 2018 POPL abstraction refinement synthesis | Wang-Dillig-Singh | Xinyu Wang, Isil Dillig, Rishabh Singh | ⚠ PARTIAL | POPL 2018, PACMPL 2(63) — **third author Singh omitted from index** |
+| Miltner-Wang-Chaudhuri-Dillig 2024 CATA/Contata | Miltner-Wang-Chaudhuri-Dillig | Anders Miltner, Ziteng Wang, Swarat Chaudhuri, Isil Dillig | ✓ VERIFIED | CAV 2024, LNCS 14683, doi:10.1007/978-3-031-65633-0_3 |
 | Felgenhauer 2016 state-compatible automata reachability | Felgenhauer-Thiemann | Bertram Felgenhauer, René Thiemann | ⚠ PARTIAL | Information & Computation 253 (2017) — **co-author Thiemann completely omitted from index** |
 | Bille-Gawrychowski-Gørtz 2018 top tree compression tries | Bille-Gawrychowski-Gørtz | Philip Bille, Paweł Gawrychowski, Oren Weimann (+ others) | ⚠ PARTIAL | ISAAC 2019 (not CPM 2018), LIPIcs 149, arXiv:1902.02187 — **wrong year and venue, co-authors omitted** |
 | DUET Lee et al. POPL 2021 | (partial author list) | Woosuk Lee (et al.) | ✓ VERIFIED | POPL 2021, PACMPL 5(POPL), doi:10.1145/3434335 |

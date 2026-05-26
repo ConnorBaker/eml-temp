@@ -6,10 +6,10 @@
 //! Round-13 §13.5 dismissed MITM-by-narrowing for Sub-rooted targets on
 //! the basis of high outer-Sub collapse rate. The per-operator
 //! decomposition (§13.11.19) showed Sub has 7 source rules vs. Add's 1,
-//! and assigned narrowing-unique = 0% to Sub. The K=15 Add narrowing
-//! achieved a 49,938× speedup (227.7 µs vs 11.37 s pruned-SAT), so the
-//! question is whether Sub's multi-rule fan-in obstructs the same
-//! class-change.
+//! and assigned narrowing-unique = 0% to Sub. The K=15 Add narrowing path
+//! established a class change; the original 49,938× figure was pre-fix, and
+//! the current audited post-fix release replay is about 7,298×. The question
+//! here is whether Sub's multi-rule fan-in obstructs the same class-change.
 //!
 //! ## Hypothesis under test
 //!
