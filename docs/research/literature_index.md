@@ -12,7 +12,7 @@ grep it without needing to re-read the whole strategies doc.
 takeaway, and a tag (`[LANDED]` / `[DROP]` / `[TRACK]` / `[OPEN-LEAD]`).
 Cross-references use `→§§13.11.X` to point at the strategies doc.
 
-## Final state of the §13.11 research arc (post-round-7, 2026-05-24)
+## Final state of the §13.11 research arc (current through 2026-05-26)
 
 **One algorithmic class-change LANDED**:
 - Per-operator narrowing for `sat-explore` representable-subset K-feasible
@@ -55,6 +55,18 @@ structural proofs**:
   with 6.3 GB max RSS, and same-target no-op rebuild is **0.07s**. The older
   BT5 foreground run measured **3m44s** for its EML-only path.
 
+**Proof-producing SAT certificate path LANDED, sidecar bundling pending**:
+- The reduced `target-hash-blocking-v1` K<11 proof package replays as five
+  rows, 16,063 clauses, 187,845 DRAT bytes, 542,058 LRAT bytes, and 0.280 s
+  recorded proof-check time.
+- The K<11 Canon-vs-kernel semantic transition audit now passes: 15,764 raw
+  proof-alphabet trees dedupe to 8,409 `canonical_eml(left,right)`
+  transitions, checked across eight shards.
+- `replay-json` intentionally reports `semantic_replayed=false` because proof
+  replay validates regenerated fingerprint CNFs and proof files; the semantic
+  audit and hash-collision evidence still need to be recorded with the proof
+  bundle.
+
 **Citation hygiene**:
 - 5 hallucinated authorships caught (4 by A2, 1 by V1 Haiku audit)
 - 13 co-author omissions caught
@@ -70,9 +82,9 @@ structural proofs**:
   2026-05-24, implementation pending)
 - No remaining measured class-change is known for full `|R_K|` census.
   Target-directed exact minimality still has unmeasured prototype leads:
-  proof-producing bounded SAT/CEGAR, symbolic automata, finite/abstract
-  bidirectional pruning, and AO*-style AND/OR search with proved
-  admissible lower bounds.
+  proof sidecar bundling, PB/OPB proof shards, assumption-mode SAT proof
+  composition, symbolic automata, finite/abstract bidirectional pruning, and
+  AO*-style AND/OR search with proved admissible lower bounds.
 
 ---
 

@@ -5,6 +5,10 @@
 > later rewritten to pure Rust (Cargo workspace). References to "Lean harness",
 > "lake exe", etc. reflect the state at the time of writing, not the current
 > architecture.
+>
+> **Current status lives in `docs/research/README.md` and
+> `docs/research/ONBOARDING.md`.** Treat "most important next step" claims in
+> this file as historical unless they are repeated in those current guides.
 
 ## The Construction Gap Problem
 
@@ -1225,9 +1229,10 @@ multiple points). But EML trees are NOT random — a tree that computes
 x + y + ε where ε = exp(-100) would pass f64 evaluation (since
 exp(-100) ≈ 10⁻⁴⁴ < f64 epsilon) but fail exact verification.
 
-**Answering this question is the single most important next step.** If
-K=19 exists, we verify and move on. If it doesn't, we save weeks of
-wasted enumeration work.
+**Historical next-step claim:** at the time this section was written,
+answering this exact-verification question looked like the single most
+important next step. Current priorities are maintained in
+`docs/research/README.md` and `docs/research/ONBOARDING.md`.
 
 ## REVISED ARCHITECTURE
 

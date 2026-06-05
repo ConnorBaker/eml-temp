@@ -8373,10 +8373,13 @@ and the blocker (if any) that would re-open the investigation.
    replay input. The current target-directed ALG prototype queue is:
    AO*-style AND/OR search with proved admissible K lower bounds;
    bidirectional abstract pruning only for finite/bounded inverse fragments;
-   proof-producing SAT certificates (initial externally checked binary-DRAT
-   smoke landed in §13.11.23.11); CDCL(T)/IPASIR-UP canonicalization
-   propagation only after the proof pipeline exists; CATA-style SMT-annotated
-   FTA / equality-constrained WTAc; and CP/LCG form-level encoding.
+   proof-producing SAT certificates (reduced binary-DRAT/LRAT replay plus the
+   K<11 Canon-vs-kernel side audit landed in §13.11.23.11, with sidecar
+   bundling still pending); PB/OPB shards checked by VeriPB/CakePB;
+   assumption-mode SAT proof composition; CDCL(T)/IPASIR-UP canonicalization
+   propagation only after explanation/proof replay is clear; CATA-style
+   SMT-annotated FTA / equality-constrained WTAc; and CP/LCG form-level
+   encoding.
 3. **|R_K| measured through K=19 in context-labeled variants**
    (anchor table in §13.11.22). K=21 measurement is not needed for the
    historical replay-input D-finite rectangle at `r ≤ 3, d ≤ 2`, but the
@@ -8398,32 +8401,34 @@ and the blocker (if any) that would re-open the investigation.
 
 ---
 
-## 14. Hypotheses and open questions
+## 14. Current next steps and open questions
 
----
+The old round-4/round-5 "SAT prototype plus `narrow_one_step`" plan is
+superseded by the §13.11.23 measurements. Narrowing landed for the
+representable-subset targets, MITM-by-narrowing was dropped, and the current
+proof-producing SAT path is no longer a prototype-only idea.
 
-## 14. Hypotheses and open questions
-
-The cheapest experiment shifts from round 4's recommendation:
-
-**Round 4 said:** SAT prototype + `narrow_one_step` prototype.
-**Round 5 says:**
-- **Drop the `narrow_one_step` prototype** in its round-4 form —
-  the §5.3 falsification means we'd be prototyping an unbounded
-  operator. Either redesign it as a *learned* predecessor or skip.
-- **Keep SAT prototype** as primary. Use `rustsat-cadical`, encode
-  K=11 sub as a sanity check, scale to K=17.
-- **Add empirical experiment**: instrument `tree-search frontier`
-  to log the *outer-Sub-collapse rate* per K layer. If <10% of
-  forms have their outer Sub collapsed, the round-4 "branching=2"
-  intuition is approximately right *on average* even if it fails
-  on pathological forms — and MITM-by-narrowing could be salvaged
-  with a fallback to enumerated preimage for the collapsed-form
-  minority. If >50%, narrowing is unsalvageable.
-
-This last experiment is cheap (a few hours of logging tweaks +
-re-running K≤17 frontier) and would settle whether MITM is
-worth reviving.
+1. **Bundle semantic side evidence for proof certificates.** Add manifest
+   fields or a sidecar JSON recording the 8-shard K<11 Canon-vs-kernel
+   transition audit, rule-set/version hash, proof alphabet, target AST, and
+   hash-collision enumeration. Until this is recorded with the artifacts,
+   `replay-json` correctly reports `semantic_replayed=false`.
+2. **PB/OPB proof-producing shard.** Translate one
+   `target-hash-blocking-v1` shard to OPB, solve with a proof-logging PB
+   solver, and check with VeriPB/CakePB. Compare proof bytes and checker time
+   against the reduced binary DRAT/LRAT baseline.
+3. **Assumption-mode SAT proof composition.** Use RustSAT/CaDiCaL on the five
+   K<11 reduced rows under assumptions, then verify whether the emitted proof
+   can be replayed by the existing checker stack.
+4. **AO*/AND-OR exact search.** Turn `crates/sat-explore/src/and_or.rs` from a
+   certificate-shape scaffold into a real inverse-rule search only after the
+   admissibility proof for any residual K lower bound is explicit.
+5. **Current-context D-finite rerun.** Regenerate the current F4 count-context
+   sequence before promoting or strengthening the historical replay-input
+   negative result.
+6. **K=21+ frontier engineering.** Continue through the streaming/frontier
+   roadmap in `STATUS.md`; this extends measured anchors but is not an
+   algorithmic class-change path.
 
 ---
 

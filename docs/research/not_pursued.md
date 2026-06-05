@@ -49,6 +49,12 @@ For context: this register documents NEGATIVES. The surviving POSITIVES are:
    - LANDED §13.11.16 — zero collisions on R_1..R_13
    - Code: `crates/sat-explore/src/k5.rs::Canon::ac_hash`
 
+6. **Proof-producing SAT replay and semantic transition audit**
+   - LANDED §13.11.23.11 — reduced `target-hash-blocking-v1`
+     DRAT/LRAT replay plus K<11 Canon-vs-kernel transition audit
+   - Remaining work: record the semantic sidecar and hash-collision evidence
+     with the proof bundle; compare PB/OPB and assumption-mode variants
+
 Each entry: name, what was tested, structural obstacle (concrete, not
 vague), references to measurement, and a "revisit-when" condition that
 identifies what new information would warrant re-opening.

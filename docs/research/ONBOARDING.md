@@ -475,12 +475,14 @@ These remain genuinely open (not DROPPED, just not yet investigated):
    certificates (the certificate-shape scaffold is now
    `crates/sat-explore/src/and_or.rs`); bidirectional abstract pruning only
    for finite, copied-subtree/Sub-rooted, or deterministic-inverse targets;
-   proof-producing SAT certificates (non-incremental binary-DRAT/LRAT smoke
-   landed in `crates/sat-explore/tests/k11_sub_proof_smoke.rs`, is externally
-   checked with nixpkgs `drat-trim -i -L`, and has manifest replay tests);
-   CDCL(T)/IPASIR-UP canonicalization propagation after the proof pipeline
-   exists; CATA-style SMT-annotated FTA / equality-constrained WTAc; and
-   CP/LCG form-level encoding.
+   proof-producing SAT certificates (the reduced `target-hash-blocking-v1`
+   binary-DRAT/LRAT path landed, has manifest replay tests, and has a passing
+   K<11 Canon-vs-kernel transition side audit, but still needs that sidecar
+   recorded in the proof bundle); PB/OPB proof shards checked by
+   VeriPB/CakePB; RustSAT/CaDiCaL assumption-mode proof composition on the
+   reduced rows; CDCL(T)/IPASIR-UP canonicalization propagation once proof
+   explanations are clear; CATA-style SMT-annotated FTA / equality-constrained
+   WTAc; and CP/LCG form-level encoding.
 2. **`register_only_kernels.md` Moves 1-4** — kernel-side register-
    pressure work. Move 1 audits closed 2026-05-24
    (§5 audits via MV1 round-6); Phase A/B/C implementation pending
@@ -501,6 +503,23 @@ These remain genuinely open (not DROPPED, just not yet investigated):
 7. **MTTs Stage A gate** — do the small SubSelf miss-rate measurement
    first. Do not start a full Stage A prototype unless that gate shows
    enough non-regular misses to justify it.
+
+## 9.1 Current concrete next steps
+
+1. **Bundle semantic side evidence**: add manifest or sidecar JSON recording
+   the 8-shard K<11 Canon-vs-kernel transition audit, rule-set/version hash,
+   proof alphabet, target AST, and hash-collision enumeration. This is the
+   remaining step before the reduced proof package should be presented as a
+   standalone semantic EML lower-bound certificate.
+2. **PB/OPB spike**: emit one OPB translation of a
+   `target-hash-blocking-v1` shard and check it with VeriPB/CakePB; compare
+   proof size and checker time against binary DRAT/LRAT.
+3. **Assumption-mode SAT spike**: use RustSAT/CaDiCaL on the five K<11 reduced
+   rows under assumptions, then prove the replay story still works with the
+   existing checker stack.
+4. **Cube diagnostics only**: use PySAT/MUS/MCS, d4, or Ganak to rank cube
+   candidates, but certify only through the existing proof replay plus finite
+   coverage classifier.
 
 ---
 
